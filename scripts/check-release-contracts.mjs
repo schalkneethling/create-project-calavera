@@ -278,4 +278,13 @@ for (const name of await readdir(".github/workflows")) {
 }
 assert.notEqual(setupUvSteps, 0, "the workflows must install uv through setup-uv");
 
+// Calavera's own CodeQL scan runs the security-extended suite, so an alert that a project's
+// security-extended scan would raise in a generated script shows up here first (#1362).
+const codeqlWorkflow = await readFile(".github/workflows/codeql.yml", "utf8");
+assert.match(
+  codeqlWorkflow,
+  /uses: github\/codeql-action\/init@[^\n]*\n\s+with:\n(?:\s+(?:#[^\n]*|[a-z-]+:[^\n]*)\n)*?\s+queries: security-extended\n/,
+  "codeql.yml must run the security-extended query suite",
+);
+
 console.info("Release boundaries and channels satisfy the documented contracts.");
