@@ -143,7 +143,8 @@ test("agentBootstrapTexts formats every form of the guidance and the notes for e
     // output that vite.config.ts printed, which formatGeneratedText refuses (#1272).
     format: async (path, text) => {
       paths.push(path);
-      return text.replace("\n", "\n\n<!-- formatted -->\n");
+      const firstLineEnd = text.indexOf("\n") + 1;
+      return `${text.slice(0, firstLineEnd)}\n<!-- formatted -->\n${text.slice(firstLineEnd)}`;
     },
   }));
   assert.ok(texts.file.startsWith(MARKER) && texts.file.includes("\n<!-- formatted -->\n"));
