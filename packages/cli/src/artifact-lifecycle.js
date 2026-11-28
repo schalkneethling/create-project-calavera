@@ -1818,16 +1818,18 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
  * lock entry records (#655). A version published to the public registry never changes, but a
  * mirror, or a changed project `.npmrc`, can serve other bytes for it, and accepting them would
  * rewrite the lock silently. Following C8, the conflict is a hard stop. The message names only the
- * registry's origin, because its path or query, and the tarball URL, can hold a token.
+ * registry's origin, because its path or query, and the tarball URL, can hold a token. The remedy
+ * names the tag this run resolved, which is the locked tag unless `artifacts update --all` asked for
+ * another one (#1369), so it does on purpose what the refused command would have done.
  *
  * @param {ArtifactLockEntry} locked
- * @param {{ integrity: string, registry: { origin: string } }} resolution
+ * @param {{ integrity: string, tag: string, registry: { origin: string } }} resolution
  * @param {LockedSelections["updateCommand"]} updateCommand
  */
 function assertLockedIntegrity(locked, resolution, updateCommand) {
   if (resolution.integrity === locked.integrity) return;
   throw new Error(
-    `The registry ${resolution.registry.origin} served ${locked.package}@${locked.version} with integrity ${resolution.integrity}, but the artifact lock records ${locked.integrity} for that version, so Calavera stopped before it changed the lock or the installed artifact ${locked.id}. A published version does not change, so the registry, or the npm configuration that selects it, may have changed. To update the artifact on purpose, check that the registry is the one you expect, then run ${updateCommand(locked.id, locked.tag)}, which resolves its ${locked.tag} tag again and locks what the registry serves.`,
+    `The registry ${resolution.registry.origin} served ${locked.package}@${locked.version} with integrity ${resolution.integrity}, but the artifact lock records ${locked.integrity} for that version, so Calavera stopped before it changed the lock or the installed artifact ${locked.id}. A published version does not change, so the registry, or the npm configuration that selects it, may have changed. To update the artifact on purpose, check that the registry is the one you expect, then run ${updateCommand(locked.id, resolution.tag)}, which resolves its ${resolution.tag} tag again and locks what the registry serves.`,
   );
 }
 

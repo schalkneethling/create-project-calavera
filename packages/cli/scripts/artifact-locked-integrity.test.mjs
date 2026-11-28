@@ -347,3 +347,41 @@ test("artifacts update naming the artifact accepts the bytes that update --all r
     assert.equal(entries.get("skill-code-review").version, "0.1.0");
   });
 });
+
+test("the refusal under update --all names the update on the channel the run resolved, not the locked one", async () => {
+  const releases = new Map([["skill-project-goal", "0.1.0"]]);
+  await inLockedProject(["skill-project-goal"], releases, async () => {
+    // Locked on next at 0.1.0, which latest now names as well.
+    await runArtifactCommand(
+      {
+        config: CONFIG,
+        dryRun: false,
+        artifactAction: "update",
+        artifactId: "skill-project-goal",
+        artifactTag: "next",
+      },
+      stubRegistry(releases),
+    );
+    const registry = mirrorRegistry(releases, new Map([["skill-project-goal", CHANGED_INTEGRITY]]));
+
+    await assert.rejects(
+      runArtifactCommand(
+        { config: CONFIG, dryRun: false, artifactAction: "update", artifactAll: true },
+        registry,
+      ),
+      (/** @type {unknown} */ error) => {
+        assertRefusal(error);
+        const { message } = /** @type {Error} */ (error);
+        // The remedy does on purpose what the refused update would have done: follow latest.
+        assert.ok(
+          message.includes(
+            "pnpm dlx create-project-calavera artifacts update skill-project-goal, which resolves its latest tag again",
+          ),
+          message,
+        );
+        return true;
+      },
+    );
+    assert.deepEqual(registry.tags, ["latest"]);
+  });
+});
