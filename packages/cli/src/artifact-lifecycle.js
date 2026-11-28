@@ -178,6 +178,9 @@ async function planArtifactCacheBlock(state, declared, command) {
  *   of UPDATE_CHECK_DEADLINE_MS, so a test can use a short one.
  * @typedef {{ resolve: typeof resolveArtifactPackage, extract: typeof extractArtifactPackage }} ArtifactRegistry
  * @typedef {{ id: string, target?: string }} ArtifactSelection
+ * @typedef {{ byId: Map<string, ArtifactLockEntry>, updateCommand: (id: string, tag: string) => string }} LockedSelections
+ *   The lock entries of the selections an install stages again, and the command that updates one
+ *   of them on purpose, which the refusal of a changed integrity names (#655).
  * @typedef {import("./ai/artifacts.js").AiChange} AiChange
  * @typedef {import("./utils/project-formatter.js").ProjectFormatter} ProjectFormatter
  * @typedef {{ contents: string | undefined, writesGitignore: boolean, writesState: boolean, changes: import("./ignore-lines.js").IgnoreChange[], gitignoreBlocks: import("./ignore-lines.js").IgnoreLines[] }} ArtifactCacheBlockPlan
@@ -582,7 +585,7 @@ async function installUnlockedArtifacts(
       { ai: unlocked },
       unlocked,
       {
-        lockedById: approvedById,
+        approvedById,
         advanceIds: new Set(),
         dryRun,
         keptEntries: lock.artifacts,
@@ -1607,7 +1610,10 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
     stagedRecipe,
     stagedSelections,
     {
-      lockedById,
+      locked: {
+        byId: lockedById,
+        updateCommand: (id, tag) => artifactUpdateCommand(recipe, options.config, id, tag),
+      },
       advanceIds: updating ? requestedIds : new Set(),
       artifactTag: options.artifactTag,
       dryRun: options.dryRun,
@@ -1647,18 +1653,20 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
  * this is a dry run, runs `preflight` with the staged sources and then commits the packages,
  * outputs, state, and a lock holding `keptEntries` plus the staged entries in one artifact
  * transaction. A selection keeps its locked version unless its
- * ID is in `advanceIds`. Call `dispose` to remove the staging directory once its sources are no
+ * ID is in `advanceIds`, and a locked version must arrive with the integrity its lock entry
+ * records (#655). A selection without a lock entry that `approvedById` lists installs at that
+ * approved version and tag. Call `dispose` to remove the staging directory once its sources are no
  * longer needed.
  *
  * @param {{ ai?: unknown }} recipe
  * @param {ArtifactSelection[]} selections
- * @param {{ lockedById: Map<string, ArtifactLockEntry>, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
+ * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
  *   `loadFormatter` formats the state and the lock the transaction commits (#838).
  * @param {ArtifactRegistry} registry
  * @returns {Promise<{ entries: ArtifactLockEntry[], changes: AiChange[], sourcePaths: Map<string, string>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
  */
 async function stageArtifactInstall(recipe, selections, plan, registry) {
-  const { lockedById, advanceIds, artifactTag, dryRun, loadFormatter } = plan;
+  const { locked: lockedPlan, approvedById, advanceIds, artifactTag, dryRun, loadFormatter } = plan;
   // A project whose formatter cannot load, or that links a folder the install writes into
   // (#1193), stops the dry run and the install alike, before anything is resolved or staged.
   await loadFormatter();
@@ -1681,15 +1689,20 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
 
   try {
     for (const selection of selections) {
-      const locked = lockedById.get(selection.id);
+      const locked = lockedPlan?.byId.get(selection.id);
+      const pinned = locked ?? approvedById?.get(selection.id);
       const shouldAdvance = advanceIds.has(selection.id);
       const resolution = await registry.resolve({
         id: selection.id,
-        tag: shouldAdvance ? (artifactTag ?? "latest") : (locked?.tag ?? artifactTag ?? "latest"),
-        version: shouldAdvance ? undefined : locked?.version,
+        tag: shouldAdvance ? (artifactTag ?? "latest") : (pinned?.tag ?? artifactTag ?? "latest"),
+        version: shouldAdvance ? undefined : pinned?.version,
         cache,
       });
       collected.add(resolution);
+      // Before the extract, so changed bytes are never downloaded or staged.
+      if (lockedPlan && locked && !shouldAdvance) {
+        assertLockedIntegrity(locked, resolution, lockedPlan.updateCommand);
+      }
       const stage = join(stagingRoot, "packages", selection.id);
       const extracted = await registry.extract(resolution, stage, packageJson.version);
       sourcePaths.set(selection.id, extracted.payloadPath);
@@ -1783,6 +1796,24 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
     }
     throw error;
   }
+}
+
+/**
+ * Refuses a locked version that the registry serves again with an integrity other than the one its
+ * lock entry records (#655). A version published to the public registry never changes, but a
+ * mirror, or a changed project `.npmrc`, can serve other bytes for it, and accepting them would
+ * rewrite the lock silently. Following C8, the conflict is a hard stop. The message names only the
+ * registry's origin, because its path or query, and the tarball URL, can hold a token.
+ *
+ * @param {ArtifactLockEntry} locked
+ * @param {{ integrity: string, registry: { origin: string } }} resolution
+ * @param {LockedSelections["updateCommand"]} updateCommand
+ */
+function assertLockedIntegrity(locked, resolution, updateCommand) {
+  if (resolution.integrity === locked.integrity) return;
+  throw new Error(
+    `The registry ${resolution.registry.origin} served ${locked.package}@${locked.version} with integrity ${resolution.integrity}, but the artifact lock records ${locked.integrity} for that version, so Calavera stopped before it changed the lock or the installed artifact ${locked.id}. A published version does not change, so the registry, or the npm configuration that selects it, may have changed. To update the artifact on purpose, check that the registry is the one you expect, then run ${updateCommand(locked.id, locked.tag)}, which resolves its ${locked.tag} tag again and locks what the registry serves.`,
+  );
 }
 
 /**
