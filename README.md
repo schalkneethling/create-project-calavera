@@ -1144,8 +1144,8 @@ choose their `.agents/hooks/<target>/` or `.agents/agents/<target>/` directory.
 The current bundled hooks and agents come from `claude-toolkit` and default to
 `claude-code`.
 
-`.agents/`, the folders under it, `.codex/`, `.cursor/`, and `.calavera/` must
-be real folders, not symbolic links. `artifacts install` and `artifacts update` stop
+`.agents/`, the folders under it, `.codex/`, and `.calavera/` must be real
+folders, not symbolic links. `artifacts install` and `artifacts update` stop
 before they write anything, and `apply` stops before it installs, rebuilds, or
 writes any artifact, when one of these folders, or another folder on the path of
 an artifact output they write, is a symbolic link, because Calavera cannot roll
@@ -1159,9 +1159,10 @@ without `--dry-run`, when `.agents`, `.agents/skills`, `.agents/skills/calavera`
 `.agents/calavera`, or `.calavera` is a symbolic link, because those are the
 folders the bootstrap writes the base skill, the MCP setup notes, and its state
 into. They also stop when the folder of the chosen harness's MCP config is a
-symbolic link: `.codex` for `--mcp-harness codex` and `.cursor` for
-`--mcp-harness cursor`. When the harness is chosen at the prompt, the check runs
-after the prompt and still before anything is written. The message names the link; replace it with a real folder and run the
+symbolic link: `.codex` for the `codex` harness and `.cursor` for `cursor`. A
+harness named by `--mcp-harness` is checked before any prompt, and a harness
+picked at the prompt is checked right after it, still before anything is
+written. The message names the link; replace it with a real folder and run the
 command again. A link that points from another tool's folder to a folder under
 `.agents/` is fine.
 

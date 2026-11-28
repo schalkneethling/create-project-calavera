@@ -4137,6 +4137,21 @@ const askForAgentBootstrap = {
 };
 
 /**
+ * The folder of `harness`'s project MCP config, such as `.codex` or `.cursor`, which must be a real
+ * folder (#1238), or none when no harness is chosen yet or the harness writes no config. It is
+ * derived from the config's path, so a new harness is checked without a change here. A config at
+ * the project root gives `.`, which holds no link to check.
+ *
+ * @param {McpHarness | undefined} harness
+ * @returns {string[]}
+ */
+function agentBootstrapMcpConfigFolders(harness) {
+  // A harness that is not chosen yet writes no config, as `skip` does.
+  const path = projectMcpConfigPath(harness ?? "skip");
+  return path === undefined ? [] : [dirname(path)];
+}
+
+/**
  * @param {McpHarness} harness
  * @param {{ command: string, args: string[] }} launchCommand
  * @param {boolean} dryRun
@@ -4498,14 +4513,15 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // before anything is written. They are the base skill's folder, which the copy writes into; the
   // folder of the manual MCP setup notes, which every harness falls back to when its MCP config
   // cannot be written; and the folder of the state file. AGENTS.md, its fallback, and
-  // .coderabbit.yaml are in the project folder itself. The folder of the MCP config depends on the
-  // harness, which may still be asked for, so it is checked once the harness is known (#1238).
+  // .coderabbit.yaml are in the project folder itself. The folder of the MCP config is checked here
+  // when --mcp-harness names the harness, and again once a prompt has picked it (#1238).
   await refuseLinkedArtifactFolders([
     ...resolveAiArtifacts(AGENT_BOOTSTRAP_SKILL_RECIPE, skillSources).flatMap(
       aiArtifactOutputPaths,
     ),
     dirname(AGENT_BOOTSTRAP_MCP_FILE),
     dirname(STATE_FILE),
+    ...agentBootstrapMcpConfigFolders(bootstrapOptions.mcpHarness),
   ]);
   await assertBootstrapDirectoryAvailable(dirname(STATE_FILE));
 
@@ -4551,13 +4567,10 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // through exitIfCancel's process.exit(0), and a file written before it would stay unrecorded.
   const guidanceMode = await resolveAgentBootstrapGuidanceMode(bootstrapOptions, ask);
   const mcpHarness = await resolveAgentBootstrapMcpHarness(bootstrapOptions, ask);
-  // #1238: the folder of the chosen harness's project MCP config, such as `.codex` or `.cursor`,
-  // must be a real folder too. It is derived from the config's path, so a new harness is checked
-  // without a change here. A config at the project root adds nothing to check.
-  const mcpConfigPath = projectMcpConfigPath(mcpHarness);
-  if (mcpConfigPath !== undefined) {
-    await refuseLinkedArtifactFolders([dirname(mcpConfigPath)]);
-  }
+  // #1238: a harness picked at the prompt is known only now, so its MCP config folder is checked
+  // here, still before the first write. For a harness named by --mcp-harness, this repeats the
+  // check above.
+  await refuseLinkedArtifactFolders(agentBootstrapMcpConfigFolders(mcpHarness));
 
   if (!bootstrapOptions.dryRun) {
     await buildAiApplyResult(

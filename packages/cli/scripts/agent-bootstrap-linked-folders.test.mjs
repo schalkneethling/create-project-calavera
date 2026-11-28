@@ -261,3 +261,42 @@ test("agent-init in a terminal with skip picked at the prompt writes nothing thr
     assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
   });
 });
+
+// A harness named by --mcp-harness is known before the prompts, so its folder is refused before
+// anything is asked, as #1231's folders are. In a terminal with an AGENTS.md, the guidance prompt
+// would otherwise be asked first.
+test("agent-init --mcp-harness codex in a terminal refuses a linked .codex before it asks anything", async () => {
+  await withProject(async ({ project, outside }) => {
+    await writeFile(join(project, "AGENTS.md"), "# Existing project guidance\n");
+    await symlink(outside, join(project, ".codex"));
+    const projectBefore = await snapshotDirectory(project);
+    const outsideBefore = await snapshotDirectory(outside);
+    /** @type {string[]} */
+    const asked = [];
+    const ask = (/** @type {string} */ prompt) => async () => {
+      asked.push(prompt);
+      throw new Error(`asked ${prompt} before the refusal`);
+    };
+    const previousCwd = process.cwd();
+    const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    process.chdir(project);
+    try {
+      await assert.rejects(
+        agentBootstrap(
+          { mcpHarness: "codex" },
+          { ask: { guidanceMode: ask("guidanceMode"), mcpHarness: ask("mcpHarness") } },
+        ),
+        { message: refusal(".codex") },
+      );
+    } finally {
+      process.chdir(previousCwd);
+      if (original) Object.defineProperty(process.stdin, "isTTY", original);
+      else delete process.stdin.isTTY;
+    }
+
+    assert.deepEqual(asked, []);
+    assert.deepEqual(await snapshotDirectory(project), projectBefore);
+    assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
+  });
+});
