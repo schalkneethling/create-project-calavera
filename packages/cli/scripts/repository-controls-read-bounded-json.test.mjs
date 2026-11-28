@@ -3,7 +3,7 @@
 // CodeQL reports that as js/file-system-race. readBoundedJson now opens the path once, refusing a
 // symlink, and checks and reads that one open file.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { mkdir, mkdtempDisposable, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -12,6 +12,8 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { readBoundedJson } from "../src/templates/repository-controls.mjs";
+
+const TEMPLATE_URL = new URL("../src/templates/repository-controls.mjs", import.meta.url);
 
 const ORIGINAL = { source: "the file that was checked" };
 const SWAPPED = { source: "the file the symlink points to" };
@@ -95,12 +97,29 @@ test("readBoundedJson refuses a folder and closes what it opened", POSIX_ONLY, a
   assert.equal(openDescriptors(), before);
 });
 
+// Opening a named pipe without O_NONBLOCK waits for a writer and blocks the whole process, which
+// no test timeout can interrupt. The read runs in a child process, so that wait fails the test
+// when the time limit kills the child, rather than hanging the test run.
 test("readBoundedJson refuses a named pipe without waiting for a writer", POSIX_ONLY, async () => {
   await using paths = await fixture();
   const pipe = join(paths.directory.path, "pipe.json");
   execFileSync("mkfifo", [pipe]);
+  const read = `
+    import { readBoundedJson } from ${JSON.stringify(TEMPLATE_URL.href)};
+    try {
+      readBoundedJson(${JSON.stringify(pipe)});
+    } catch (error) {
+      console.log(error.message);
+    }
+  `;
 
-  assert.throws(() => readBoundedJson(pipe), { message: `${pipe} must be a regular file.` });
+  const child = spawnSync(process.execPath, ["--input-type=module", "--eval", read], {
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+
+  assert.equal(child.signal, null, "reading the pipe did not wait for a writer");
+  assert.equal(child.stdout.trim(), `${pipe} must be a regular file.`);
 });
 
 test("readBoundedJson refuses a file over the limit and closes what it opened", async () => {
