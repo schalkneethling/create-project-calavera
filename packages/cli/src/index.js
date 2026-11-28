@@ -1787,7 +1787,12 @@ async function ensurePackageJSON(packageManager, dryRun, assumeYes, json) {
     spin?.start("Creating package.json...");
 
     try {
-      await execa(command, commandArgs, { stderr: "inherit" });
+      // #1244: Corepack would otherwise pin a package.json above the one this creates.
+      await execa(command, commandArgs, {
+        stderr: "inherit",
+        env: withCorepackAutoPinOff(process.env),
+        extendEnv: false,
+      });
     } catch (error) {
       // A spinner left running keeps its timer alive, and the process never exits.
       spin?.error("Could not create package.json");
@@ -3657,7 +3662,13 @@ async function planAndApplyRecipe(recipeInput, options, artifactServices, leftov
     spin?.start("Installing development dependencies...");
 
     try {
-      await execa(command, commandArgs, { stderr: "inherit" });
+      // #1244: Corepack would otherwise pin a package.json above the project. The project's own
+      // vp add gets the same environment, so the package manager Vite+ starts receives it too.
+      await execa(command, commandArgs, {
+        stderr: "inherit",
+        env: withCorepackAutoPinOff(process.env),
+        extendEnv: false,
+      });
     } catch (error) {
       // A spinner left running keeps its timer alive, and the process never exits.
       spin?.error("Could not install development dependencies");
@@ -4689,10 +4700,31 @@ export const NPM_STALE_CACHE_HINT =
  * and earlier pin unless COREPACK_ENABLE_AUTO_PIN is "0"; Corepack 0.33.0 and
  * later pin only when it is "1". So "0" is the one value that turns auto-pin
  * off in every version, and from Node.js 25 on, users install whichever
- * Corepack they choose from npm. `vp create` (#1080) is not approval to change
- * a `package.json` outside the new project, so it sets the variable to "0".
+ * Corepack they choose from npm. Neither `vp create` (#1080) nor apply's
+ * package.json creation and development dependency install (#1244) is
+ * approval to change a `package.json` outside the project, and no dry run
+ * names one, so `withCorepackAutoPinOff` sets the variable to "0" for each.
  */
 const NO_COREPACK_AUTO_PIN = { COREPACK_ENABLE_AUTO_PIN: "0" };
+
+/**
+ * `env` with Corepack's auto-pin off, as NO_COREPACK_AUTO_PIN explains, even
+ * when the user set "1". A user's own value is removed in any letter case, as
+ * Windows reads it, so only the "0" remains. Every other variable passes
+ * through unchanged. A spawn given this environment needs `extendEnv: false`,
+ * so execa does not merge a removed variable back from `process.env`.
+ *
+ * @param {Record<string, string | undefined>} env
+ * @returns {Record<string, string | undefined>}
+ */
+function withCorepackAutoPinOff(env) {
+  return {
+    ...Object.fromEntries(
+      Object.entries(env).filter(([key]) => !/^COREPACK_ENABLE_AUTO_PIN$/i.test(key)),
+    ),
+    ...NO_COREPACK_AUTO_PIN,
+  };
+}
 
 /**
  * The environment `vp create` receives (#689, #1109): Calavera's own, without
@@ -4716,26 +4748,23 @@ const NO_COREPACK_AUTO_PIN = { COREPACK_ENABLE_AUTO_PIN: "0" };
  * `_` inside a setting's name as well (`loadEnv` in `@npmcli/config`), so the
  * match accepts both.
  *
- * COREPACK_ENABLE_AUTO_PIN is "0" (#1080), as NO_COREPACK_AUTO_PIN explains,
- * even when the user set "1": Corepack runs `pnpm dlx` and `yarn dlx`, and
- * would otherwise pin a `package.json` above the new project, whether the run
- * succeeds or fails. A user's own value is removed in any case, as Windows
- * reads it, so only the "0" remains. Every other variable passes through
+ * COREPACK_ENABLE_AUTO_PIN is "0" (#1080), as `withCorepackAutoPinOff`
+ * explains, even when the user set "1": Corepack runs `pnpm dlx` and
+ * `yarn dlx`, and would otherwise pin a `package.json` above the new project,
+ * whether the run succeeds or fails. Every other variable passes through
  * unchanged.
  *
  * @param {Record<string, string | undefined>} env
  * @returns {Record<string, string | undefined>}
  */
 export function vpCreateEnvironment(env) {
-  return {
-    ...Object.fromEntries(
+  return withCorepackAutoPinOff(
+    Object.fromEntries(
       Object.entries(env).filter(
-        ([key]) =>
-          !/^(npm_config_(package|call|user[-_]agent)|COREPACK_ENABLE_AUTO_PIN)$/i.test(key),
+        ([key]) => !/^npm_config_(package|call|user[-_]agent)$/i.test(key),
       ),
     ),
-    ...NO_COREPACK_AUTO_PIN,
-  };
+  );
 }
 
 /**
