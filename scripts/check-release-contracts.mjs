@@ -231,4 +231,51 @@ assert.match(menuWorkflow, /tags: \["menu-bar-v\*"\]/);
 assert.match(menuWorkflow, /--target universal-apple-darwin/);
 assert.match(menuWorkflow, /environment: publish/);
 
+// Every setup-uv step requires a SHA-256 checksum bundled with the pinned action (#1342). Without
+// require-checksums, setup-uv can fall back to a checksum it fetches at run time from the uv
+// versions manifest.
+const SETUP_UV = "astral-sh/setup-uv@";
+const indentOf = (line) => line.search(/\S/);
+const isContent = (line) => line.trim() !== "" && !line.trim().startsWith("#");
+let setupUvSteps = 0;
+for (const name of await readdir(".github/workflows")) {
+  if (!/\.ya?ml$/.test(name)) continue;
+  const text = await readFile(join(".github/workflows", name), "utf8");
+  const lines = text.split("\n");
+  let found = 0;
+  lines.forEach((line, index) => {
+    if (!new RegExp(`^\\s*(?:-\\s+)?uses:\\s*["']?${SETUP_UV}`).test(line)) return;
+    found += 1;
+    // The step starts at its own "- " line: this line, or the nearest earlier one that is less
+    // indented than the uses key. It ends at the next content line indented no deeper than that
+    // dash, which is the next step or a key of the job that holds the step.
+    let start = index;
+    while (
+      start >= 0 &&
+      !(/^\s*-\s/.test(lines[start]) && indentOf(lines[start]) < line.indexOf("uses:"))
+    ) {
+      start -= 1;
+    }
+    assert.notEqual(start, -1, `${name}:${index + 1}: setup-uv must be a step in a steps list`);
+    const dash = indentOf(lines[start]);
+    const next = lines.findIndex(
+      (other, otherIndex) => otherIndex > start && isContent(other) && indentOf(other) <= dash,
+    );
+    const step = lines.slice(start, next === -1 ? undefined : next).join("\n");
+    assert.match(
+      step,
+      /^\s+require-checksums: "true"\s*$/m,
+      `${name}:${index + 1}: setup-uv must set require-checksums: "true"`,
+    );
+  });
+  // A spelling the matcher above does not recognize fails here instead of going unchecked.
+  assert.equal(
+    found,
+    text.split(SETUP_UV).length - 1,
+    `${name}: every ${SETUP_UV} reference must be a step the check above recognizes`,
+  );
+  setupUvSteps += found;
+}
+assert.notEqual(setupUvSteps, 0, "the workflows must install uv through setup-uv");
+
 console.info("Release boundaries and channels satisfy the documented contracts.");
