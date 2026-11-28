@@ -299,6 +299,17 @@ test("Given a Vite+ project whose .editorconfig asks for CRLF line endings, when
   );
 });
 
+test("Given Markdown without a final line end, when Calavera formats it in a Vite+ project, then it gets the line end vp fmt adds", async () => {
+  await using project = await createTemporaryFixture("generated-text-no-final-line-end", {});
+  await writeVitePlusFormatter(project.root);
+  const formatter = await loadProjectFormatter(project.root, "managed");
+
+  assert.equal(
+    await formatGeneratedText("docs/notes.md", "# Notes\n\nText.", async () => formatter),
+    "# Notes\n\nText.\n",
+  );
+});
+
 test("Given a Vite+ project inside a folder whose .editorconfig sets four-space indentation, when Calavera applies its .editorconfig, then the dry run and apply stop, and apply succeeds once the project has Calavera's .editorconfig", async () => {
   await using parent = await createTemporaryFixture("parent-editorconfig", {
     ".editorconfig": "root = true\n\n[*]\nindent_style = space\nindent_size = 4\n",

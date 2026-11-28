@@ -186,6 +186,12 @@ for (const [what, format] of [
     async (/** @type {string} */ _path, /** @type {string} */ text) =>
       text.split("\n", 3).join("\n"),
   ],
+  // Keeps the blank line before the last line, so only the last line is missing.
+  [
+    "drops the last line of the text",
+    async (/** @type {string} */ _path, /** @type {string} */ text) =>
+      text.replace(/[^\n]*\n$/, "\n"),
+  ],
   // Removes the blank line before the last line, so the text's last block runs into it.
   [
     "joins the last line of the text to the block before it",
