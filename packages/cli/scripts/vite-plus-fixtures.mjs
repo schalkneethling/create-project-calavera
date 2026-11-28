@@ -165,17 +165,24 @@ const corepackPins = { pnpm: "pnpm@12.9.1", yarn: "yarn@4.18.1" };
  * "0", as Corepack 0.32.0 and earlier do; any other value pins only when it is
  * "1", as Corepack 0.33.0 and later do. The walk stops at STUB_COREPACK_ROOT,
  * so it never reaches a package.json outside the test's fixture, and the stub
- * fails when that variable is missing.
+ * fails when that variable is missing or the working directory is not inside
+ * it. The runner stub in `new-flag.test.mjs` has its own auto-pin, which
+ * writes the nearest package.json instead of the outermost.
  *
  * @param {string} pin
  */
 const corepackAutoPin = (pin) => `
 if (process.env.STUB_COREPACK_VERSION !== undefined) {
   const { existsSync, readFileSync } = require("node:fs");
-  const { dirname, join } = require("node:path");
+  const { dirname, isAbsolute, join, relative } = require("node:path");
   const root = process.env.STUB_COREPACK_ROOT;
   if (root === undefined) {
     console.error("package manager stub: STUB_COREPACK_VERSION needs STUB_COREPACK_ROOT");
+    process.exit(2);
+  }
+  const fromRoot = relative(root, process.cwd());
+  if (fromRoot.startsWith("..") || isAbsolute(fromRoot)) {
+    console.error("package manager stub: the working directory is not inside STUB_COREPACK_ROOT");
     process.exit(2);
   }
   const value = process.env.COREPACK_ENABLE_AUTO_PIN;
