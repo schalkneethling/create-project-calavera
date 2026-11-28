@@ -118,10 +118,106 @@ test("a formatter that returns only the first line of Markdown is a different fa
         assertQuotesNothing(error),
         /^a test formatter returned text for docs\/notes\.md that ends after the first line, so it lost the rest of what Calavera sent\. Calavera writes nothing from it\. /,
       );
+      assert.equal(error.kind, "changed-content");
       return true;
     },
   );
 });
+
+// #1272: output that vite.config.ts prints after vp fmt has written the formatted text, such as
+// from a timer or an exit handler, arrives after it. Output on both sides is reported as output
+// before, because that check runs first.
+const PRINTED_BEFORE =
+  /^a test formatter returned text for docs\/notes\.md that does not start with the first line Calavera sent, so something came before the formatted text, such as output that vite\.config\.ts printed\. Make sure vite\.config\.ts prints nothing when vp fmt loads it, then run Calavera again\.$/;
+const PRINTED_AFTER =
+  /^a test formatter returned text for docs\/notes\.md that does not end with the formatted text, so something came after it, such as output that vite\.config\.ts printed\. Make sure vite\.config\.ts prints nothing when vp fmt loads it, then run Calavera again\.$/;
+for (const [where, before, after, message] of [
+  ["after", "", `API_KEY=${SECRET}\n`, PRINTED_AFTER],
+  ["after, on the same line as the formatted text ends,", "", `API_KEY=${SECRET}`, PRINTED_AFTER],
+  ["before", `API_KEY=${SECRET}\n`, "", PRINTED_BEFORE],
+  ["before and after", `API_KEY=${SECRET}\n`, `API_KEY=${SECRET}\n`, PRINTED_BEFORE],
+]) {
+  test(`a formatter that returns output ${where} the formatted Markdown: the error says so without quoting either`, async () => {
+    const formatter = {
+      description: "a test formatter",
+      format: async (/** @type {string} */ _path, /** @type {string} */ text) =>
+        `${before}${text}${after}`,
+    };
+
+    await assert.rejects(
+      formatGeneratedText("docs/notes.md", `# Notes\n\nFor ${SECRET}.\n`, async () => formatter),
+      (error) => {
+        assert.match(assertQuotesNothing(error), message);
+        assert.equal(error.kind, "printed-output");
+        return true;
+      },
+    );
+  });
+}
+
+test("a formatter that only reformats Markdown, including to CRLF line endings, returns the formatted text", async () => {
+  for (const [lineEnd, endsWithLineEnd] of [
+    ["\n", true],
+    ["\r\n", true],
+    // A formatter that leaves out the final line end, as Oxfmt does when insertFinalNewline is
+    // false, holds nothing else, and the text keeps no final line end either.
+    ["\n", false],
+    ["\r\n", false],
+  ]) {
+    const formatter = {
+      description: "a test formatter",
+      format: async (/** @type {string} */ _path, /** @type {string} */ text) => {
+        const formatted = text.replaceAll("\n- ", "\n* ").replaceAll("\n", lineEnd);
+        return endsWithLineEnd ? formatted : formatted.slice(0, -lineEnd.length);
+      },
+    };
+
+    assert.equal(
+      await formatGeneratedText(
+        "docs/notes.md",
+        "# Notes\n\n- one\n- two\n",
+        async () => formatter,
+      ),
+      ["# Notes", "", "* one", "* two", ...(endsWithLineEnd ? [""] : [])].join(lineEnd),
+    );
+  }
+});
+
+for (const [what, format] of [
+  [
+    "drops the end of the text",
+    async (/** @type {string} */ _path, /** @type {string} */ text) =>
+      text.split("\n", 3).join("\n"),
+  ],
+  // Keeps the blank line before the last line, so only the last line is missing.
+  [
+    "drops the last line of the text",
+    async (/** @type {string} */ _path, /** @type {string} */ text) =>
+      text.replace(/[^\n]*\n$/, "\n"),
+  ],
+  // Removes the blank line before the last line, so the text's last block runs into it.
+  [
+    "joins the last line of the text to the block before it",
+    async (/** @type {string} */ _path, /** @type {string} */ text) =>
+      text.replace(/\n\n([^\n]*\n)$/, "\n$1"),
+  ],
+]) {
+  test(`a formatter that ${what} is a lost-content failure, not stray output`, async () => {
+    const formatter = { description: "a test formatter", format };
+
+    await assert.rejects(
+      formatGeneratedText("docs/notes.md", `# Notes\n\nFor ${SECRET}.\n`, async () => formatter),
+      (error) => {
+        assert.match(
+          assertQuotesNothing(error),
+          /^a test formatter returned text for docs\/notes\.md that does not end the way the text Calavera sent ends, so it lost or changed the end of what Calavera sent\. Calavera writes nothing from it\. /,
+        );
+        assert.equal(error.kind, "changed-content");
+        return true;
+      },
+    );
+  });
+}
 
 test("vp fmt whose vite.config.ts prints before JSON: the error says the text is not JSON, without quoting it", async () => {
   await using project = await createTemporaryFixture("formatter-output-json", {});

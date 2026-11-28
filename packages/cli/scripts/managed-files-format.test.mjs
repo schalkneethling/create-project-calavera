@@ -237,6 +237,55 @@ test("formatGeneratedText formats JSON and Markdown only, and refuses Markdown t
   );
 });
 
+// #1272: the fixture's own vite.config.ts, loaded by vp fmt as Vite+ loads it. A line it prints at
+// load arrives before the formatted text; a line it prints from an exit handler arrives after it.
+const PRINTS_AT_LOAD = 'console.log("API_KEY=FAKE_SECRET_9f3a7c");\n';
+const PRINTS_AT_EXIT = 'process.on("exit", () => console.log("API_KEY=FAKE_SECRET_9f3a7c"));\n';
+const CAME_BEFORE =
+  "does not start with the first line Calavera sent, so something came before the formatted text";
+const CAME_AFTER = "does not end with the formatted text, so something came after it";
+for (const [where, prints, cause] of [
+  ["before", [PRINTS_AT_LOAD], CAME_BEFORE],
+  ["after", [PRINTS_AT_EXIT], CAME_AFTER],
+  // The check on the first line runs first.
+  ["before and after", [PRINTS_AT_LOAD, PRINTS_AT_EXIT], CAME_BEFORE],
+]) {
+  test(`Given a Vite+ project whose vite.config.ts prints ${where} vp fmt's output, when Calavera sets up agent guidance, then the dry run and apply stop before anything is written`, async () => {
+    await using project = await copyReleaseFixture("library");
+    await writeVitePlusFormatter(project.root, { loadsConfig: true });
+    const config = join(project.root, "vite.config.ts");
+    await writeFile(config, `${prints.join("")}${await readFile(config, "utf8")}`);
+    const before = await readdir(project.root, { recursive: true });
+
+    await inDirectory(project.root, async () => {
+      for (const dryRun of [true, false]) {
+        await assert.rejects(agentBootstrap({ ...bootstrapOptions, dryRun }), (error) => {
+          assert.ok(error instanceof Error);
+          assert.match(
+            error.message,
+            new RegExp(
+              `^vp fmt from vite-plus \\S+ returned text for \\S+\\.md that ${cause}, such as output that vite\\.config\\.ts printed\\. Make sure vite\\.config\\.ts prints nothing when vp fmt loads it, then run Calavera again\\.$`,
+            ),
+          );
+          assert.ok(!error.message.includes("FAKE_SECRE"), error.message);
+          return true;
+        });
+      }
+    });
+    assert.deepEqual(await readdir(project.root, { recursive: true }), before);
+  });
+}
+
+test("Given a Vite+ project whose vite.config.ts vp fmt loads and that prints nothing, when Calavera sets up agent guidance, then vp fmt --check reports nothing", async () => {
+  await using project = await copyReleaseFixture("library");
+  await writeVitePlusFormatter(project.root, { loadsConfig: true });
+
+  await inDirectory(project.root, () => agentBootstrap(bootstrapOptions));
+
+  const check = vpFmt(project.root, ["--check", "AGENTS.md"]);
+  assert.equal(check.status, 0, `vp fmt --check failed:\n${check.stdout}${check.stderr}`);
+});
+
 test("Given a Vite+ project whose .editorconfig asks for CRLF line endings, when Calavera formats Markdown, then it keeps the formatter's CRLF text", async () => {
   await using project = await createTemporaryFixture("generated-text-crlf", {
     ".editorconfig": "root = true\n\n[*]\nend_of_line = crlf\n",
@@ -247,6 +296,35 @@ test("Given a Vite+ project whose .editorconfig asks for CRLF line endings, when
   assert.equal(
     await formatGeneratedText("docs/notes.md", "# Notes\n\nText.\n", async () => formatter),
     "# Notes\r\n\r\nText.\r\n",
+  );
+});
+
+test("Given a Vite+ project whose Oxfmt settings turn off the final newline, when Calavera formats Markdown, then the text has no final line end and vp fmt --check accepts it", async () => {
+  await using project = await createTemporaryFixture("generated-text-no-final-newline", {
+    ".oxfmtrc.json": json({ insertFinalNewline: false }),
+  });
+  await writeVitePlusFormatter(project.root);
+  const formatter = await loadProjectFormatter(project.root, "managed");
+
+  const formatted = await formatGeneratedText(
+    "notes.md",
+    "# Notes\n\n- one\n- two\n",
+    async () => formatter,
+  );
+  assert.equal(formatted, "# Notes\n\n- one\n- two");
+  await writeFile(join(project.root, "notes.md"), formatted);
+  const check = vpFmt(project.root, ["--check", "notes.md"]);
+  assert.equal(check.status, 0, `vp fmt --check failed:\n${check.stdout}${check.stderr}`);
+});
+
+test("Given Markdown without a final line end, when Calavera formats it in a Vite+ project, then it gets the line end vp fmt adds", async () => {
+  await using project = await createTemporaryFixture("generated-text-no-final-line-end", {});
+  await writeVitePlusFormatter(project.root);
+  const formatter = await loadProjectFormatter(project.root, "managed");
+
+  assert.equal(
+    await formatGeneratedText("docs/notes.md", "# Notes\n\nText.", async () => formatter),
+    "# Notes\n\nText.\n",
   );
 });
 

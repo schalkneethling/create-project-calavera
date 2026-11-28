@@ -139,14 +139,17 @@ test("agentBootstrapTexts formats every form of the guidance and the notes for e
   const paths = [];
   const texts = await agentBootstrapTexts(async () => ({
     description: "recording",
+    // The mark goes after the first line, inside the text: a line after the formatted text is
+    // output that vite.config.ts printed, which formatGeneratedText refuses (#1272).
     format: async (path, text) => {
       paths.push(path);
-      return `${text}<!-- formatted -->\n`;
+      const firstLineEnd = text.indexOf("\n") + 1;
+      return `${text.slice(0, firstLineEnd)}\n<!-- formatted -->\n${text.slice(firstLineEnd)}`;
     },
   }));
-  assert.ok(texts.file.startsWith(MARKER) && texts.file.endsWith("<!-- formatted -->\n"));
-  assert.ok(texts.section.startsWith(START) && texts.section.endsWith("<!-- formatted -->\n"));
-  assert.ok(texts.fallback.startsWith(MARKER) && texts.fallback.endsWith("<!-- formatted -->\n"));
+  assert.ok(texts.file.startsWith(MARKER) && texts.file.includes("\n<!-- formatted -->\n"));
+  assert.ok(texts.section.startsWith(START) && texts.section.includes("\n<!-- formatted -->\n"));
+  assert.ok(texts.fallback.startsWith(MARKER) && texts.fallback.includes("\n<!-- formatted -->\n"));
   assert.equal(texts.mcp.length, 4);
   for (const runner of ["npx", "pnpm dlx", "yarn dlx", "bunx"]) {
     assert.ok(
