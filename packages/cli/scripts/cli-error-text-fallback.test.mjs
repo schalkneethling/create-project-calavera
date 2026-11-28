@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { errorText } from "../src/index.js";
-import { formatErrorChain } from "../src/utils/error-chain.js";
+import { fallbackErrorText, formatErrorChain } from "../src/utils/error-chain.js";
 
 // Fake secrets in shapes the redaction step recognizes. None is a real credential.
 const envSecret = "s3cr3t-value-from-the-environment";
@@ -44,4 +44,20 @@ test("the CLI's fallback prints a fixed message when the redaction itself fails"
   const error = unformattableError(`registry refused ${envSecret}`);
 
   assert.equal(errorText(error, env), "Calavera stopped with an error it could not display.");
+});
+
+test("the CLI's fallback prints a fixed message when the error's own message cannot be read", () => {
+  const error = unformattableError("unused");
+  Object.defineProperty(error, "message", {
+    get() {
+      throw new Error("the message could not be read");
+    },
+  });
+
+  // The precondition: this error takes the fallback path, not the formatted one.
+  assert.throws(() => formatErrorChain(error, {}), RangeError);
+  // fallbackErrorText guards the read itself, because the MCP server's fallback has no guard of
+  // its own around the redaction that follows it.
+  assert.equal(fallbackErrorText(error), "Calavera stopped with an error it could not display.");
+  assert.equal(errorText(error, {}), "Calavera stopped with an error it could not display.");
 });
