@@ -1,14 +1,10 @@
 // Issue #643: the generated repository-controls script sorted arrays with `.sort()` and no
 // comparator, which type-aware linting in a generated project reports as
-// typescript(require-array-sort-compare). The script also put a value that type-aware linting
-// cannot prove is a string into a template literal, reported as
-// typescript(restrict-template-expressions). Every sort now passes one code-unit comparison, which
+// typescript(require-array-sort-compare). Every sort now passes one code-unit comparison, which
 // keeps the order the default sort gave, so the drift results do not change, and keeps the order
-// independent of the locale.
+// independent of the locale. templates-type-aware-lint.test.mjs keeps the warnings from coming back.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import {
   createRepositoryControlsConfig,
@@ -25,16 +21,6 @@ import {
   runRepositoryControls,
 } from "../src/templates/repository-controls.mjs";
 
-const REPOSITORY_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
-const TEMPLATE = fileURLToPath(
-  new URL("../src/templates/repository-controls.mjs", import.meta.url),
-);
-const OXLINT = fileURLToPath(new URL("bin/oxlint", import.meta.resolve("oxlint/package.json")));
-const TYPE_AWARE_RULES = [
-  "typescript/require-array-sort-compare",
-  "typescript/restrict-template-expressions",
-];
-
 // Ordered by UTF-16 code unit, as the default sort orders them: digits, then uppercase, then the
 // underscore, then lowercase, then letters outside ASCII. A locale-aware comparison would place
 // "_e2e" first and "äudit" next to "Build".
@@ -49,41 +35,6 @@ function policy() {
     }),
   );
 }
-
-test("the template has no type-aware lint warnings for sorting or template literals", () => {
-  // The repository's own `oxlint` run is not type-aware, but generated projects lint with
-  // `lint.options.typeAware: true`, so this runs the two type-aware rules on the template.
-  const result = spawnSync(
-    process.execPath,
-    [
-      OXLINT,
-      "--type-aware",
-      "-A",
-      "all",
-      ...TYPE_AWARE_RULES.flatMap((rule) => ["-D", rule]),
-      "--format",
-      "json",
-      TEMPLATE,
-    ],
-    { cwd: REPOSITORY_ROOT, encoding: "utf8" },
-  );
-  assert.equal(result.error, undefined);
-  assert.ok(
-    result.stdout.trimStart().startsWith("{"),
-    `oxlint did not report JSON:\n${result.stdout}\n${result.stderr}`,
-  );
-  const report = JSON.parse(result.stdout);
-  // Oxlint ignores an unknown rule name, and runs no type-aware rule without oxlint-tsgolint, so a
-  // count below two means the check silently stopped checking.
-  assert.equal(report.number_of_rules, TYPE_AWARE_RULES.length);
-  assert.deepEqual(
-    report.diagnostics.map(
-      ({ code, labels }) => `${labels[0]?.span.line}:${labels[0]?.span.column} ${code}`,
-    ),
-    [],
-  );
-  assert.equal(result.status, 0);
-});
 
 test("desired state sorts required checks, merge methods, and release branches by code unit", () => {
   const config = policy();

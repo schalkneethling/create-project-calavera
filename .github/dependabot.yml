@@ -26,6 +26,13 @@ updates:
       tauri:
         patterns:
           - "@tauri-apps/*"
+      # The lockfile keys oxlint by the version of its oxlint-tsgolint peer, so a
+      # bump of either one rewrites the same entry, and separate pull requests
+      # conflict as the Tauri ones did (#565).
+      oxlint:
+        patterns:
+          - "oxlint"
+          - "oxlint-tsgolint"
 
   - package-ecosystem: "github-actions"
     directory: "/"
