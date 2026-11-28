@@ -231,3 +231,33 @@ test("agent-init in a terminal refuses a linked .codex after codex is picked at 
     assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
   });
 });
+
+// Skipping the MCP config at the prompt writes no MCP config, so a linked `.codex` stops nothing.
+// The run is in-process, unlike the CLI runs above, so mutation testing sees it too.
+test("agent-init in a terminal with skip picked at the prompt writes nothing through a linked .codex", async () => {
+  await withProject(async ({ project, outside }) => {
+    await symlink(outside, join(project, ".codex"));
+    const outsideBefore = await snapshotDirectory(outside);
+    const previousCwd = process.cwd();
+    const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    process.chdir(project);
+    try {
+      await agentBootstrap(
+        {},
+        {
+          ask: {
+            guidanceMode: async () => "append",
+            mcpHarness: async () => "skip",
+          },
+        },
+      );
+    } finally {
+      process.chdir(previousCwd);
+      if (original) Object.defineProperty(process.stdin, "isTTY", original);
+      else delete process.stdin.isTTY;
+    }
+
+    assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
+  });
+});
