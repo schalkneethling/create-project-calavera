@@ -28,7 +28,7 @@ Feature: Calavera refuses changed bytes for an already-locked artifact version
     And the mirror serves "skill-project-goal" 0.1.0 with another integrity
     When the person runs "artifacts update skill-code-review"
     Then the command stops with the same error for "skill-project-goal"
-    And the project is unchanged
+    And the lock, the installed files, and ".calavera/packages" are unchanged
 
   Scenario: The person updates the artifact on purpose
     Given the mirror serves "skill-project-goal" 0.1.0 with another integrity

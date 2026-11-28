@@ -33,14 +33,25 @@ function recipeWith(ids) {
 /**
  * The registry stand-in, serving the workspace payloads, with the integrity and the registry of
  * each resolution taken from `served` when it names the artifact, as a mirror would serve them.
+ * `extracted` lists the ID of each package it downloads and extracts.
  *
  * @param {Map<string, string>} releases
  * @param {Map<string, string>} served Integrity per artifact ID.
  */
 function mirrorRegistry(releases, served) {
   const registry = stubRegistry(releases, { registry: MIRROR });
+  /** @type {string[]} */
+  const extracted = [];
   return {
     ...registry,
+    extracted,
+    extract: async (
+      /** @type {Parameters<typeof registry.extract>[0]} */ resolution,
+      /** @type {string} */ destination,
+    ) => {
+      extracted.push(resolution.artifact.id);
+      return registry.extract(resolution, destination);
+    },
     resolve: async (/** @type {Parameters<typeof registry.resolve>[0]} */ request) => {
       const resolution = await registry.resolve(request);
       const integrity = served.get(request.id);
@@ -139,6 +150,8 @@ for (const dryRun of [false, true]) {
         assertRefusal,
       );
 
+      // The refusal comes before the download, so the changed bytes are never fetched.
+      assert.deepEqual(registry.extracted, []);
       assert.deepEqual(await snapshot(), before);
     });
   });
@@ -167,6 +180,10 @@ test("artifacts update naming another artifact refuses a locked version the regi
       assertRefusal,
     );
 
+    assert.ok(
+      !registry.extracted.includes("skill-project-goal"),
+      "the changed bytes are never fetched",
+    );
     assert.deepEqual(await snapshot(), before);
   });
 });

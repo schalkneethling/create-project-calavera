@@ -1666,7 +1666,7 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
  * @returns {Promise<{ entries: ArtifactLockEntry[], changes: AiChange[], sourcePaths: Map<string, string>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
  */
 async function stageArtifactInstall(recipe, selections, plan, registry) {
-  const { advanceIds, artifactTag, dryRun, loadFormatter } = plan;
+  const { locked: lockedPlan, advanceIds, artifactTag, dryRun, loadFormatter } = plan;
   // A project whose formatter cannot load, or that links a folder the install writes into
   // (#1193), stops the dry run and the install alike, before anything is resolved or staged.
   await loadFormatter();
@@ -1689,7 +1689,7 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
 
   try {
     for (const selection of selections) {
-      const locked = plan.locked?.byId.get(selection.id);
+      const locked = lockedPlan?.byId.get(selection.id);
       const pinned = locked ?? plan.approvedById?.get(selection.id);
       const shouldAdvance = advanceIds.has(selection.id);
       const resolution = await registry.resolve({
@@ -1700,8 +1700,8 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
       });
       collected.add(resolution);
       // Before the extract, so changed bytes are never downloaded or staged.
-      if (plan.locked && locked && !shouldAdvance) {
-        assertLockedIntegrity(locked, resolution, plan.locked.updateCommand);
+      if (lockedPlan && locked && !shouldAdvance) {
+        assertLockedIntegrity(locked, resolution, lockedPlan.updateCommand);
       }
       const stage = join(stagingRoot, "packages", selection.id);
       const extracted = await registry.extract(resolution, stage, packageJson.version);
