@@ -33,7 +33,8 @@ function recipeWith(ids) {
 /**
  * The registry stand-in, serving the workspace payloads, with the integrity and the registry of
  * each resolution taken from `served` when it names the artifact, as a mirror would serve them.
- * `extracted` lists the ID of each package it downloads and extracts.
+ * `extracted` lists the ID of each package it downloads and extracts, and `tags` the release tag
+ * of each resolve request.
  *
  * @param {Map<string, string>} releases
  * @param {Map<string, string>} served Integrity per artifact ID.
@@ -42,9 +43,12 @@ function mirrorRegistry(releases, served) {
   const registry = stubRegistry(releases, { registry: MIRROR });
   /** @type {string[]} */
   const extracted = [];
+  /** @type {(string | undefined)[]} */
+  const tags = [];
   return {
     ...registry,
     extracted,
+    tags,
     extract: async (
       /** @type {Parameters<typeof registry.extract>[0]} */ resolution,
       /** @type {string} */ destination,
@@ -53,6 +57,7 @@ function mirrorRegistry(releases, served) {
       return registry.extract(resolution, destination);
     },
     resolve: async (/** @type {Parameters<typeof registry.resolve>[0]} */ request) => {
+      tags.push(request.tag);
       const resolution = await registry.resolve(request);
       const integrity = served.get(request.id);
       return integrity ? { ...resolution, integrity, resolved: MIRROR_TARBALL } : resolution;
@@ -203,6 +208,8 @@ test("artifacts update naming the artifact accepts the bytes the registry now se
       registry,
     );
 
+    // An update without --tag follows latest.
+    assert.deepEqual(registry.tags, ["latest"]);
     const [entry] = (await readLock()).artifacts;
     assert.equal(entry.version, "0.1.0");
     assert.equal(entry.integrity, CHANGED_INTEGRITY);
