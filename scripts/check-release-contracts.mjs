@@ -231,4 +231,28 @@ assert.match(menuWorkflow, /tags: \["menu-bar-v\*"\]/);
 assert.match(menuWorkflow, /--target universal-apple-darwin/);
 assert.match(menuWorkflow, /environment: publish/);
 
+// Every setup-uv step refuses a uv download without a known SHA-256 checksum (#1342). Without
+// require-checksums, setup-uv installs a uv version it has no checksum for unverified.
+let setupUvSteps = 0;
+for (const name of await readdir(".github/workflows")) {
+  if (!/\.ya?ml$/.test(name)) continue;
+  const lines = (await readFile(join(".github/workflows", name), "utf8")).split("\n");
+  lines.forEach((line, index) => {
+    if (!/^\s*(?:- )?uses: astral-sh\/setup-uv@/.test(line)) return;
+    setupUvSteps += 1;
+    const stepIndent = line.indexOf("uses:");
+    const nextStep = lines.findIndex(
+      (other, otherIndex) =>
+        otherIndex > index && /^\s*- /.test(other) && other.indexOf("-") < stepIndent,
+    );
+    const step = lines.slice(index, nextStep === -1 ? undefined : nextStep).join("\n");
+    assert.match(
+      step,
+      /^\s+require-checksums: "true"$/m,
+      `${name}:${index + 1}: setup-uv must set require-checksums: "true"`,
+    );
+  });
+}
+assert.notEqual(setupUvSteps, 0, "the workflows must install uv through setup-uv");
+
 console.info("Release boundaries and channels satisfy the documented contracts.");
