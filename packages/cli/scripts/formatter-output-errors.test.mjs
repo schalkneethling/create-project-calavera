@@ -118,6 +118,7 @@ test("a formatter that returns only the first line of Markdown is a different fa
         assertQuotesNothing(error),
         /^a test formatter returned text for docs\/notes\.md that ends after the first line, so it lost the rest of what Calavera sent\. Calavera writes nothing from it\. /,
       );
+      assert.equal(error.kind, "changed-content");
       return true;
     },
   );
@@ -158,8 +159,10 @@ test("a formatter that only reformats Markdown, including to CRLF line endings, 
   for (const [lineEnd, endsWithLineEnd] of [
     ["\n", true],
     ["\r\n", true],
-    // A formatter that leaves out the line end after the last line still holds nothing else.
+    // A formatter that leaves out the final line end, as Oxfmt does when insertFinalNewline is
+    // false, holds nothing else, and the text keeps no final line end either.
     ["\n", false],
+    ["\r\n", false],
   ]) {
     const formatter = {
       description: "a test formatter",
@@ -175,7 +178,7 @@ test("a formatter that only reformats Markdown, including to CRLF line endings, 
         "# Notes\n\n- one\n- two\n",
         async () => formatter,
       ),
-      ["# Notes", "", "* one", "* two", ""].join(lineEnd),
+      ["# Notes", "", "* one", "* two", ...(endsWithLineEnd ? [""] : [])].join(lineEnd),
     );
   }
 });

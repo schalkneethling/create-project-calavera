@@ -299,6 +299,24 @@ test("Given a Vite+ project whose .editorconfig asks for CRLF line endings, when
   );
 });
 
+test("Given a Vite+ project whose Oxfmt settings turn off the final newline, when Calavera formats Markdown, then the text has no final line end and vp fmt --check accepts it", async () => {
+  await using project = await createTemporaryFixture("generated-text-no-final-newline", {
+    ".oxfmtrc.json": json({ insertFinalNewline: false }),
+  });
+  await writeVitePlusFormatter(project.root);
+  const formatter = await loadProjectFormatter(project.root, "managed");
+
+  const formatted = await formatGeneratedText(
+    "notes.md",
+    "# Notes\n\n- one\n- two\n",
+    async () => formatter,
+  );
+  assert.equal(formatted, "# Notes\n\n- one\n- two");
+  await writeFile(join(project.root, "notes.md"), formatted);
+  const check = vpFmt(project.root, ["--check", "notes.md"]);
+  assert.equal(check.status, 0, `vp fmt --check failed:\n${check.stdout}${check.stderr}`);
+});
+
 test("Given Markdown without a final line end, when Calavera formats it in a Vite+ project, then it gets the line end vp fmt adds", async () => {
   await using project = await createTemporaryFixture("generated-text-no-final-line-end", {});
   await writeVitePlusFormatter(project.root);

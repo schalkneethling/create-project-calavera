@@ -63,7 +63,8 @@ export async function formatGeneratedText(path, text, loadFormatter) {
     // where it ends, so Calavera sends an end marker after a blank line, as a block of its own: an
     // HTML comment, which the formatter keeps as it is and which leaves the blocks before it as
     // they would be without it. The random part means that neither the text nor anything printed
-    // holds the marker by chance. Text without a final line end gets one, as Oxfmt adds one.
+    // holds the marker by chance. The text ends with whatever the formatter puts after the
+    // marker, so text without a final line end gets one, unless the project turns it off.
     const endMarker = `<!-- end of the text Calavera sent ${randomUUID()} -->`;
     const formatted = await formatter.format(
       path,
@@ -90,15 +91,18 @@ export async function formatGeneratedText(path, text, loadFormatter) {
       );
     }
     const end = formatted.lastIndexOf(endMarker);
-    // A line end, "\n" or "\r\n", may follow the marker, and nothing else.
-    if (end !== -1 && !/^(\r?\n)?$/.test(formatted.slice(end + endMarker.length))) {
+    // A line end, "\n" or "\r\n", may follow the marker, and nothing else. No line end follows it
+    // when the project's Oxfmt settings turn off the final newline.
+    const finalLineEnd = formatted.slice(end + endMarker.length);
+    if (end !== -1 && !/^(\r?\n)?$/.test(finalLineEnd)) {
       throw new FormatterFailure(
         "printed-output",
         `${formatter.description} returned text for ${path} that does not end with the formatted text, so something came after it, such as output that vite.config.ts printed. ${PRINTS_NOTHING}`,
       );
     }
     // The blank line before the marker shows that the marker stayed a block of its own. The text
-    // Calavera writes ends with the line end before that blank line.
+    // Calavera writes ends where that blank line starts, followed by the formatter's own final
+    // line end, the one after the marker, so it ends the way vp fmt --check expects.
     const beforeMarker = formatted.slice(0, end);
     if (end === -1 || !/\r?\n\r?\n$/.test(beforeMarker)) {
       throw new FormatterFailure(
@@ -106,7 +110,7 @@ export async function formatGeneratedText(path, text, loadFormatter) {
         `${formatter.description} returned text for ${path} that does not end the way the text Calavera sent ends, so it lost or changed the end of what Calavera sent. ${CHANGED_CONTENT}`,
       );
     }
-    return beforeMarker.replace(/\r?\n$/, "");
+    return `${beforeMarker.replace(/\r?\n\r?\n$/, "")}${finalLineEnd}`;
   }
 
   return text;
