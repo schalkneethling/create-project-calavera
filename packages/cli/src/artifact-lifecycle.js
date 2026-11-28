@@ -178,9 +178,11 @@ async function planArtifactCacheBlock(state, declared, command) {
  *   of UPDATE_CHECK_DEADLINE_MS, so a test can use a short one.
  * @typedef {{ resolve: typeof resolveArtifactPackage, extract: typeof extractArtifactPackage }} ArtifactRegistry
  * @typedef {{ id: string, target?: string }} ArtifactSelection
- * @typedef {{ byId: Map<string, ArtifactLockEntry>, updateCommand: (id: string, tag: string) => string }} LockedSelections
- *   The lock entries of the selections an install stages again, and the command that updates one
- *   of them on purpose, which the refusal of a changed integrity names (#655).
+ * @typedef {{ byId: Map<string, ArtifactLockEntry>, namedIds: Set<string>, updateCommand: (id: string, tag: string) => string }} LockedSelections
+ *   The lock entries of the selections an install stages again, the IDs the person named in an
+ *   `artifacts update <id>`, which may lock new bytes for their locked version, and the command
+ *   that updates one of them on purpose, which the refusal of a changed integrity names (#655,
+ *   #1369).
  * @typedef {import("./ai/artifacts.js").AiChange} AiChange
  * @typedef {import("./utils/project-formatter.js").ProjectFormatter} ProjectFormatter
  * @typedef {{ contents: string | undefined, writesGitignore: boolean, writesState: boolean, changes: import("./ignore-lines.js").IgnoreChange[], gitignoreBlocks: import("./ignore-lines.js").IgnoreLines[] }} ArtifactCacheBlockPlan
@@ -1612,6 +1614,8 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
     {
       locked: {
         byId: lockedById,
+        // #1369: `--all` names no artifact, so every locked version it keeps is checked.
+        namedIds: updating && !options.artifactAll ? requestedIds : new Set(),
         updateCommand: (id, tag) => artifactUpdateCommand(recipe, options.config, id, tag),
       },
       advanceIds: updating ? requestedIds : new Set(),
@@ -1653,8 +1657,10 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
  * this is a dry run, runs `preflight` with the staged sources and then commits the packages,
  * outputs, state, and a lock holding `keptEntries` plus the staged entries in one artifact
  * transaction. A selection keeps its locked version unless its
- * ID is in `advanceIds`, and a locked version must arrive with the integrity its lock entry
- * records (#655). A selection without a lock entry that `approvedById` lists installs at that
+ * ID is in `advanceIds`. A locked version that stays, because the selection keeps it or because its
+ * tag resolves to it again, must arrive with the integrity its lock entry records, unless the
+ * person named the selection (#655, #1369). Every selection is resolved and checked before any is
+ * downloaded, so a refusal downloads and stages nothing. A selection without a lock entry that `approvedById` lists installs at that
  * approved version and tag. Call `dispose` to remove the staging directory once its sources are no
  * longer needed.
  *
@@ -1688,6 +1694,7 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
   const cache = dryRun ? join(stagingRoot, "cache") : resolve(CACHE_PATH);
 
   try {
+    const resolutions = [];
     for (const selection of selections) {
       const locked = lockedPlan?.byId.get(selection.id);
       const pinned = locked ?? approvedById?.get(selection.id);
@@ -1699,10 +1706,18 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
         cache,
       });
       collected.add(resolution);
-      // Before the extract, so changed bytes are never downloaded or staged.
-      if (lockedPlan && locked && !shouldAdvance) {
+      // #1369: an advancing selection whose tag resolves to the locked version keeps that version,
+      // so it is checked as well, unless the person named it in `artifacts update <id>`.
+      const keepsLockedVersion = !shouldAdvance || resolution.version === locked?.version;
+      if (lockedPlan && locked && keepsLockedVersion && !lockedPlan.namedIds.has(selection.id)) {
         assertLockedIntegrity(locked, resolution, lockedPlan.updateCommand);
       }
+      resolutions.push({ selection, resolution });
+    }
+
+    // After every check, so changed bytes are never downloaded or staged, and a refusal downloads
+    // no other selection either.
+    for (const { selection, resolution } of resolutions) {
       const stage = join(stagingRoot, "packages", selection.id);
       const extracted = await registry.extract(resolution, stage, packageJson.version);
       sourcePaths.set(selection.id, extracted.payloadPath);
