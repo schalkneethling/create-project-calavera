@@ -35,6 +35,17 @@ test("the CLI's fallback error text is redacted when the chain cannot be formatt
   assert.equal(errorText(error, env), "registry refused [redacted] and [redacted]");
 });
 
+test("the CLI's fallback removes terminal control sequences before it redacts, as the formatted chain does", () => {
+  // A reset sequence inside the token splits it for the redaction patterns, but a terminal does
+  // not show the sequence, so the reader would see the whole token.
+  const splitToken = `${githubToken.slice(0, 14)}\u001b[0m${githubToken.slice(14)}`;
+  const error = unformattableError(`registry refused \u001b[31m${splitToken}`);
+
+  // The precondition: this error takes the fallback path, not the formatted one.
+  assert.throws(() => formatErrorChain(error, {}), RangeError);
+  assert.equal(errorText(error, {}), "registry refused [redacted]");
+});
+
 test("the CLI's fallback prints a fixed message when the redaction itself fails", () => {
   const env = {
     get NPM_TOKEN() {

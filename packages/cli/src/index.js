@@ -7360,10 +7360,10 @@ export function errorText(error, env = process.env) {
   try {
     return formatErrorChain(error, env);
   } catch {
-    // A failure to format the error must not hide the error itself, and the error's own message
-    // is redacted as the formatted chain is, as the MCP server's fallback does (#1292).
+    // A failure to format the error must not hide the error itself. The error's own message loses
+    // its terminal control sequences and is redacted, as the formatted chain is (#1292).
     try {
-      return redactSecrets(fallbackErrorText(error), env);
+      return redactSecrets(stripVTControlCharacters(fallbackErrorText(error)), env);
     } catch {
       return UNDISPLAYABLE_ERROR_TEXT;
     }
