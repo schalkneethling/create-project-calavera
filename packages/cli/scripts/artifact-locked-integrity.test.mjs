@@ -109,7 +109,10 @@ test("artifacts install accepts a locked version the registry serves with the lo
 
     const [lockedEntry] = (await readLock()).artifacts;
 
-    await runArtifactCommand({ config: CONFIG, dryRun: false, artifactAction: "install" }, registry);
+    await runArtifactCommand(
+      { config: CONFIG, dryRun: false, artifactAction: "install" },
+      registry,
+    );
 
     assert.deepEqual(registry.requests, [{ id: "skill-project-goal", version: "0.1.0" }]);
     // The lock records the mirror's tarball URL for the same bytes, and nothing else changes.
@@ -149,10 +152,7 @@ test("artifacts update naming another artifact refuses a locked version the regi
   await inLockedProject(["skill-project-goal", "skill-code-review"], releases, async () => {
     const before = await snapshot();
     releases.set("skill-code-review", "0.2.0");
-    const registry = mirrorRegistry(
-      releases,
-      new Map([["skill-project-goal", CHANGED_INTEGRITY]]),
-    );
+    const registry = mirrorRegistry(releases, new Map([["skill-project-goal", CHANGED_INTEGRITY]]));
 
     await assert.rejects(
       runArtifactCommand(
@@ -174,10 +174,7 @@ test("artifacts update naming another artifact refuses a locked version the regi
 test("artifacts update naming the artifact accepts the bytes the registry now serves and locks their integrity", async () => {
   const releases = new Map([["skill-project-goal", "0.1.0"]]);
   await inLockedProject(["skill-project-goal"], releases, async () => {
-    const registry = mirrorRegistry(
-      releases,
-      new Map([["skill-project-goal", CHANGED_INTEGRITY]]),
-    );
+    const registry = mirrorRegistry(releases, new Map([["skill-project-goal", CHANGED_INTEGRITY]]));
 
     await runArtifactCommand(
       {
@@ -192,5 +189,37 @@ test("artifacts update naming the artifact accepts the bytes the registry now se
     const [entry] = (await readLock()).artifacts;
     assert.equal(entry.version, "0.1.0");
     assert.equal(entry.integrity, CHANGED_INTEGRITY);
+  });
+});
+
+test("the refusal for an artifact locked on next names the update that keeps it on next", async () => {
+  const releases = new Map([["skill-project-goal", "0.1.0"]]);
+  await inLockedProject(["skill-project-goal"], releases, async () => {
+    await runArtifactCommand(
+      {
+        config: CONFIG,
+        dryRun: false,
+        artifactAction: "update",
+        artifactId: "skill-project-goal",
+        artifactTag: "next",
+      },
+      stubRegistry(releases),
+    );
+    const registry = mirrorRegistry(releases, new Map([["skill-project-goal", CHANGED_INTEGRITY]]));
+
+    await assert.rejects(
+      runArtifactCommand({ config: CONFIG, dryRun: false, artifactAction: "install" }, registry),
+      (/** @type {unknown} */ error) => {
+        assertRefusal(error);
+        const { message } = /** @type {Error} */ (error);
+        assert.ok(
+          message.includes(
+            "pnpm dlx create-project-calavera artifacts update skill-project-goal --tag next, which resolves its next tag again",
+          ),
+          message,
+        );
+        return true;
+      },
+    );
   });
 });
