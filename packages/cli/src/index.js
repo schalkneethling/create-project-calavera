@@ -222,6 +222,7 @@ import {
   fallbackErrorText,
   formatErrorChain,
   truncateFailureLine,
+  UNDISPLAYABLE_ERROR_TEXT,
 } from "./utils/error-chain.js";
 import {
   assertWorkspacePath,
@@ -235,6 +236,7 @@ import {
 import { isNotEmptyString, isPlainObject } from "./utils/guards.js";
 import { textHash } from "./utils/hash.js";
 import { logger } from "./utils/logger.js";
+import { redactSecrets } from "./utils/redact.js";
 import {
   createCursorMcpEntry,
   openCodeMcpLocations,
@@ -7350,14 +7352,21 @@ function resultCommandNamedIn(rawArgs) {
  * The error and its causes as text, redacted, as the CLI prints an error that stops a command.
  *
  * @param {unknown} error
+ * @param {Record<string, string | undefined>} [env] The environment whose secret values are
+ *   redacted; tests pass their own.
  * @returns {string}
  */
-function errorText(error) {
+export function errorText(error, env = process.env) {
   try {
-    return formatErrorChain(error);
+    return formatErrorChain(error, env);
   } catch {
-    // A failure to format the error must not hide the error itself.
-    return fallbackErrorText(error);
+    // A failure to format the error must not hide the error itself, and the error's own message
+    // is redacted as the formatted chain is, as the MCP server's fallback does (#1292).
+    try {
+      return redactSecrets(fallbackErrorText(error), env);
+    } catch {
+      return UNDISPLAYABLE_ERROR_TEXT;
+    }
   }
 }
 
