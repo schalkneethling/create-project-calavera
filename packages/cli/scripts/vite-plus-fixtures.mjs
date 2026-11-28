@@ -282,15 +282,18 @@ process.exit(${exitCode});
  * project directory, here `.oxfmtrc.json` and `.editorconfig`, so a test can configure them.
  *
  * @param {string} directory
- * @param {{ bin?: Record<string, string>, banner?: string, hang?: boolean, failFor?: string }} [options] `bin`
+ * @param {{ bin?: Record<string, string>, banner?: string, hang?: boolean, failFor?: string, loadsConfig?: boolean }} [options] `bin`
  *   replaces the package's bin, such as to leave out vp. `banner` is printed first, as a
  *   vite.config.ts that logs does. `hang` keeps vp running forever, as a vite.config.ts that waits
  *   on something that never completes does. `failFor` makes vp exit with an error when it formats
  *   that path, as a formatter that cannot parse one file does, and formats every other path.
+ *   `loadsConfig` makes vp import the project's own vite.config.ts before it formats, as Vite+
+ *   does, so whatever that file prints, at load or in an `exit` handler, reaches vp's output; the
+ *   package then exports a `defineConfig` that returns its argument, for the file to import.
  */
 export async function writeVitePlusFormatter(
   directory,
-  { bin, banner, hang = false, failFor } = {},
+  { bin, banner, hang = false, failFor, loadsConfig = false } = {},
 ) {
   const packageDirectory = join(directory, "node_modules/vite-plus");
   await mkdir(join(packageDirectory, "bin"), { recursive: true });
@@ -301,19 +304,29 @@ export async function writeVitePlusFormatter(
       version: vitePlusFixtureRelease,
       type: "module",
       bin: bin ?? { vp: "./bin/vp" },
-      exports: { "./package.json": "./package.json" },
+      exports: {
+        ...(loadsConfig ? { ".": "./index.js" } : {}),
+        "./package.json": "./package.json",
+      },
     }),
   );
+  if (loadsConfig) {
+    await writeFile(
+      join(packageDirectory, "index.js"),
+      "export const defineConfig = (config) => config;\n",
+    );
+  }
   await writeFile(
     join(packageDirectory, "bin/vp"),
     `#!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 const [command, ...args] = process.argv.slice(2);
 if (command !== "fmt") {
   console.error(\`vp stub: only fmt is supported, not \${command}\`);
   process.exit(1);
 }
-${failFor === undefined ? "" : `if (args.includes(${JSON.stringify(`--stdin-filepath=${failFor}`)})) {\n  console.error(${JSON.stringify(`vp stub: cannot format ${failFor}`)});\n  process.exit(2);\n}\n`}${banner === undefined ? "" : `console.log(${JSON.stringify(banner)});\n`}${hang ? "await new Promise(() => setInterval(() => {}, 60_000));\n" : ""}const result = spawnSync(process.execPath, [${JSON.stringify(oxfmtBin)}, ...args], { stdio: "inherit" });
+${loadsConfig ? 'await import(pathToFileURL("vite.config.ts").href);\n' : ""}${failFor === undefined ? "" : `if (args.includes(${JSON.stringify(`--stdin-filepath=${failFor}`)})) {\n  console.error(${JSON.stringify(`vp stub: cannot format ${failFor}`)});\n  process.exit(2);\n}\n`}${banner === undefined ? "" : `console.log(${JSON.stringify(banner)});\n`}${hang ? "await new Promise(() => setInterval(() => {}, 60_000));\n" : ""}const result = spawnSync(process.execPath, [${JSON.stringify(oxfmtBin)}, ...args], { stdio: "inherit" });
 process.exit(result.status ?? 1);
 `,
   );

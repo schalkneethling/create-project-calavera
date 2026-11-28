@@ -78,8 +78,9 @@ export async function writeJSON(value, path, formatter) {
  */
 export async function formatJSONText(json, path, formatter) {
   const text = await formatter.format(path, json);
-  // The formatter runs the project's vite.config.ts, and anything that file prints, such as a
-  // dotenv banner, arrives before the formatted text. Text that no longer holds the values goes
+  // The formatter runs the project's vite.config.ts, and anything that file prints arrives before
+  // the formatted text, such as a dotenv banner, or after it, such as a line from an exit handler
+  // (#1272). Either way the text no longer parses. Text that no longer holds the values goes
   // nowhere near the file.
   // #1157: neither error quotes the text, because it can hold the file's values or whatever
   // vite.config.ts printed.

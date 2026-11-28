@@ -1,4 +1,6 @@
 // @ts-check
+import { randomUUID } from "node:crypto";
+
 import { CHANGED_CONTENT, PRINTS_NOTHING, writeJSON } from "./json-rewrite.js";
 import { FormatterFailure } from "./formatter-failure.js";
 
@@ -55,16 +57,26 @@ export async function formatGeneratedText(path, text, loadFormatter) {
 
   if (path.endsWith(".md")) {
     const formatter = await loadFormatter();
-    const formatted = await formatter.format(path, text);
-    // Like writeJSON, a line that vite.config.ts prints arrives before the formatted text. Every
-    // Markdown file Calavera generates starts with a line the formatter keeps as it is, a heading
-    // or an HTML comment, so formatted text that starts differently holds something else. Only the
-    // line's text is compared, because a project whose .editorconfig sets end_of_line = crlf gets
-    // that line back followed by "\r\n", not "\n".
+    // Output that vite.config.ts prints can arrive on either side of the formatted text: a line it
+    // prints when it loads comes before, and a line it prints from a timer or an exit handler
+    // comes after (#1272). The text's first line shows where it starts. Nothing in the text shows
+    // where it ends, so Calavera sends an end marker after a blank line, as a block of its own: an
+    // HTML comment, which the formatter keeps as it is and which leaves the blocks before it as
+    // they would be without it. The random part means that neither the text nor anything printed
+    // holds the marker by chance. Text without a final line end gets one, as Oxfmt adds one.
+    const endMarker = `<!-- end of the text Calavera sent ${randomUUID()} -->`;
+    const formatted = await formatter.format(
+      path,
+      `${text}${text.endsWith("\n") ? "\n" : "\n\n"}${endMarker}\n`,
+    );
+    // Every Markdown file Calavera generates starts with a line the formatter keeps as it is, a
+    // heading or an HTML comment, so formatted text that starts differently holds something else.
+    // Only the line's text is compared, because a project whose .editorconfig sets
+    // end_of_line = crlf gets that line back followed by "\r\n", not "\n".
     const firstLine = text.split("\n", 1)[0] ?? "";
     const formattedFirstLine = formatted.split(/\r?\n/, 1)[0];
-    // #1157: neither error quotes a line, because either one can hold the file's text or
-    // whatever vite.config.ts printed.
+    // #1157: no error quotes a line, because any one can hold the file's text or whatever
+    // vite.config.ts printed.
     if (formattedFirstLine !== firstLine) {
       throw new FormatterFailure(
         "printed-output",
@@ -77,7 +89,24 @@ export async function formatGeneratedText(path, text, loadFormatter) {
         `${formatter.description} returned text for ${path} that ends after the first line, so it lost the rest of what Calavera sent. ${CHANGED_CONTENT}`,
       );
     }
-    return formatted;
+    const end = formatted.lastIndexOf(endMarker);
+    // A line end, "\n" or "\r\n", may follow the marker, and nothing else.
+    if (end !== -1 && !/^(\r?\n)?$/.test(formatted.slice(end + endMarker.length))) {
+      throw new FormatterFailure(
+        "printed-output",
+        `${formatter.description} returned text for ${path} that does not end with the formatted text, so something came after it, such as output that vite.config.ts printed. ${PRINTS_NOTHING}`,
+      );
+    }
+    // The blank line before the marker shows that the marker stayed a block of its own. The text
+    // Calavera writes ends with the line end before that blank line.
+    const beforeMarker = formatted.slice(0, end);
+    if (end === -1 || !/\r?\n\r?\n$/.test(beforeMarker)) {
+      throw new FormatterFailure(
+        "changed-content",
+        `${formatter.description} returned text for ${path} that does not end the way the text Calavera sent ends, so it lost or changed the end of what Calavera sent. ${CHANGED_CONTENT}`,
+      );
+    }
+    return beforeMarker.replace(/\r?\n$/, "");
   }
 
   return text;
