@@ -208,7 +208,9 @@ test("artifacts update naming the artifact accepts the bytes the registry now se
       registry,
     );
 
-    // An update without --tag follows latest.
+    // The update resolves the tag again, without the locked version, and without --tag follows
+    // latest.
+    assert.deepEqual(registry.requests, [{ id: "skill-project-goal", version: undefined }]);
     assert.deepEqual(registry.tags, ["latest"]);
     const [entry] = (await readLock()).artifacts;
     assert.equal(entry.version, "0.1.0");
