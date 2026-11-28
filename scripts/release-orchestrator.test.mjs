@@ -333,6 +333,7 @@ async function contractFixture(t, fledglingSpec) {
     ".github/workflows/publish.yml",
     ".github/workflows/release-pr.yml",
     ".github/workflows/menu-bar-release.yml",
+    ".github/workflows/codeql.yml",
   ]) {
     await cp(join(root, path), join(directory, path));
   }
