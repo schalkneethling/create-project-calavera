@@ -405,9 +405,13 @@ export function formatErrorChain(error, env = process.env) {
   ].join("\n");
 }
 
+/** What Calavera prints when it cannot even read or redact the error's own message. */
+export const UNDISPLAYABLE_ERROR_TEXT = "Calavera stopped with an error it could not display.";
+
 /**
  * The error's own message, for when `formatErrorChain` throws: a failure to
- * format the error must not hide the error itself.
+ * format the error must not hide the error itself. The text is not redacted,
+ * so a caller redacts it before printing it.
  *
  * @param {unknown} error
  * @returns {string}
@@ -416,6 +420,6 @@ export function fallbackErrorText(error) {
   try {
     return String(error instanceof Error ? error.message : error);
   } catch {
-    return "Calavera stopped with an error it could not display.";
+    return UNDISPLAYABLE_ERROR_TEXT;
   }
 }
