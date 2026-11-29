@@ -1158,9 +1158,15 @@ link, because the update check fills the registry cache in `.calavera/cache`.
 without `--dry-run`, when `.agents`, `.agents/skills`, `.agents/skills/calavera`,
 `.agents/calavera`, or `.calavera` is a symbolic link, because those are the
 folders the bootstrap writes the base skill, the MCP setup notes, and its state
-into. The message names the link; replace it with a real folder and run the
+into. They also stop when the folder of the chosen harness's MCP config is a
+symbolic link: `.codex` for the `codex` harness and `.cursor` for `cursor`. A
+harness named by `--mcp-harness` is checked before any prompt, and a harness
+picked at the prompt is checked right after it, still before anything is
+written. The message names the link; replace it with a real folder and run the
 command again. A link that points from another tool's folder to a folder under
-`.agents/` is fine.
+`.agents/`, such as `.claude/skills` to `.agents/skills`, is fine. The exception
+is a linked `.codex` or `.cursor` itself when the bootstrap writes that harness's
+MCP config.
 
 When a recipe installs a skill, Calavera also creates or updates
 `.coderabbit.yaml` so CodeRabbit excludes `.claude/skills/**`,

@@ -1,7 +1,8 @@
 // #1231 (owner decision of 2026-11-23 on #1193): `agent-init`, `--init`, and `bootstrap` refuse to
 // write through a symbolic link on the path of any folder the bootstrap writes into, before they
 // write anything, with the message and remedy that install, update, and apply use. A dry run stops
-// in the same place, so a refused run leaves the project and the link target byte-identical.
+// in the same place, so a refused run leaves the project and the link target byte-identical. #1238
+// adds the folder of the chosen harness's project MCP config, such as `.codex` or `.cursor`.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -18,9 +19,10 @@ const binPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 // The three names the CLI runs the bootstrap under (`runAgentBootstrap` in src/index.js).
 const ENTRY_POINTS = [["agent-init"], ["--init"], ["bootstrap"]];
 
-// Every folder the bootstrap writes into, each linked in turn: the base skill's folder and the
-// folders above it, the folder of the manual MCP setup notes, which any harness falls back to when
-// its MCP config cannot be written, and the folder of the state file.
+// Every folder the bootstrap writes into whatever the harness, each linked in turn: the base skill's
+// folder and the folders above it, the folder of the manual MCP setup notes, which any harness falls
+// back to when its MCP config cannot be written, and the folder of the state file. The folders of
+// the harnesses' MCP configs are in MCP_CONFIG_FOLDERS below.
 const LINKED_FOLDERS = [
   ".agents",
   ".agents/skills",
@@ -71,6 +73,41 @@ async function withProject(callback) {
     await rm(project, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });
   }
+}
+
+/**
+ * Runs `run` in `project` with standard input reported as a terminal, so the bootstrap may prompt,
+ * then restores the working folder and `process.stdin.isTTY`.
+ *
+ * @param {string} project
+ * @param {() => Promise<void>} run
+ */
+async function inTerminal(project, run) {
+  const previousCwd = process.cwd();
+  const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+  process.chdir(project);
+  try {
+    await run();
+  } finally {
+    process.chdir(previousCwd);
+    if (original) Object.defineProperty(process.stdin, "isTTY", original);
+    else delete process.stdin.isTTY;
+  }
+}
+
+/**
+ * Prompts that record their name in `asked` and fail the run, for tests that assert the bootstrap
+ * refuses before it asks anything.
+ *
+ * @param {string[]} asked
+ */
+function refusingPrompts(asked) {
+  const ask = (/** @type {string} */ prompt) => async () => {
+    asked.push(prompt);
+    throw new Error(`asked ${prompt} before the refusal`);
+  };
+  return { guidanceMode: ask("guidanceMode"), mcpHarness: ask("mcpHarness") };
 }
 
 for (const link of LINKED_FOLDERS) {
@@ -125,27 +162,128 @@ test("agent-init in a terminal refuses a linked .agents before it asks anything"
     const outsideBefore = await snapshotDirectory(outside);
     /** @type {string[]} */
     const asked = [];
-    const ask = (/** @type {string} */ prompt) => async () => {
-      asked.push(prompt);
-      throw new Error(`asked ${prompt} before the refusal`);
-    };
-    const previousCwd = process.cwd();
-    const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
-    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
-    process.chdir(project);
-    try {
+    await inTerminal(project, async () => {
+      await assert.rejects(agentBootstrap({}, { ask: refusingPrompts(asked) }), {
+        message: refusal(".agents"),
+      });
+    });
+
+    assert.deepEqual(asked, []);
+    assert.deepEqual(await snapshotDirectory(project), projectBefore);
+    assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
+  });
+});
+
+// #1238: the folder of the project MCP config is refused too, for the harness that writes into it:
+// `.codex` holds Codex's `config.toml` and `.cursor` holds Cursor's `mcp.json`. The Claude Code and
+// OpenCode configs are files at the project root, so their harnesses add no folder to check.
+const MCP_CONFIG_FOLDERS = [
+  { harness: "codex", link: ".codex" },
+  { harness: "cursor", link: ".cursor" },
+];
+
+for (const { harness, link } of MCP_CONFIG_FOLDERS) {
+  for (const entryPoint of ENTRY_POINTS) {
+    for (const dryRun of [false, true]) {
+      const args = [...entryPoint, ...(dryRun ? ["--dry-run"] : []), "--mcp-harness", harness];
+
+      test(`${args.join(" ")} refuses to write its MCP config through a linked ${link} and changes nothing`, async () => {
+        await withProject(async ({ project, outside }) => {
+          await symlink(outside, join(project, link));
+          const projectBefore = await snapshotDirectory(project);
+          const outsideBefore = await snapshotDirectory(outside);
+
+          const result = await runCli(project, args);
+
+          assert.notEqual(result.code, 0, result.stdout);
+          assert.ok(result.stderr.includes(refusal(link)), result.stderr);
+          assert.deepEqual(await snapshotDirectory(project), projectBefore);
+          assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
+        });
+      });
+    }
+  }
+}
+
+// Only the chosen harness's folder is refused: a linked `.codex` does not stop a run that writes
+// Cursor's config, and the run writes nothing through it.
+test("agent-init --mcp-harness cursor writes nothing through a linked .codex", async () => {
+  await withProject(async ({ project, outside }) => {
+    await symlink(outside, join(project, ".codex"));
+    const outsideBefore = await snapshotDirectory(outside);
+
+    const result = await runCli(project, ["agent-init", "--mcp-harness", "cursor"]);
+
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
+  });
+});
+
+// A harness picked at the prompt is checked as well, before anything is written.
+test("agent-init in a terminal refuses a linked .codex after codex is picked at the prompt", async () => {
+  await withProject(async ({ project, outside }) => {
+    await symlink(outside, join(project, ".codex"));
+    const projectBefore = await snapshotDirectory(project);
+    const outsideBefore = await snapshotDirectory(outside);
+    await inTerminal(project, async () => {
       await assert.rejects(
         agentBootstrap(
           {},
-          { ask: { guidanceMode: ask("guidanceMode"), mcpHarness: ask("mcpHarness") } },
+          {
+            ask: {
+              guidanceMode: async () => "append",
+              mcpHarness: async () => "codex",
+            },
+          },
         ),
-        { message: refusal(".agents") },
+        { message: refusal(".codex") },
       );
-    } finally {
-      process.chdir(previousCwd);
-      if (original) Object.defineProperty(process.stdin, "isTTY", original);
-      else delete process.stdin.isTTY;
-    }
+    });
+
+    assert.deepEqual(await snapshotDirectory(project), projectBefore);
+    assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
+  });
+});
+
+// Skipping the MCP config at the prompt writes no MCP config, so a linked `.codex` stops nothing.
+// The run is in-process, unlike the CLI runs above, so mutation testing sees it too.
+test("agent-init in a terminal with skip picked at the prompt writes nothing through a linked .codex", async () => {
+  await withProject(async ({ project, outside }) => {
+    await symlink(outside, join(project, ".codex"));
+    const outsideBefore = await snapshotDirectory(outside);
+    await inTerminal(project, async () => {
+      await agentBootstrap(
+        {},
+        {
+          ask: {
+            guidanceMode: async () => "append",
+            mcpHarness: async () => "skip",
+          },
+        },
+      );
+    });
+
+    assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
+  });
+});
+
+// A harness named by --mcp-harness is known before the prompts, so its folder is refused before
+// anything is asked, as #1231's folders are. In a terminal with an AGENTS.md, the guidance prompt
+// would otherwise be asked first.
+test("agent-init --mcp-harness codex in a terminal refuses a linked .codex before it asks anything", async () => {
+  await withProject(async ({ project, outside }) => {
+    await writeFile(join(project, "AGENTS.md"), "# Existing project guidance\n");
+    await symlink(outside, join(project, ".codex"));
+    const projectBefore = await snapshotDirectory(project);
+    const outsideBefore = await snapshotDirectory(outside);
+    /** @type {string[]} */
+    const asked = [];
+    await inTerminal(project, async () => {
+      await assert.rejects(
+        agentBootstrap({ mcpHarness: "codex" }, { ask: refusingPrompts(asked) }),
+        { message: refusal(".codex") },
+      );
+    });
 
     assert.deepEqual(asked, []);
     assert.deepEqual(await snapshotDirectory(project), projectBefore);
