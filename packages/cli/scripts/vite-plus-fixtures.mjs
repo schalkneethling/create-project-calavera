@@ -150,18 +150,87 @@ const initManifests = {
 };
 
 /**
+ * The version Corepack would pin for each package manager it runs, from the
+ * runner stub in `new-flag.test.mjs`. Corepack does not run npm unless
+ * `corepack enable npm` was run, and never runs Bun, so neither is here.
+ */
+const corepackPins = { pnpm: "pnpm@12.9.1", yarn: "yarn@4.18.1" };
+
+/**
+ * Corepack's auto-pin (#1080, #1244), which runs before the package manager
+ * does. Corepack walks up from the working directory and stops at the first
+ * package.json that sets `packageManager`. When none does, it writes the field
+ * into the outermost package.json it found. STUB_COREPACK_VERSION turns this
+ * on and picks the rule: "0.32.0" pins unless COREPACK_ENABLE_AUTO_PIN is
+ * "0", as Corepack 0.32.0 and earlier do; any other value pins only when it is
+ * "1", as Corepack 0.33.0 and later do. The walk stops at STUB_COREPACK_ROOT,
+ * so it never reaches a package.json outside the test's fixture, and the stub
+ * fails when that variable is missing or the working directory is not inside
+ * it. The runner stub in `new-flag.test.mjs` has its own auto-pin, which
+ * writes the nearest package.json instead of the outermost.
+ *
+ * @param {string} pin
+ */
+const corepackAutoPin = (pin) => `
+if (process.env.STUB_COREPACK_VERSION !== undefined) {
+  const { existsSync, readFileSync } = require("node:fs");
+  const { dirname, isAbsolute, join, relative, resolve, sep } = require("node:path");
+  if (process.env.STUB_COREPACK_ROOT === undefined) {
+    console.error("package manager stub: STUB_COREPACK_VERSION needs STUB_COREPACK_ROOT");
+    process.exit(2);
+  }
+  // Resolved, so a trailing separator or a relative root still matches a directory the walk reaches.
+  const root = resolve(process.env.STUB_COREPACK_ROOT);
+  const fromRoot = relative(root, process.cwd());
+  // A name that only starts with ".." is inside the root, as isPathInside in src/utils/fs.js rules (#1026).
+  if (fromRoot === ".." || fromRoot.startsWith(".." + sep) || isAbsolute(fromRoot)) {
+    console.error("package manager stub: the working directory is not inside STUB_COREPACK_ROOT");
+    process.exit(2);
+  }
+  const value = process.env.COREPACK_ENABLE_AUTO_PIN;
+  const pins = process.env.STUB_COREPACK_VERSION === "0.32.0" ? value !== "0" : value === "1";
+  let outermost;
+  for (let directory = process.cwd(); pins; directory = dirname(directory)) {
+    const manifestPath = join(directory, "package.json");
+    if (existsSync(manifestPath)) {
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+      if (manifest.packageManager !== undefined) {
+        outermost = undefined;
+        break;
+      }
+      outermost = { manifestPath, manifest };
+    }
+    if (directory === root || dirname(directory) === directory) break;
+  }
+  if (outermost !== undefined) {
+    writeFileSync(
+      outermost.manifestPath,
+      JSON.stringify({ ...outermost.manifest, packageManager: ${JSON.stringify(pin)} }, null, 2) + "\\n",
+    );
+  }
+}
+`;
+
+/**
  * A package-manager stand-in. It records its argv and working directory, then
- * exits with STUB_EXIT, which defaults to zero. A successful `init` writes a
+ * exits with STUB_EXIT, which defaults to zero. When STUB_ENV_LOG names a
+ * file, it also records its argv and whole environment there, so a test can
+ * show what environment apply started it with. A successful `init` writes a
  * package.json, as the real command does, in the shape that command writes
  * (`initManifests`). The pnpm stand-in also refuses a root install without
- * `-w`, as pnpm does.
+ * `-w`, as pnpm does. The pnpm and Yarn stand-ins run Corepack's auto-pin
+ * first (`corepackAutoPin`) when STUB_COREPACK_VERSION is set.
  *
  * @param {string} name
  */
 const packageManagerStub = (name) => `#!/usr/bin/env node
 const { appendFileSync, writeFileSync } = require("node:fs");
 const argv = process.argv.slice(2);
+${Object.hasOwn(corepackPins, name) ? corepackAutoPin(corepackPins[name]) : ""}
 appendFileSync(process.env.STUB_LOG, JSON.stringify({ argv, cwd: process.cwd() }) + "\\n");
+if (process.env.STUB_ENV_LOG !== undefined) {
+  appendFileSync(process.env.STUB_ENV_LOG, JSON.stringify({ argv, env: process.env }) + "\\n");
+}
 ${name === "pnpm" ? pnpmAddingToRootCheck : ""}
 const exitCode = Number(process.env.STUB_EXIT ?? "0");
 if (exitCode !== 0) {

@@ -739,6 +739,102 @@ test("a failed package.json creation stops the spinner and exits non-zero", asyn
   ]);
 });
 
+/**
+ * #1244: a project Vite+ does not manage, inside a folder whose package.json sets no
+ * `packageManager`, so Corepack's auto-pin would write that field into the folder's package.json,
+ * which is outside the project. Without `manifest`, the project has no package.json, so apply
+ * creates one under `--manifest-choice create-here`. The package-manager stand-ins and their logs
+ * sit beside the project, and the stand-ins record their environment in `envLog`.
+ *
+ * @param {string} label
+ * @param {{ packageManager: "pnpm" | "yarn", manifest: boolean }} options
+ */
+async function projectBelowUnpinnedManifest(label, { packageManager, manifest }) {
+  const parentManifest = json({ name: "workspace-root", private: true });
+  const fixture = await createTemporaryFixture(`auto-pin-${label}`, {
+    "package.json": parentManifest,
+    ...(manifest ? { "project/package.json": json(plainViteManifest) } : {}),
+    "project/calavera.config.json": json(
+      buildRecipe("minimal", ["editorconfig", "knip"], packageManager, [], {}),
+    ),
+  });
+  await mkdir(join(fixture.root, ".git"));
+  await writePackageManagerStubs(join(fixture.root, "bin"));
+
+  return {
+    root: fixture.root,
+    parentManifest,
+    project: join(fixture.root, "project"),
+    bin: join(fixture.root, "bin"),
+    packageManagerLog: join(fixture.root, "package-manager.log"),
+    envLog: join(fixture.root, "package-manager-env.log"),
+    [Symbol.asyncDispose]: () => fixture[Symbol.asyncDispose](),
+  };
+}
+
+// #1244: Corepack pins before the package manager runs, so the package.json creation and the
+// development dependency install would each edit the parent's package.json, which no dry run
+// names. Both receive COREPACK_ENABLE_AUTO_PIN=0, as vp create does (#1080), which replaces a
+// user's own value in any letter case. Every other variable reaches them unchanged.
+for (const corepackVersion of ["0.32.0", "0.36.0"]) {
+  for (const packageManager of /** @type {const} */ (["pnpm", "yarn"])) {
+    for (const { manifest, args, calls } of [
+      {
+        manifest: false,
+        args: ["apply", "--yes", "--manifest-choice", "create-here"],
+        calls: ["init", "install"],
+      },
+      { manifest: true, args: ["apply", "--yes"], calls: ["install"] },
+    ]) {
+      test(`apply runs ${packageManager} ${calls.join(" and ")} with Corepack's auto-pin off, so Corepack ${corepackVersion} leaves a parent package.json untouched`, async () => {
+        await using workspace = await projectBelowUnpinnedManifest(
+          `${packageManager}-${calls.join("-")}`,
+          { packageManager, manifest },
+        );
+        const launch = {
+          STUB_ENV_LOG: workspace.envLog,
+          STUB_COREPACK_VERSION: corepackVersion,
+          STUB_COREPACK_ROOT: workspace.root,
+          COREPACK_ENABLE_AUTO_PIN: "1",
+          // A user's own value in another letter case, as Windows reads it.
+          corepack_enable_auto_pin: "1",
+          CALAVERA_PASSTHROUGH: "kept",
+        };
+
+        const result = await runCli(workspace, args, launch);
+
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(
+          await readFile(join(workspace.root, "package.json"), "utf8"),
+          workspace.parentManifest,
+        );
+        const install = packageManager === "pnpm" ? ["add", "--save-dev"] : ["add", "--dev"];
+        const invocations = await readStubInvocations(workspace.envLog);
+        assert.deepEqual(
+          invocations.map(({ argv }) => argv),
+          calls.map((call) =>
+            call === "init"
+              ? ["init", ...(packageManager === "yarn" ? ["-y"] : [])]
+              : [...install, "knip"],
+          ),
+        );
+        /** @type {Record<string, string | undefined>} */
+        const expected = {
+          ...process.env,
+          PATH: `${workspace.bin}${delimiter}${process.env.PATH ?? ""}`,
+          STUB_LOG: workspace.packageManagerLog,
+          ...launch,
+        };
+        for (const key of Object.keys(expected)) {
+          if (key.toUpperCase() === "COREPACK_ENABLE_AUTO_PIN") delete expected[key];
+        }
+        expected.COREPACK_ENABLE_AUTO_PIN = "0";
+        for (const { env } of invocations) assert.deepEqual(env, expected);
+      });
+    }
+  }
+}
+
 test("formatCommand quotes every argument a POSIX shell would not read as one plain word, including a backslash", () => {
   assert.equal(
     formatCommand(["/usr/bin/node", ["/work/a\\b/vp", "add", "-D", "knip"]], "linux"),
