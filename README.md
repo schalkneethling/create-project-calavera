@@ -1164,7 +1164,9 @@ harness named by `--mcp-harness` is checked before any prompt, and a harness
 picked at the prompt is checked right after it, still before anything is
 written. The message names the link; replace it with a real folder and run the
 command again. A link that points from another tool's folder to a folder under
-`.agents/` is fine.
+`.agents/`, such as `.claude/skills` to `.agents/skills`, is fine. The exception
+is a linked `.codex` or `.cursor` itself when the bootstrap writes that harness's
+MCP config.
 
 When a recipe installs a skill, Calavera also creates or updates
 `.coderabbit.yaml` so CodeRabbit excludes `.claude/skills/**`,

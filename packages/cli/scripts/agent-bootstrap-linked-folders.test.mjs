@@ -1,7 +1,8 @@
 // #1231 (owner decision of 2026-11-23 on #1193): `agent-init`, `--init`, and `bootstrap` refuse to
 // write through a symbolic link on the path of any folder the bootstrap writes into, before they
 // write anything, with the message and remedy that install, update, and apply use. A dry run stops
-// in the same place, so a refused run leaves the project and the link target byte-identical.
+// in the same place, so a refused run leaves the project and the link target byte-identical. #1238
+// adds the folder of the chosen harness's project MCP config, such as `.codex` or `.cursor`.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -18,9 +19,10 @@ const binPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 // The three names the CLI runs the bootstrap under (`runAgentBootstrap` in src/index.js).
 const ENTRY_POINTS = [["agent-init"], ["--init"], ["bootstrap"]];
 
-// Every folder the bootstrap writes into, each linked in turn: the base skill's folder and the
-// folders above it, the folder of the manual MCP setup notes, which any harness falls back to when
-// its MCP config cannot be written, and the folder of the state file.
+// Every folder the bootstrap writes into whatever the harness, each linked in turn: the base skill's
+// folder and the folders above it, the folder of the manual MCP setup notes, which any harness falls
+// back to when its MCP config cannot be written, and the folder of the state file. The folders of
+// the harnesses' MCP configs are in MCP_CONFIG_FOLDERS below.
 const LINKED_FOLDERS = [
   ".agents",
   ".agents/skills",
@@ -71,6 +73,41 @@ async function withProject(callback) {
     await rm(project, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });
   }
+}
+
+/**
+ * Runs `run` in `project` with standard input reported as a terminal, so the bootstrap may prompt,
+ * then restores the working folder and `process.stdin.isTTY`.
+ *
+ * @param {string} project
+ * @param {() => Promise<void>} run
+ */
+async function inTerminal(project, run) {
+  const previousCwd = process.cwd();
+  const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+  process.chdir(project);
+  try {
+    await run();
+  } finally {
+    process.chdir(previousCwd);
+    if (original) Object.defineProperty(process.stdin, "isTTY", original);
+    else delete process.stdin.isTTY;
+  }
+}
+
+/**
+ * Prompts that record their name in `asked` and fail the run, for tests that assert the bootstrap
+ * refuses before it asks anything.
+ *
+ * @param {string[]} asked
+ */
+function refusingPrompts(asked) {
+  const ask = (/** @type {string} */ prompt) => async () => {
+    asked.push(prompt);
+    throw new Error(`asked ${prompt} before the refusal`);
+  };
+  return { guidanceMode: ask("guidanceMode"), mcpHarness: ask("mcpHarness") };
 }
 
 for (const link of LINKED_FOLDERS) {
@@ -125,27 +162,11 @@ test("agent-init in a terminal refuses a linked .agents before it asks anything"
     const outsideBefore = await snapshotDirectory(outside);
     /** @type {string[]} */
     const asked = [];
-    const ask = (/** @type {string} */ prompt) => async () => {
-      asked.push(prompt);
-      throw new Error(`asked ${prompt} before the refusal`);
-    };
-    const previousCwd = process.cwd();
-    const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
-    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
-    process.chdir(project);
-    try {
-      await assert.rejects(
-        agentBootstrap(
-          {},
-          { ask: { guidanceMode: ask("guidanceMode"), mcpHarness: ask("mcpHarness") } },
-        ),
-        { message: refusal(".agents") },
-      );
-    } finally {
-      process.chdir(previousCwd);
-      if (original) Object.defineProperty(process.stdin, "isTTY", original);
-      else delete process.stdin.isTTY;
-    }
+    await inTerminal(project, async () => {
+      await assert.rejects(agentBootstrap({}, { ask: refusingPrompts(asked) }), {
+        message: refusal(".agents"),
+      });
+    });
 
     assert.deepEqual(asked, []);
     assert.deepEqual(await snapshotDirectory(project), projectBefore);
@@ -204,11 +225,7 @@ test("agent-init in a terminal refuses a linked .codex after codex is picked at 
     await symlink(outside, join(project, ".codex"));
     const projectBefore = await snapshotDirectory(project);
     const outsideBefore = await snapshotDirectory(outside);
-    const previousCwd = process.cwd();
-    const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
-    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
-    process.chdir(project);
-    try {
+    await inTerminal(project, async () => {
       await assert.rejects(
         agentBootstrap(
           {},
@@ -221,11 +238,7 @@ test("agent-init in a terminal refuses a linked .codex after codex is picked at 
         ),
         { message: refusal(".codex") },
       );
-    } finally {
-      process.chdir(previousCwd);
-      if (original) Object.defineProperty(process.stdin, "isTTY", original);
-      else delete process.stdin.isTTY;
-    }
+    });
 
     assert.deepEqual(await snapshotDirectory(project), projectBefore);
     assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
@@ -238,11 +251,7 @@ test("agent-init in a terminal with skip picked at the prompt writes nothing thr
   await withProject(async ({ project, outside }) => {
     await symlink(outside, join(project, ".codex"));
     const outsideBefore = await snapshotDirectory(outside);
-    const previousCwd = process.cwd();
-    const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
-    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
-    process.chdir(project);
-    try {
+    await inTerminal(project, async () => {
       await agentBootstrap(
         {},
         {
@@ -252,11 +261,7 @@ test("agent-init in a terminal with skip picked at the prompt writes nothing thr
           },
         },
       );
-    } finally {
-      process.chdir(previousCwd);
-      if (original) Object.defineProperty(process.stdin, "isTTY", original);
-      else delete process.stdin.isTTY;
-    }
+    });
 
     assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
   });
@@ -273,27 +278,12 @@ test("agent-init --mcp-harness codex in a terminal refuses a linked .codex befor
     const outsideBefore = await snapshotDirectory(outside);
     /** @type {string[]} */
     const asked = [];
-    const ask = (/** @type {string} */ prompt) => async () => {
-      asked.push(prompt);
-      throw new Error(`asked ${prompt} before the refusal`);
-    };
-    const previousCwd = process.cwd();
-    const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
-    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
-    process.chdir(project);
-    try {
+    await inTerminal(project, async () => {
       await assert.rejects(
-        agentBootstrap(
-          { mcpHarness: "codex" },
-          { ask: { guidanceMode: ask("guidanceMode"), mcpHarness: ask("mcpHarness") } },
-        ),
+        agentBootstrap({ mcpHarness: "codex" }, { ask: refusingPrompts(asked) }),
         { message: refusal(".codex") },
       );
-    } finally {
-      process.chdir(previousCwd);
-      if (original) Object.defineProperty(process.stdin, "isTTY", original);
-      else delete process.stdin.isTTY;
-    }
+    });
 
     assert.deepEqual(asked, []);
     assert.deepEqual(await snapshotDirectory(project), projectBefore);
