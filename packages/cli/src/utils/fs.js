@@ -14,6 +14,9 @@ const TEMPLATE_LIMIT = 256 * 1024;
  * another Windows drive. A name that only starts with `..`, such as `..recipe.json`, is inside
  * (owner decision on #1026).
  *
+ * `packages/artifact-core/src/path-containment.js` holds a copy, because artifact-core cannot import
+ * the CLI (#1301). Change both together; `scripts/path-containment.test.mjs` tests both.
+ *
  * @param {string} parent
  * @param {string} child
  * @param {Pick<typeof nodePath, "relative" | "isAbsolute" | "sep">} [pathRules] The platform's

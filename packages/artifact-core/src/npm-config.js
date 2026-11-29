@@ -3,7 +3,7 @@ import { access, realpath } from "node:fs/promises";
 import { Agent as HttpAgent } from "node:http";
 import { Agent as HttpsAgent } from "node:https";
 import { homedir, userInfo } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 import { getAgent } from "@npmcli/agent";
 import { decode } from "ini";
@@ -27,6 +27,7 @@ import {
   yarnLayers,
   yarnParentCwd,
 } from "./launcher-config.js";
+import { isPathInside } from "./path-containment.js";
 
 /** @typedef {import("./launcher-config.js").Launcher} Launcher */
 
@@ -404,11 +405,10 @@ export async function loadNpmRegistryOptions({
       );
       // Real paths, so a symbolic link to the project, or /var and /private/var on macOS, cannot
       // place a project file outside it.
-      const fromProject = relative(
+      const inProject = isPathInside(
         await realPath(dirname(projectPath)),
         await realPath(globalPath),
       );
-      const inProject = !fromProject.startsWith(`..${sep}`) && !isAbsolute(fromProject);
       globalLayer = {
         name: GLOBAL_LAYER,
         entries: await readNpmrc(globalPath, warnings),

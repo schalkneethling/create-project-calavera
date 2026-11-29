@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import test, { after, afterEach } from "node:test";
 import { fileURLToPath } from "node:url";
 import { inspect, promisify } from "node:util";
@@ -187,6 +187,77 @@ test("prerelease CLIs below an artifact minimum remain incompatible", async (t) 
       ),
     /not compatible/,
   );
+});
+
+/**
+ * A copy of the project goal artifact package, packed after its payload folder moves to
+ * `payloadFolder` and its manifest names `manifestPayload`.
+ * @param {string} directory
+ * @param {{ payloadFolder: string, manifestPayload: string }} layout
+ */
+async function packWithPayload(directory, { payloadFolder, manifestPayload }) {
+  const source = join(directory, "source");
+  await cp(projectGoalPackageRoot, source, { recursive: true });
+  await rename(join(source, "payload", "project-goal"), join(source, payloadFolder));
+  await rm(join(source, "payload"), { recursive: true, force: true });
+  const packageJsonPath = join(source, "package.json");
+  const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8"));
+  packageJson.files = ["calavera-artifact.json", payloadFolder];
+  await writeFile(packageJsonPath, JSON.stringify(packageJson));
+  const manifestPath = join(source, "calavera-artifact.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  manifest.payload = manifestPayload;
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  const packed = join(directory, "packed");
+  await mkdir(packed);
+  return packFixture(packed, source);
+}
+
+/**
+ * Extracts a package whose manifest names `manifestPayload` as its payload.
+ * @param {import("node:test").TestContext} t
+ * @param {{ payloadFolder: string, manifestPayload: string }} layout
+ */
+async function extractWithPayload(t, layout) {
+  const directory = await temporaryDirectory("calavera-registry-payload-path-");
+  const packed = await packWithPayload(directory, layout);
+  return extractArtifactPackage(
+    {
+      artifact,
+      packageName: artifact.packageName,
+      version: packed.version,
+      resolved: await servedTarballUrl(packed, t),
+      integrity: packed.integrity,
+      tag: "latest",
+      cache: join(directory, "cache"),
+      offline: false,
+    },
+    join(directory, "package"),
+    "2.2.0",
+    isolatedNpm(directory),
+  );
+}
+
+// #1301: the payload check follows the owner's rule from #1026. A payload is outside its package
+// only when its path from the package is `..`, starts with `..` and a separator, or is absolute.
+// A folder whose name starts with `..` is inside the package.
+test("a payload folder whose name starts with `..` is inside its package", async (t) => {
+  const result = await extractWithPayload(t, {
+    payloadFolder: "..project-goal",
+    manifestPayload: "..project-goal",
+  });
+  assert.equal(basename(result.payloadPath), "..project-goal");
+  assert.match(result.payloadHash, /^[a-f0-9]{64}$/);
+});
+
+test("a payload that is the package itself, its parent folder, or a path out of it is refused", async (t) => {
+  for (const manifestPayload of [".", "..", "../project-goal", "payload/../../project-goal"]) {
+    await assert.rejects(
+      extractWithPayload(t, { payloadFolder: "project-goal", manifestPayload }),
+      /^Error: Artifact payload must stay inside its package\.$/,
+      manifestPayload,
+    );
+  }
 });
 
 test("payload hashes include empty directories", async () => {

@@ -1,13 +1,14 @@
 // @ts-check
 import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 
 import pacote from "pacote";
 import semver from "semver";
 
 import { artifactForId } from "./catalog.js";
 import { loadNpmRegistryOptions, pacoteTarballUrl, requestAgent } from "./npm-config.js";
+import { isPathInside } from "./path-containment.js";
 import { redirectGuard } from "./redirect-guard.js";
 import { assertTarballUrl, withTarballRefusal } from "./tarball-url.js";
 
@@ -374,8 +375,8 @@ function validateArtifactManifest(manifest, artifact, cliVersion) {
 /** @param {string} root @param {string} payload */
 function safePayloadPath(root, payload) {
   const payloadPath = resolve(root, payload);
-  const relativePath = relative(root, payloadPath);
-  if (!relativePath || relativePath.startsWith("..") || isAbsolute(relativePath)) {
+  // The payload is a file or folder below the package, never the package itself.
+  if (!relative(root, payloadPath) || !isPathInside(root, payloadPath)) {
     throw new Error("Artifact payload must stay inside its package.");
   }
   return payloadPath;
