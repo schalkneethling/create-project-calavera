@@ -7,13 +7,25 @@
  * own copy, and the copies disagreed on a name that starts with `..`, such as `..recipe.json`. The
  * owner chose the precise rule on #1026: a path is outside only when its relative path is `..`,
  * starts with `..` and a separator, or is absolute, so `..recipe.json` in the folder is inside.
+ *
+ * Issue #1301: artifact-core cannot import the CLI, so it keeps its own copy of the helper in
+ * `packages/artifact-core/src/path-containment.js`. Every case below runs against both copies, so a
+ * copy that answers any case differently fails. The copies are not compared as source text,
+ * because Stryker rewrites a function it mutates, which would fail that comparison in the initial
+ * test run of every Stryker run that mutates either copy.
  */
 
 import assert from "node:assert/strict";
 import { posix, win32 } from "node:path";
 import test from "node:test";
 
+import { isPathInside as artifactCoreIsPathInside } from "../../artifact-core/src/path-containment.js";
 import { isPathInside } from "../src/utils/fs.js";
+
+const copies = [
+  { name: "the CLI's isPathInside", helper: isPathInside },
+  { name: "artifact-core's isPathInside", helper: artifactCoreIsPathInside },
+];
 
 /** @type {[parent: string, child: string, inside: boolean, why: string][]} */
 const posixCases = [
@@ -36,10 +48,12 @@ const posixCases = [
   ["/work/project", "/work/Project/a.json", false, "a different case on POSIX"],
 ];
 
-for (const [parent, child, inside, why] of posixCases) {
-  test(`isPathInside on POSIX: ${why} is ${inside ? "inside" : "outside"}`, () => {
-    assert.equal(isPathInside(parent, child, posix), inside);
-  });
+for (const { name, helper } of copies) {
+  for (const [parent, child, inside, why] of posixCases) {
+    test(`${name} on POSIX: ${why} is ${inside ? "inside" : "outside"}`, () => {
+      assert.equal(helper(parent, child, posix), inside);
+    });
+  }
 }
 
 /** @type {[parent: string, child: string, inside: boolean, why: string][]} */
@@ -55,13 +69,15 @@ const windowsCases = [
   ["C:\\work\\project\\a", "C:\\work\\project", false, "the parent folder"],
 ];
 
-for (const [parent, child, inside, why] of windowsCases) {
-  test(`isPathInside on Windows: ${why} is ${inside ? "inside" : "outside"}`, () => {
-    assert.equal(isPathInside(parent, child, win32), inside);
+for (const { name, helper } of copies) {
+  for (const [parent, child, inside, why] of windowsCases) {
+    test(`${name} on Windows: ${why} is ${inside ? "inside" : "outside"}`, () => {
+      assert.equal(helper(parent, child, win32), inside);
+    });
+  }
+
+  test(`${name} uses the platform's path rules when none are given`, () => {
+    assert.equal(helper(process.cwd(), `${process.cwd()}/a.json`), true);
+    assert.equal(helper(process.cwd(), "/"), process.cwd() === "/");
   });
 }
-
-test("isPathInside uses the platform's path rules when none are given", () => {
-  assert.equal(isPathInside(process.cwd(), `${process.cwd()}/a.json`), true);
-  assert.equal(isPathInside(process.cwd(), "/"), process.cwd() === "/");
-});
