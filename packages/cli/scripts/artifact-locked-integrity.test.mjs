@@ -5,6 +5,11 @@
 // says which package, version, integrity values, and registry are involved, and how to update the
 // artifact on purpose. `artifacts update <id>` for that artifact is the intentional path, so it
 // accepts the new integrity.
+//
+// Issue #1369: `artifacts update --all` advances every selection, but one whose tag resolves to the
+// version already locked is not advanced, so it is refused the same way. Every selection is checked
+// before any package is downloaded, so a refusal also leaves the artifact that would have advanced
+// unchanged.
 import assert from "node:assert/strict";
 import { mkdtempDisposable, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -240,12 +245,185 @@ test("the refusal for an artifact locked on next names the update that keeps it 
         const { message } = /** @type {Error} */ (error);
         assert.ok(
           message.includes(
-            "pnpm dlx create-project-calavera artifacts update skill-project-goal --tag next, which resolves its next tag again",
+            "pnpm dlx create-project-calavera artifacts update skill-project-goal --tag next, which resolves the next tag",
           ),
           message,
         );
         return true;
       },
     );
+  });
+});
+
+// Two locked artifacts at 0.1.0. skill-code-review comes first in the recipe, so it would be
+// downloaded before skill-project-goal if the check ran per artifact.
+const BOTH = ["skill-code-review", "skill-project-goal"];
+
+for (const dryRun of [false, true]) {
+  test(`artifacts update --all${dryRun ? " --dry-run" : ""} refuses a version that stays locked but arrives with other bytes, and changes nothing`, async () => {
+    const releases = new Map([
+      ["skill-code-review", "0.1.0"],
+      ["skill-project-goal", "0.1.0"],
+    ]);
+    await inLockedProject(BOTH, releases, async () => {
+      const before = await snapshot();
+      // skill-code-review advances, and skill-project-goal's latest tag still names 0.1.0.
+      releases.set("skill-code-review", "0.2.0");
+      const registry = mirrorRegistry(
+        releases,
+        new Map([["skill-project-goal", CHANGED_INTEGRITY]]),
+      );
+
+      await assert.rejects(
+        runArtifactCommand(
+          { config: CONFIG, dryRun, artifactAction: "update", artifactAll: true },
+          registry,
+        ),
+        assertRefusal,
+      );
+
+      // The refusal comes before any download, including the artifact that would have advanced.
+      assert.deepEqual(registry.extracted, []);
+      assert.deepEqual(await snapshot(), before);
+    });
+  });
+}
+
+test("artifacts update --all advances an artifact and keeps a version that arrives with the locked bytes", async () => {
+  const releases = new Map([
+    ["skill-code-review", "0.1.0"],
+    ["skill-project-goal", "0.1.0"],
+  ]);
+  await inLockedProject(BOTH, releases, async () => {
+    const lockedGoal = (await readLock()).artifacts.find(
+      (/** @type {{ id: string }} */ { id }) => id === "skill-project-goal",
+    );
+    releases.set("skill-code-review", "0.2.0");
+    // The advancing artifact's new version has its own bytes, so an integrity other than the one
+    // its old version's lock entry records is not a conflict.
+    const registry = mirrorRegistry(
+      releases,
+      new Map([
+        ["skill-code-review", CHANGED_INTEGRITY],
+        ["skill-project-goal", LOCKED_INTEGRITY],
+      ]),
+    );
+
+    await runArtifactCommand(
+      { config: CONFIG, dryRun: false, artifactAction: "update", artifactAll: true },
+      registry,
+    );
+
+    assert.deepEqual(registry.extracted, BOTH);
+    const entries = new Map(
+      (await readLock()).artifacts.map((/** @type {{ id: string }} */ entry) => [entry.id, entry]),
+    );
+    assert.equal(entries.get("skill-code-review").version, "0.2.0");
+    assert.equal(entries.get("skill-code-review").integrity, CHANGED_INTEGRITY);
+    // The same bytes from the mirror: only the tarball URL changes.
+    assert.deepEqual(entries.get("skill-project-goal"), {
+      ...lockedGoal,
+      resolved: MIRROR_TARBALL,
+    });
+  });
+});
+
+test("artifacts update naming the artifact accepts the bytes that update --all refuses", async () => {
+  const releases = new Map([
+    ["skill-code-review", "0.1.0"],
+    ["skill-project-goal", "0.1.0"],
+  ]);
+  await inLockedProject(BOTH, releases, async () => {
+    releases.set("skill-code-review", "0.2.0");
+    const registry = mirrorRegistry(releases, new Map([["skill-project-goal", CHANGED_INTEGRITY]]));
+
+    await runArtifactCommand(
+      {
+        config: CONFIG,
+        dryRun: false,
+        artifactAction: "update",
+        artifactId: "skill-project-goal",
+      },
+      registry,
+    );
+
+    const entries = new Map(
+      (await readLock()).artifacts.map((/** @type {{ id: string }} */ entry) => [entry.id, entry]),
+    );
+    assert.equal(entries.get("skill-project-goal").version, "0.1.0");
+    assert.equal(entries.get("skill-project-goal").integrity, CHANGED_INTEGRITY);
+    // The other artifact keeps its locked version, because the update names only one.
+    assert.equal(entries.get("skill-code-review").version, "0.1.0");
+  });
+});
+
+test("the refusal under update --all names the update on the channel the run resolved, not the locked one", async () => {
+  const releases = new Map([["skill-project-goal", "0.1.0"]]);
+  await inLockedProject(["skill-project-goal"], releases, async () => {
+    // Locked on next at 0.1.0, which latest now names as well.
+    await runArtifactCommand(
+      {
+        config: CONFIG,
+        dryRun: false,
+        artifactAction: "update",
+        artifactId: "skill-project-goal",
+        artifactTag: "next",
+      },
+      stubRegistry(releases),
+    );
+    const registry = mirrorRegistry(releases, new Map([["skill-project-goal", CHANGED_INTEGRITY]]));
+
+    await assert.rejects(
+      runArtifactCommand(
+        { config: CONFIG, dryRun: false, artifactAction: "update", artifactAll: true },
+        registry,
+      ),
+      (/** @type {unknown} */ error) => {
+        assertRefusal(error);
+        const { message } = /** @type {Error} */ (error);
+        // The remedy does on purpose what the refused update would have done: follow latest.
+        assert.ok(
+          message.includes(
+            "pnpm dlx create-project-calavera artifacts update skill-project-goal, which resolves the latest tag",
+          ),
+          message,
+        );
+        return true;
+      },
+    );
+    assert.deepEqual(registry.tags, ["latest"]);
+  });
+});
+
+test("the refusal under update --all --tag next names the update that follows next", async () => {
+  const releases = new Map([["skill-project-goal", "0.1.0"]]);
+  // Locked on latest at 0.1.0, which next names as well.
+  await inLockedProject(["skill-project-goal"], releases, async () => {
+    const registry = mirrorRegistry(releases, new Map([["skill-project-goal", CHANGED_INTEGRITY]]));
+
+    await assert.rejects(
+      runArtifactCommand(
+        {
+          config: CONFIG,
+          dryRun: false,
+          artifactAction: "update",
+          artifactAll: true,
+          artifactTag: "next",
+        },
+        registry,
+      ),
+      (/** @type {unknown} */ error) => {
+        assertRefusal(error);
+        const { message } = /** @type {Error} */ (error);
+        assert.ok(
+          message.includes(
+            "pnpm dlx create-project-calavera artifacts update skill-project-goal --tag next, which resolves the next tag",
+          ),
+          message,
+        );
+        return true;
+      },
+    );
+    assert.deepEqual(registry.tags, ["next"]);
   });
 });

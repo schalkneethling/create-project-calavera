@@ -1,6 +1,8 @@
 # Issue #655: a locked artifact version that the CLI resolves again without advancing it must
-# arrive with the integrity the lock records. Following C8, a mismatch is a hard stop (owner
-# decision on the trust-fixes kickoff, #1359). These scenarios are the manual QA guide. The
+# arrive with the integrity the lock records. Issue #1369 extends this to `artifacts update --all`
+# when the tag the command resolves, the one `--tag` names or `latest`, still names an artifact's
+# locked version. Following C8, a mismatch is a hard stop (owner decision on the trust-fixes
+# kickoff, #1359). These scenarios are the manual QA guide. The
 # automated part lives in packages/cli/scripts/artifact-locked-integrity.test.mjs.
 
 Feature: Calavera refuses changed bytes for an already-locked artifact version
@@ -29,6 +31,22 @@ Feature: Calavera refuses changed bytes for an already-locked artifact version
     When the person runs "artifacts update skill-code-review"
     Then the command stops with the same error for "skill-project-goal"
     And the lock, the installed files, and ".calavera/packages" are unchanged
+
+  Scenario: An update of every artifact keeps this one at its locked version (#1369)
+    Given the recipe also selects "skill-code-review", and its latest tag now names 0.2.0
+    And the latest tag of "skill-project-goal" still names 0.1.0
+    And the mirror serves "skill-project-goal" 0.1.0 with another integrity
+    When the person runs "artifacts update --all", or "artifacts update --all --dry-run"
+    Then the command stops with the same error for "skill-project-goal" before it downloads any tarball
+    And "skill-code-review" is not advanced
+    And the lock, the installed files, and ".calavera/packages" are unchanged
+
+  Scenario: An update of every artifact keeps a version that arrives with the locked bytes (#1369)
+    Given the recipe also selects "skill-code-review", and its latest tag now names 0.2.0
+    And the mirror serves "skill-project-goal" 0.1.0 with the locked integrity
+    When the person runs "artifacts update --all"
+    Then the command finishes
+    And the lock records "skill-code-review" at 0.2.0 and "skill-project-goal" at 0.1.0 with the same integrity
 
   Scenario: The person updates the artifact on purpose
     Given the mirror serves "skill-project-goal" 0.1.0 with another integrity

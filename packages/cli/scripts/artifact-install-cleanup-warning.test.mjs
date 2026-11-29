@@ -72,18 +72,19 @@ async function inProject(callback) {
 /**
  * A registry stand-in that serves `version` and, as it extracts a package into the staging
  * folder, leaves a folder there that the process may not write to, so removing the staging folder
- * fails. Records each staging folder in `stagingFolders` and in `stuckStagingFolders`.
+ * fails. Records each staging folder in `stagingFolders` and in `stuckStagingFolders`. With
+ * `extractFailure`, the download of the artifact it names throws its error instead, after any
+ * earlier artifact has staged.
  *
  * @param {string} version
- * @param {Parameters<typeof stubRegistry>[1]} [options]
+ * @param {{ extractFailure?: { id: string, error: Error } }} [options]
  */
-function registryWithStuckStaging(version, options = {}) {
+function registryWithStuckStaging(version, { extractFailure } = {}) {
   const registry = stubRegistry(
     new Map([
       [ID, version],
       [SECOND, version],
     ]),
-    options,
   );
   /** @type {string[]} */
   const stagingFolders = [];
@@ -95,6 +96,7 @@ function registryWithStuckStaging(version, options = {}) {
         /** @type {Parameters<typeof registry.extract>[0]} */ resolution,
         /** @type {string} */ destination,
       ) => {
+        if (resolution.artifact.id === extractFailure?.id) throw extractFailure.error;
         const extracted = await registry.extract(resolution, destination);
         // The destination is <staging folder>/packages/<id>.
         const stagingFolder = dirname(dirname(destination));
@@ -241,21 +243,21 @@ test(
         `${JSON.stringify({ ...buildRecipe("minimal", [], "npm"), ai: [{ id: ID }, { id: SECOND }] }, null, 2)}\n`,
       );
       // The first artifact stages, which leaves the unremovable folder, and then the second
-      // artifact's lookup fails.
+      // artifact's download fails. Every lookup runs before any download (#1369), so a failed
+      // lookup would come before anything stages.
       const { registry, stagingFolders } = registryWithStuckStaging("0.1.0", {
-        failFor: SECOND,
-        error: new Error("The lookup stopped."),
+        extractFailure: { id: SECOND, error: new Error("The download stopped.") },
       });
 
       await assert.rejects(
         runArtifactCommand({ config: CONFIG, dryRun: false, artifactAction: "install" }, registry),
         (/** @type {AggregateError} */ error) => {
-          assert.equal(error.errors[0].message, "The lookup stopped.");
+          assert.equal(error.errors[0].message, "The download stopped.");
           assert.equal(error.cause, error.errors[0]);
           // The folder is named with its remedy, as apply names it when a later step fails.
           assert.equal(
             error.message,
-            `The lookup stopped.\nNot removed ${stagingFolders[0]}: ${leftover(stagingFolders[0], true).reason}`,
+            `The download stopped.\nNot removed ${stagingFolders[0]}: ${leftover(stagingFolders[0], true).reason}`,
           );
           return true;
         },
@@ -324,8 +326,7 @@ test(
       );
       const cacheBlockFolder = await stickCacheBlockStaging(t);
       const { registry, stagingFolders } = registryWithStuckStaging("0.1.0", {
-        failFor: SECOND,
-        error: new Error("The lookup stopped."),
+        extractFailure: { id: SECOND, error: new Error("The download stopped.") },
       });
 
       await assert.rejects(
@@ -334,7 +335,7 @@ test(
           assert.equal(
             error.message,
             [
-              "The lookup stopped.",
+              "The download stopped.",
               `Not removed ${stagingFolders[0]}: ${leftover(stagingFolders[0], true).reason}`,
               `Not removed ${cacheBlockFolder}: ${leftover(cacheBlockFolder, true).reason}`,
             ].join("\n"),
