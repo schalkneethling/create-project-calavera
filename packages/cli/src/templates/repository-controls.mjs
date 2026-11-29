@@ -235,9 +235,9 @@ function run(command, args, options = {}) {
   }
 }
 
-// Compares strings by UTF-16 code unit, the order the default sort uses. The desired and current
-// states are compared as sorted lists, so the order must not depend on the locale, which a
-// localeCompare would.
+// Compares strings by UTF-16 code unit, which for strings is the order the default sort uses. The
+// desired and current states are compared as sorted lists, so the order must not depend on the
+// locale, which a localeCompare would.
 function compareCodeUnits(left, right) {
   return left < right ? -1 : left > right ? 1 : 0;
 }

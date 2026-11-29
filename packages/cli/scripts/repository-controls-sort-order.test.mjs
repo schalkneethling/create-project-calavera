@@ -82,11 +82,10 @@ test("current state sorts required checks, merge methods, and release branches b
 });
 
 test("CodeQL default setup languages are sorted by code unit", () => {
-  const setup = normalizeCodeqlDefaultSetup({
-    state: "configured",
-    languages: ["ruby", "actions", "python"],
-  });
-  assert.deepEqual(setup.languages, ["actions", "python", "ruby"]);
+  // Languages other than JavaScript and TypeScript pass through unchanged, so the mixed-case
+  // values show the code-unit order.
+  const setup = normalizeCodeqlDefaultSetup({ state: "configured", languages: [...UNSORTED] });
+  assert.deepEqual(setup.languages, CODE_UNIT_ORDER);
 });
 
 test("configured CodeQL languages merged with the policy are sorted before the drift check", async () => {
