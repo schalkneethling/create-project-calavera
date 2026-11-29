@@ -174,14 +174,16 @@ const corepackPins = { pnpm: "pnpm@12.9.1", yarn: "yarn@4.18.1" };
 const corepackAutoPin = (pin) => `
 if (process.env.STUB_COREPACK_VERSION !== undefined) {
   const { existsSync, readFileSync } = require("node:fs");
-  const { dirname, isAbsolute, join, relative } = require("node:path");
-  const root = process.env.STUB_COREPACK_ROOT;
-  if (root === undefined) {
+  const { dirname, isAbsolute, join, relative, resolve, sep } = require("node:path");
+  if (process.env.STUB_COREPACK_ROOT === undefined) {
     console.error("package manager stub: STUB_COREPACK_VERSION needs STUB_COREPACK_ROOT");
     process.exit(2);
   }
+  // Resolved, so a trailing separator or a relative root still matches a directory the walk reaches.
+  const root = resolve(process.env.STUB_COREPACK_ROOT);
   const fromRoot = relative(root, process.cwd());
-  if (fromRoot.startsWith("..") || isAbsolute(fromRoot)) {
+  // A name that only starts with ".." is inside the root, as isPathInside in src/utils/fs.js rules (#1026).
+  if (fromRoot === ".." || fromRoot.startsWith(".." + sep) || isAbsolute(fromRoot)) {
     console.error("package manager stub: the working directory is not inside STUB_COREPACK_ROOT");
     process.exit(2);
   }

@@ -4700,10 +4700,10 @@ export const NPM_STALE_CACHE_HINT =
  * and earlier pin unless COREPACK_ENABLE_AUTO_PIN is "0"; Corepack 0.33.0 and
  * later pin only when it is "1". So "0" is the one value that turns auto-pin
  * off in every version, and from Node.js 25 on, users install whichever
- * Corepack they choose from npm. Neither `vp create` (#1080) nor apply's
- * package.json creation and development dependency install (#1244) is
- * approval to change a `package.json` outside the project, and no dry run
- * names one, so `withCorepackAutoPinOff` sets the variable to "0" for each.
+ * Corepack they choose from npm. `vp create` (#1080), apply's package.json
+ * creation, and its development dependency install (#1244) are not approval
+ * to change a `package.json` outside the project, and no dry run names one,
+ * so `withCorepackAutoPinOff` sets the variable to "0" for each.
  */
 const NO_COREPACK_AUTO_PIN = { COREPACK_ENABLE_AUTO_PIN: "0" };
 
