@@ -7,7 +7,7 @@ Maintained by the dependabot-update-reviewer agent. Records per-dependency revie
 reviewed: 11.22.1 (2026-11-29)
 fingerprint: b98fe21b3eee
 
-- feature `HtmlElement.isLabelable` (11.22.0): not relevant. The project sets `rules: {}` in its html-validate configuration (packages/cli/src/catalog.js, line 102) and writes no custom rules that would read element properties.
+- feature `HtmlElement.isLabelable` (11.22.0): not relevant. The API is for custom rules, and neither this repository nor the html-validate configuration Calavera writes into projects defines one. That configuration extends the recommended and document presets and sets `rules: {}` (packages/cli/src/catalog.js, line 102), and this repository has no html-validate configuration of its own.
 
 ## skills
 
