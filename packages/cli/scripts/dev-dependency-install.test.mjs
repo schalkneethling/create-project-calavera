@@ -608,7 +608,7 @@ for (const variant of unusableVitePlus) {
   });
 }
 
-// #1130: the vp bin check uses `isPathInside`. A bin in a sibling folder whose name extends
+// #1130: the vp bin check uses `isPathBelow` (#1302). A bin in a sibling folder whose name extends
 // vite-plus is outside, even when the file exists, and the package folder itself is no bin.
 for (const [bin, why] of [
   ["../vite-plus-evil/vp", "in a sibling folder whose name extends vite-plus"],

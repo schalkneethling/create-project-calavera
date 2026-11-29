@@ -53,7 +53,7 @@ import {
   runCleanups,
   temporaryFolderLeftovers,
 } from "./utils/cleanup.js";
-import { fileExists, isPathInside, parseJSON, readJSON } from "./utils/fs.js";
+import { fileExists, isPathBelow, isPathInside, parseJSON, readJSON } from "./utils/fs.js";
 import { FormatterFailure } from "./utils/formatter-failure.js";
 import { formatGeneratedText, generatedJSONFormatter } from "./utils/generated-text.js";
 import { rewriteLossProblem } from "./utils/json-rewrite.js";
@@ -1960,10 +1960,9 @@ export function isTransactionTarget(projectRoot, target, pathRules = nodePath) {
   if (segments.some((segment) => segment.endsWith(" ") || segment.endsWith("."))) return false;
   return (
     TRANSACTION_TARGET_FILES.some((file) => samePath(pathRules.join(projectRoot, file))) ||
-    TRANSACTION_TARGET_FOLDERS.some((folder) => {
-      const root = pathRules.join(projectRoot, folder);
-      return !samePath(root) && isPathInside(root, target, pathRules);
-    })
+    TRANSACTION_TARGET_FOLDERS.some((folder) =>
+      isPathBelow(pathRules.join(projectRoot, folder), target, pathRules),
+    )
   );
 }
 
