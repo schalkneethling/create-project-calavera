@@ -78,7 +78,7 @@ const GUIDANCE = [
     sha256: ["f198c16e05ee0c587754f173d612b9de266751f845c4ce1914a1857d6d29dcb5"],
   },
   {
-    releases: ["6.1.0", "6.2.0", "6.2.1", "7.0.0"],
+    releases: ["6.1.0", "6.2.0", "6.2.1", "7.0.0", "7.0.1"],
     sha256: ["c0c6c875f0eb05cbf1dfbce2793a317900407966a65eaf8838e1af4f87d67e00"],
   },
 ];
@@ -176,9 +176,9 @@ const MCP = [
   },
   {
     // #1089: the Cursor entry gains `type: "stdio"`, and #1204 moves the OpenCode entry under
-    // `mcp.servers` and says OpenCode 2 is required. The next release publishes it, which the
-    // pending major changeset makes 7.0.0 (#1219).
-    releases: ["7.0.0"],
+    // `mcp.servers` and says OpenCode 2 is required. 7.0.0 published it (#1219), and 7.0.1 writes
+    // the same text (#1403).
+    releases: ["7.0.0", "7.0.1"],
     pinned: true,
     sha256: [
       "cb854dca45d3bd995216f0152b352168bd91e08195b6c38ff3cc536f3840ff7e",
