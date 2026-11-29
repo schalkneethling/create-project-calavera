@@ -245,7 +245,7 @@ test("the refusal for an artifact locked on next names the update that keeps it 
         const { message } = /** @type {Error} */ (error);
         assert.ok(
           message.includes(
-            "pnpm dlx create-project-calavera artifacts update skill-project-goal --tag next, which resolves its next tag again",
+            "pnpm dlx create-project-calavera artifacts update skill-project-goal --tag next, which resolves the next tag",
           ),
           message,
         );
@@ -299,7 +299,15 @@ test("artifacts update --all advances an artifact and keeps a version that arriv
       (/** @type {{ id: string }} */ { id }) => id === "skill-project-goal",
     );
     releases.set("skill-code-review", "0.2.0");
-    const registry = mirrorRegistry(releases, new Map([["skill-project-goal", LOCKED_INTEGRITY]]));
+    // The advancing artifact's new version has its own bytes, so an integrity other than the one
+    // its old version's lock entry records is not a conflict.
+    const registry = mirrorRegistry(
+      releases,
+      new Map([
+        ["skill-code-review", CHANGED_INTEGRITY],
+        ["skill-project-goal", LOCKED_INTEGRITY],
+      ]),
+    );
 
     await runArtifactCommand(
       { config: CONFIG, dryRun: false, artifactAction: "update", artifactAll: true },
@@ -311,6 +319,7 @@ test("artifacts update --all advances an artifact and keeps a version that arriv
       (await readLock()).artifacts.map((/** @type {{ id: string }} */ entry) => [entry.id, entry]),
     );
     assert.equal(entries.get("skill-code-review").version, "0.2.0");
+    assert.equal(entries.get("skill-code-review").integrity, CHANGED_INTEGRITY);
     // The same bytes from the mirror: only the tarball URL changes.
     assert.deepEqual(entries.get("skill-project-goal"), {
       ...lockedGoal,
@@ -375,7 +384,7 @@ test("the refusal under update --all names the update on the channel the run res
         // The remedy does on purpose what the refused update would have done: follow latest.
         assert.ok(
           message.includes(
-            "pnpm dlx create-project-calavera artifacts update skill-project-goal, which resolves its latest tag again",
+            "pnpm dlx create-project-calavera artifacts update skill-project-goal, which resolves the latest tag",
           ),
           message,
         );
@@ -383,5 +392,38 @@ test("the refusal under update --all names the update on the channel the run res
       },
     );
     assert.deepEqual(registry.tags, ["latest"]);
+  });
+});
+
+test("the refusal under update --all --tag next names the update that follows next", async () => {
+  const releases = new Map([["skill-project-goal", "0.1.0"]]);
+  // Locked on latest at 0.1.0, which next names as well.
+  await inLockedProject(["skill-project-goal"], releases, async () => {
+    const registry = mirrorRegistry(releases, new Map([["skill-project-goal", CHANGED_INTEGRITY]]));
+
+    await assert.rejects(
+      runArtifactCommand(
+        {
+          config: CONFIG,
+          dryRun: false,
+          artifactAction: "update",
+          artifactAll: true,
+          artifactTag: "next",
+        },
+        registry,
+      ),
+      (/** @type {unknown} */ error) => {
+        assertRefusal(error);
+        const { message } = /** @type {Error} */ (error);
+        assert.ok(
+          message.includes(
+            "pnpm dlx create-project-calavera artifacts update skill-project-goal --tag next, which resolves the next tag",
+          ),
+          message,
+        );
+        return true;
+      },
+    );
+    assert.deepEqual(registry.tags, ["next"]);
   });
 });

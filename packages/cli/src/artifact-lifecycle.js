@@ -1656,13 +1656,13 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
  * Resolves, verifies, and stages `selections` and the outputs `recipe` installs from them. Unless
  * this is a dry run, runs `preflight` with the staged sources and then commits the packages,
  * outputs, state, and a lock holding `keptEntries` plus the staged entries in one artifact
- * transaction. A selection keeps its locked version unless its
- * ID is in `advanceIds`. A locked version that stays, because the selection keeps it or because its
- * tag resolves to it again, must arrive with the integrity its lock entry records, unless the
- * person named the selection (#655, #1369). Every selection is resolved and checked before any is
- * downloaded, so a refusal downloads and stages nothing. A selection without a lock entry that `approvedById` lists installs at that
- * approved version and tag. Call `dispose` to remove the staging directory once its sources are no
- * longer needed.
+ * transaction. A selection keeps its locked version unless its ID is in `advanceIds`. A locked
+ * version that stays, because the selection keeps it or because the tag it resolves names it
+ * again, must arrive with the integrity its lock entry records, unless the person named the
+ * selection (#655, #1369). Every selection is resolved and checked before any is downloaded, so a
+ * refusal downloads and stages nothing. A selection without a lock entry that `approvedById` lists
+ * installs at that approved version and tag. Call `dispose` to remove the staging directory once
+ * its sources are no longer needed.
  *
  * @param {{ ai?: unknown }} recipe
  * @param {ArtifactSelection[]} selections
@@ -1829,7 +1829,7 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
 function assertLockedIntegrity(locked, resolution, updateCommand) {
   if (resolution.integrity === locked.integrity) return;
   throw new Error(
-    `The registry ${resolution.registry.origin} served ${locked.package}@${locked.version} with integrity ${resolution.integrity}, but the artifact lock records ${locked.integrity} for that version, so Calavera stopped before it changed the lock or the installed artifact ${locked.id}. A published version does not change, so the registry, or the npm configuration that selects it, may have changed. To update the artifact on purpose, check that the registry is the one you expect, then run ${updateCommand(locked.id, resolution.tag)}, which resolves its ${resolution.tag} tag again and locks what the registry serves.`,
+    `The registry ${resolution.registry.origin} served ${locked.package}@${locked.version} with integrity ${resolution.integrity}, but the artifact lock records ${locked.integrity} for that version, so Calavera stopped before it changed the lock or the installed artifact ${locked.id}. A published version does not change, so the registry, or the npm configuration that selects it, may have changed. To update the artifact on purpose, check that the registry is the one you expect, then run ${updateCommand(locked.id, resolution.tag)}, which resolves the ${resolution.tag} tag and locks what the registry serves.`,
   );
 }
 
