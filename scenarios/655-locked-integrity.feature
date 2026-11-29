@@ -1,7 +1,8 @@
 # Issue #655: a locked artifact version that the CLI resolves again without advancing it must
 # arrive with the integrity the lock records. Issue #1369 extends this to `artifacts update --all`
-# for an artifact whose locked version the tag the command resolves still names. Following C8, a mismatch is a hard stop (owner
-# decision on the trust-fixes kickoff, #1359). These scenarios are the manual QA guide. The
+# when the tag the command resolves, the one `--tag` names or `latest`, still names an artifact's
+# locked version. Following C8, a mismatch is a hard stop (owner decision on the trust-fixes
+# kickoff, #1359). These scenarios are the manual QA guide. The
 # automated part lives in packages/cli/scripts/artifact-locked-integrity.test.mjs.
 
 Feature: Calavera refuses changed bytes for an already-locked artifact version
