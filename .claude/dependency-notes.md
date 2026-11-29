@@ -2,6 +2,13 @@
 
 Maintained by the dependabot-update-reviewer agent. Records per-dependency review state and feature decisions so later reviews do not repeat work. Usage details come from the dependency map, not from this file.
 
+## html-validate
+
+reviewed: 11.22.1 (2026-11-29)
+fingerprint: b98fe21b3eee
+
+- feature `HtmlElement.isLabelable` (11.22.0): not relevant. The API is for custom rules, and neither this repository nor the html-validate configuration Calavera writes into projects defines one. That configuration extends the recommended and document presets and sets `rules: {}` (packages/cli/src/catalog.js, line 102), and this repository has no html-validate configuration of its own.
+
 ## skills
 
 reviewed: 1.7.6 (2026-11-07)
