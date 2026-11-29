@@ -4,12 +4,12 @@
 // no deadline, and no printing: the CLI adapter in index.js passes the resolver, holds the request
 // to its deadline, and prints the result, so the tests here need no network (Decision 7).
 import { readFile, realpath } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 
 import semver from "semver";
 
 import { formatErrorChain, isDebugEnabled } from "./utils/error-chain.js";
-import { isPathInside } from "./utils/fs.js";
+import { isPathBelow } from "./utils/fs.js";
 
 /** How long the request may take from its start, in milliseconds (Decision 2). */
 export const VERSION_CHECK_DEADLINE_MS = 1_500;
@@ -45,7 +45,7 @@ export function versionCheckApplies(options, env) {
 }
 
 /**
- * Whether the running copy is the project's own dependency: its package folder is inside the
+ * Whether the running copy is the project's own dependency: its package folder is below the
  * project's `node_modules`, and the project's `package.json` lists the package (Decision 4).
  *
  * @param {string} packageRoot
@@ -56,7 +56,7 @@ async function isProjectDependency(packageRoot, cwd, packageName) {
   try {
     const [realRoot, realProject] = await Promise.all([realpath(packageRoot), realpath(cwd)]);
     const nodeModules = join(realProject, "node_modules");
-    if (relative(nodeModules, realRoot) === "" || !isPathInside(nodeModules, realRoot)) {
+    if (!isPathBelow(nodeModules, realRoot)) {
       return false;
     }
 

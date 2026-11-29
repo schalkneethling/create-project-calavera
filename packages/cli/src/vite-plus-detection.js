@@ -4,7 +4,7 @@ import { dirname, join, relative } from "node:path";
 
 import { parse as parseYAML } from "yaml";
 
-import { isPathInside } from "./utils/fs.js";
+import { isPathBelow } from "./utils/fs.js";
 
 /**
  * @typedef {{
@@ -323,13 +323,9 @@ async function collectCorroborating(projectDirectory, { ownManifest, pin } = {})
  * @param {string} manifestPath
  */
 function formatManifestPath(projectDirectory, manifestPath) {
-  const relativePath = relative(projectDirectory, manifestPath);
-
-  if (!relativePath || !isPathInside(projectDirectory, manifestPath)) {
-    return manifestPath;
-  }
-
-  return relativePath;
+  return isPathBelow(projectDirectory, manifestPath)
+    ? relative(projectDirectory, manifestPath)
+    : manifestPath;
 }
 
 /**

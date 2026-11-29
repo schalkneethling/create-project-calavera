@@ -227,6 +227,7 @@ import {
 import {
   assertWorkspacePath,
   fileExists,
+  isPathBelow,
   isPathInside,
   JSONParseError,
   parseJSON,
@@ -1209,7 +1210,7 @@ async function resolveProjectVpBin(projectDirectory) {
 
   const packageDirectory = dirname(manifestPath);
   const binPath = resolve(packageDirectory, bin);
-  if (relative(packageDirectory, binPath) === "" || !isPathInside(packageDirectory, binPath)) {
+  if (!isPathBelow(packageDirectory, binPath)) {
     throw new Error(`${manifestPath} declares a vp bin outside the vite-plus package: ${bin}`);
   }
 

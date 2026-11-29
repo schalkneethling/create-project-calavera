@@ -1,7 +1,7 @@
 // @ts-check
 import { dirname, join, relative, resolve } from "node:path";
 
-import { isPathInside } from "./utils/fs.js";
+import { isPathBelow } from "./utils/fs.js";
 
 /**
  * @typedef {import("./vite-plus-detection.js").VitePlusDetection} VitePlusDetection
@@ -121,10 +121,9 @@ export function manifestChoiceNotApplicableError(directory, detection) {
  */
 export function pathAtAncestor(decision, path) {
   const absolute = resolve(decision.directory, path);
-  const inside = relative(decision.directory, absolute);
-  return inside === "" || !isPathInside(decision.directory, absolute)
-    ? absolute
-    : join(dirname(decision.ancestor.manifestPath), inside);
+  return isPathBelow(decision.directory, absolute)
+    ? join(dirname(decision.ancestor.manifestPath), relative(decision.directory, absolute))
+    : absolute;
 }
 
 /**

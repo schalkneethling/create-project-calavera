@@ -29,6 +29,20 @@ export function isPathInside(parent, child, pathRules = nodePath) {
 }
 
 /**
+ * Whether `child` lies strictly below `parent`: inside it by `isPathInside`, and not `parent`
+ * itself. Both are compared by name, as `isPathInside` compares them, so on Windows a `child`
+ * that differs from `parent` only in letter case is `parent` itself.
+ *
+ * @param {string} parent
+ * @param {string} child
+ * @param {Pick<typeof nodePath, "relative" | "isAbsolute" | "sep">} [pathRules] The platform's
+ *   path rules; tests pass `posix` or `win32`.
+ */
+export function isPathBelow(parent, child, pathRules = nodePath) {
+  return pathRules.relative(parent, child) !== "" && isPathInside(parent, child, pathRules);
+}
+
+/**
  * Returns `path` when it names something below `root`: not absolute, with no `..` segment, not
  * `root` itself, and inside `root` once resolved, which on Windows also refuses a drive-relative
  * path such as `D:state.json`.
@@ -48,8 +62,7 @@ export function assertSafeRelativePath(
   if (
     pathRules.isAbsolute(path) ||
     path.split(/[\\/]/).includes("..") ||
-    !pathRules.relative(root, target) ||
-    !isPathInside(root, target, pathRules)
+    !isPathBelow(root, target, pathRules)
   ) {
     throw new Error(`${label} must stay inside the current project workspace.`);
   }
