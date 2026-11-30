@@ -753,8 +753,8 @@ export async function lockedArtifactSources(recipe, dryRun = false, services = {
 /**
  * Rebuilds the package `entry` locks, offline from the project's artifact cache, into
  * `temporaryRoot/package`, and checks its payload against the entry's `payloadHash`. A dry run
- * resolves through a copy of the cache in `temporaryRoot`, so it leaves the project's cache
- * unchanged. The caller owns `temporaryRoot` and removes it.
+ * resolves through a copy of the cache in `temporaryRoot`, so it leaves the project's cache, and
+ * the folder a linked cache points to, unchanged. The caller owns `temporaryRoot` and removes it.
  *
  * @param {ArtifactLockEntry} entry
  * @param {string} temporaryRoot An empty folder outside the project.
@@ -765,7 +765,24 @@ export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registr
   const stage = join(temporaryRoot, "package");
   const cache = dryRun ? join(temporaryRoot, "cache") : resolve(CACHE_PATH);
   if (dryRun && (await fileExists(CACHE_PATH))) {
-    await cp(resolve(CACHE_PATH), cache, { recursive: true });
+    // #1336: the copy holds the files a linked cache points to, as the doctors' copy does
+    // (#1333), rather than another link to them, so the lookup never reads or writes through a
+    // link outside the project. apply itself uses a linked cache, so the dry run does not refuse it.
+    try {
+      await cp(resolve(CACHE_PATH), cache, { recursive: true, dereference: true });
+    } catch (error) {
+      // `cp` fails only with Node.js file-system errors, which always carry a code. The wrapper
+      // keeps it, so a caller that reports only the code, such as the staging-leftovers plan,
+      // still tells the failures apart.
+      const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+      throw Object.assign(
+        new Error(
+          `Calavera could not copy the artifact cache ${CACHE_PATH} (${code}), which a dry run resolves through so that it never changes the cache. Make sure every file and link in ${CACHE_PATH} can be read, then run the dry run again.`,
+          { cause: error },
+        ),
+        { code },
+      );
+    }
   }
   await mkdir(stage, { recursive: true });
   const resolution = await registry.resolve({
