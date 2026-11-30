@@ -1,0 +1,477 @@
+// #1239 (owner decision of 2026-11-30): `agent-init`, `--init`, and `bootstrap` resolve each file
+// they write. A symbolic link whose target is inside the project is followed, so the common pattern
+// of linking AGENTS.md to another file in the repository keeps working. A link whose target is
+// outside the project, or a dangling link whose target would be created outside it, stops the run
+// before anything is written, a dry run as well, so the project and the link target stay
+// byte-identical. Folder links are refused by #1231 and #1238
+// (agent-bootstrap-linked-folders.test.mjs).
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { agentBootstrap } from "../src/index.js";
+import { snapshotDirectory } from "./project-snapshot.mjs";
+
+const binPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
+
+// The three names the CLI runs the bootstrap under (`runAgentBootstrap` in src/index.js).
+const ENTRY_POINTS = [["agent-init"], ["--init"], ["bootstrap"]];
+
+// Every file the bootstrap writes, with the arguments and the project setup under which a run writes
+// it, so each case fails when its check is removed: the write would then follow the link out of the
+// project. A file the run only reads is not refused; the tests after the loops cover those cases. AGENTS.md is written into only with `--agents-md append` when it exists; the fallback
+// AGENTS.calavera.md only when AGENTS.md exists and holds no Calavera guidance; the manual MCP setup
+// notes when no harness config is written. The last four are the project MCP configs that
+// `projectMcpConfigPath` names for each harness (#1239, comment of 2026-11-28).
+// `options` are the same arguments as `agentBootstrap` options, for the in-process runs.
+const LINKED_FILES = [
+  {
+    file: "AGENTS.md",
+    args: ["--agents-md", "append", "--mcp-harness", "skip"],
+    options: { agentsMd: "append", mcpHarness: "skip" },
+  },
+  {
+    file: "AGENTS.calavera.md",
+    args: ["--mcp-harness", "skip"],
+    options: { mcpHarness: "skip" },
+    setup: { "AGENTS.md": "# Existing project guidance\n" },
+  },
+  {
+    file: ".agents/calavera/mcp.md",
+    args: ["--mcp-harness", "skip"],
+    options: { mcpHarness: "skip" },
+  },
+  {
+    file: ".calavera/state.json",
+    args: ["--mcp-harness", "skip"],
+    options: { mcpHarness: "skip" },
+  },
+  { file: ".coderabbit.yaml", args: ["--mcp-harness", "skip"], options: { mcpHarness: "skip" } },
+  {
+    file: ".mcp.json",
+    args: ["--mcp-harness", "claude-code"],
+    options: { mcpHarness: "claude-code" },
+  },
+  {
+    file: ".codex/config.toml",
+    args: ["--mcp-harness", "codex"],
+    options: { mcpHarness: "codex" },
+  },
+  {
+    file: ".cursor/mcp.json",
+    args: ["--mcp-harness", "cursor"],
+    options: { mcpHarness: "cursor" },
+  },
+  {
+    file: "opencode.json",
+    args: ["--mcp-harness", "opencode"],
+    options: { mcpHarness: "opencode" },
+  },
+];
+
+/**
+ * The message that refuses a write through the file link `link`, which leads to `destination`
+ * outside the project.
+ *
+ * @param {string} link Project path of the link.
+ * @param {string} target The link's own target, resolved against the link's folder.
+ * @param {{ destination?: string, exists: boolean }} options `destination` is where the chain of
+ *   links ends, when it ends somewhere other than `target`.
+ */
+function refusal(link, target, { destination = target, exists }) {
+  const where = destination === target ? target : `${target}, which leads to ${destination},`;
+  const why = exists
+    ? `is outside the project`
+    : `does not exist and is outside the project, so writing ${link} would create it there`;
+  return `Calavera does not write through the symbolic link ${link}, because its target ${where} ${why}. Replace ${link} with a real file, or point it at a file inside the project, then run the command again.`;
+}
+
+/**
+ * Runs the real CLI in `cwd`.
+ *
+ * @param {string} cwd
+ * @param {string[]} args
+ * @returns {Promise<{ code: number, stdout: string, stderr: string }>}
+ */
+function runCli(cwd, args) {
+  return new Promise((resolvePromise) => {
+    execFile(process.execPath, [binPath, ...args], { cwd }, (error, stdout, stderr) => {
+      resolvePromise({
+        code: error ? (typeof error.code === "number" ? error.code : 1) : 0,
+        stdout,
+        stderr,
+      });
+    });
+  });
+}
+
+/**
+ * Runs `callback` with a new project that has a `package.json`, and a separate folder outside the
+ * project for a link to point to. The outside folder holds a file, so its snapshot is never empty.
+ *
+ * @param {(paths: { project: string, outside: string }) => Promise<void>} callback
+ */
+async function withProject(callback) {
+  const project = await realpath(await mkdtemp(join(tmpdir(), "calavera-bootstrap-file-link-")));
+  const outside = await realpath(await mkdtemp(join(tmpdir(), "calavera-bootstrap-outside-")));
+  try {
+    await writeFile(join(project, "package.json"), '{ "name": "linked-file-probe" }\n');
+    await writeFile(join(outside, "kept.txt"), "kept\n");
+    await callback({ project, outside });
+  } finally {
+    await rm(project, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Creates the files of `setup` in `project`, and a link at the project path `file` that points to
+ * `target`, with the folders it needs.
+ *
+ * @param {string} project
+ * @param {string} file
+ * @param {string} target
+ * @param {Record<string, string>} [setup]
+ */
+async function linkFile(project, file, target, setup = {}) {
+  for (const [path, contents] of Object.entries(setup)) {
+    await writeFile(join(project, path), contents);
+  }
+  await mkdir(dirname(join(project, file)), { recursive: true });
+  await symlink(target, join(project, file));
+}
+
+/**
+ * Runs `run` in `project` with standard input reported as a terminal, so the bootstrap may prompt,
+ * then restores the working folder and `process.stdin.isTTY`.
+ *
+ * @param {string} project
+ * @param {() => Promise<void>} run
+ */
+async function inTerminal(project, run) {
+  const previousCwd = process.cwd();
+  const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+  process.chdir(project);
+  try {
+    await run();
+  } finally {
+    process.chdir(previousCwd);
+    if (original) Object.defineProperty(process.stdin, "isTTY", original);
+    else delete process.stdin.isTTY;
+  }
+}
+
+/**
+ * Runs the CLI with `args` in `project` and asserts that it refused with `message` and left the
+ * project and the outside folder byte-identical.
+ *
+ * @param {{ project: string, outside: string }} paths
+ * @param {string[]} args
+ * @param {string} message
+ */
+async function assertRefused({ project, outside }, args, message) {
+  const projectBefore = await snapshotDirectory(project);
+  const outsideBefore = await snapshotDirectory(outside);
+
+  const result = await runCli(project, args);
+
+  assert.notEqual(result.code, 0, result.stdout);
+  assert.ok(result.stderr.includes(message), result.stderr);
+  assert.deepEqual(await snapshotDirectory(project), projectBefore);
+  assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
+}
+
+// A dangling link whose target would be created outside the project: the probe from the review of
+// #1238, where `agent-init --mcp-harness codex` created the outside `config.toml`.
+for (const { file, args: fileArgs, setup } of LINKED_FILES) {
+  for (const entryPoint of ENTRY_POINTS) {
+    for (const dryRun of [false, true]) {
+      const args = [...entryPoint, ...(dryRun ? ["--dry-run"] : []), ...fileArgs];
+
+      test(`${args.join(" ")} refuses a ${file} link to a missing file outside the project`, async () => {
+        await withProject(async (paths) => {
+          const target = join(paths.outside, basename(file));
+          await linkFile(paths.project, file, target, setup);
+
+          await assertRefused(paths, args, refusal(file, target, { exists: false }));
+        });
+      });
+    }
+  }
+}
+
+// The same refusal in-process, so mutation testing, which sees only code that runs in the test's
+// own process, sees the bootstrap's checks too.
+for (const { file, options, setup } of LINKED_FILES) {
+  test(`agentBootstrap refuses a ${file} link to a missing file outside the project`, async () => {
+    await withProject(async (paths) => {
+      const target = join(paths.outside, basename(file));
+      await linkFile(paths.project, file, target, setup);
+      const projectBefore = await snapshotDirectory(paths.project);
+      const outsideBefore = await snapshotDirectory(paths.outside);
+      const previousCwd = process.cwd();
+      process.chdir(paths.project);
+      try {
+        await assert.rejects(
+          agentBootstrap(/** @type {Parameters<typeof agentBootstrap>[0]} */ (options)),
+          { message: refusal(file, target, { exists: false }) },
+        );
+      } finally {
+        process.chdir(previousCwd);
+      }
+
+      assert.deepEqual(await snapshotDirectory(paths.project), projectBefore);
+      assert.deepEqual(await snapshotDirectory(paths.outside), outsideBefore);
+    });
+  });
+}
+
+// A link to an existing file outside the project, which a run would otherwise read and change. An
+// existing AGENTS.calavera.md that differs is kept as a local edit, so the run only reads it; the
+// test after this loop covers it.
+for (const { file, args: fileArgs, setup } of LINKED_FILES.filter(
+  ({ file }) => file !== "AGENTS.calavera.md",
+)) {
+  for (const dryRun of [false, true]) {
+    const args = ["agent-init", ...(dryRun ? ["--dry-run"] : []), ...fileArgs];
+
+    test(`${args.join(" ")} refuses a ${file} link to an existing file outside the project`, async () => {
+      await withProject(async (paths) => {
+        const target = join(paths.outside, basename(file));
+        await writeFile(target, "# Outside the project\n");
+        await linkFile(paths.project, file, target, setup);
+
+        await assertRefused(paths, args, refusal(file, target, { exists: true }));
+      });
+    });
+  }
+}
+
+// #1239: a file the run only reads is not refused, because nothing is written through its link. A
+// monorepo package may link AGENTS.md to the repository's root guidance: without a terminal the
+// guidance goes to the fallback file, and AGENTS.md is only read.
+test("agent-init follows an AGENTS.md link outside the project that it only reads", async () => {
+  await withProject(async ({ project, outside }) => {
+    await writeFile(join(outside, "AGENTS.md"), "# Root guidance\n");
+    await symlink(join(outside, "AGENTS.md"), join(project, "AGENTS.md"));
+    const outsideBefore = await snapshotDirectory(outside);
+
+    const result = await runCli(project, ["agent-init", "--mcp-harness", "skip"]);
+
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
+    assert.ok(
+      (await readFile(join(project, "AGENTS.calavera.md"), "utf8")).includes("Calavera"),
+      "the fallback guidance is written in the project",
+    );
+  });
+});
+
+// An AGENTS.calavera.md that differs from the guidance is kept as a local edit, so a link to one
+// outside the project is only read.
+test("agent-init follows an AGENTS.calavera.md link outside the project that it keeps", async () => {
+  await withProject(async ({ project, outside }) => {
+    await writeFile(join(project, "AGENTS.md"), "# Existing project guidance\n");
+    await writeFile(join(outside, "AGENTS.calavera.md"), "# Edited fallback\n");
+    await symlink(join(outside, "AGENTS.calavera.md"), join(project, "AGENTS.calavera.md"));
+    const outsideBefore = await snapshotDirectory(outside);
+
+    const result = await runCli(project, ["agent-init", "--mcp-harness", "skip"]);
+
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
+  });
+});
+
+// A .coderabbit.yaml that already holds every filter is not written, so a link to one outside the
+// project is only read. The first run writes the file in the project; it is then moved outside.
+test("agent-init follows a .coderabbit.yaml link outside the project that is up to date", async () => {
+  await withProject(async ({ project, outside }) => {
+    const first = await runCli(project, ["agent-init", "--mcp-harness", "skip"]);
+    assert.equal(first.code, 0, first.stderr);
+    await writeFile(
+      join(outside, ".coderabbit.yaml"),
+      await readFile(join(project, ".coderabbit.yaml")),
+    );
+    await rm(join(project, ".coderabbit.yaml"));
+    await symlink(join(outside, ".coderabbit.yaml"), join(project, ".coderabbit.yaml"));
+    const outsideBefore = await snapshotDirectory(outside);
+
+    const result = await runCli(project, ["agent-init", "--mcp-harness", "skip"]);
+
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
+  });
+});
+
+// A chain is followed to its end: a link to a link inside the project that leaves it is refused,
+// and the message names where the chain ends.
+test("agent-init refuses an AGENTS.md link to an inside link that leads outside the project", async () => {
+  await withProject(async (paths) => {
+    const destination = join(paths.outside, "AGENTS.md");
+    const target = join(paths.project, "guidance.md");
+    await symlink(destination, target);
+    await linkFile(paths.project, "AGENTS.md", "guidance.md");
+
+    await assertRefused(
+      paths,
+      ["agent-init", "--agents-md", "append", "--mcp-harness", "skip"],
+      refusal("AGENTS.md", target, { destination, exists: false }),
+    );
+  });
+});
+
+// The target is resolved through the real folders, not by its name: a target inside a folder that
+// links out of the project is outside, although its path names a folder in the project.
+test("agent-init refuses an AGENTS.md link into a project folder that links outside", async () => {
+  await withProject(async (paths) => {
+    await symlink(paths.outside, join(paths.project, "docs"));
+    const target = join(paths.project, "docs", "AGENTS.md");
+    await linkFile(paths.project, "AGENTS.md", "docs/AGENTS.md");
+
+    await assertRefused(
+      paths,
+      ["agent-init", "--agents-md", "append", "--mcp-harness", "skip"],
+      refusal("AGENTS.md", target, {
+        destination: join(paths.outside, "AGENTS.md"),
+        exists: false,
+      }),
+    );
+  });
+});
+
+// A link that the write could not follow is refused as well, before the write would fail partway
+// through the run, after the skill was copied: a loop, and a link to a file in a missing folder.
+test("agent-init refuses an AGENTS.md link that loops", async () => {
+  await withProject(async (paths) => {
+    await linkFile(paths.project, "AGENTS.md", "AGENTS.md");
+
+    await assertRefused(
+      paths,
+      ["agent-init", "--mcp-harness", "skip"],
+      `Calavera does not write through the symbolic link AGENTS.md, because its target ${join(paths.project, "AGENTS.md")} does not lead to a file, or to a folder where Calavera could create one (ELOOP). Replace AGENTS.md with a real file, or point it at a file inside the project, then run the command again.`,
+    );
+  });
+});
+
+test("agent-init refuses an AGENTS.md link to a file in a missing folder", async () => {
+  await withProject(async (paths) => {
+    await linkFile(paths.project, "AGENTS.md", "docs/missing/AGENTS.md");
+
+    await assertRefused(
+      paths,
+      ["agent-init", "--mcp-harness", "skip"],
+      `Calavera does not write through the symbolic link AGENTS.md, because its target ${join(paths.project, "docs", "missing", "AGENTS.md")} does not lead to a file, or to a folder where Calavera could create one (ENOENT). Replace AGENTS.md with a real file, or point it at a file inside the project, then run the command again.`,
+    );
+  });
+});
+
+// The common pattern keeps working: AGENTS.md linked to CLAUDE.md is followed, so the guidance is
+// appended to CLAUDE.md and the link stays a link.
+for (const entryPoint of ENTRY_POINTS) {
+  const args = [...entryPoint, "--agents-md", "append", "--mcp-harness", "skip"];
+
+  test(`${args.join(" ")} follows an AGENTS.md link to CLAUDE.md inside the project`, async () => {
+    await withProject(async ({ project }) => {
+      await writeFile(join(project, "CLAUDE.md"), "# Project guidance\n");
+      await symlink("CLAUDE.md", join(project, "AGENTS.md"));
+
+      const result = await runCli(project, args);
+
+      assert.equal(result.code, 0, result.stderr);
+      assert.equal(await readlink(join(project, "AGENTS.md")), "CLAUDE.md");
+      const guidance = await readFile(join(project, "CLAUDE.md"), "utf8");
+      assert.ok(guidance.startsWith("# Project guidance\n"), guidance);
+      assert.ok(guidance.includes("<!-- calavera-agent-bootstrap:start -->"), guidance);
+    });
+  });
+}
+
+// A dangling link whose target is inside the project is followed too, so the write creates the
+// target where the link says.
+test("agent-init --mcp-harness claude-code follows a .mcp.json link to a missing file inside the project", async () => {
+  await withProject(async ({ project }) => {
+    await mkdir(join(project, "config"));
+    await symlink("config/mcp.json", join(project, ".mcp.json"));
+
+    const result = await runCli(project, ["agent-init", "--mcp-harness", "claude-code"]);
+
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(await readlink(join(project, ".mcp.json")), "config/mcp.json");
+    const config = JSON.parse(await readFile(join(project, "config", "mcp.json"), "utf8"));
+    assert.ok(config.mcpServers.calavera, JSON.stringify(config));
+  });
+});
+
+// The state file is always written, so its link is refused before any prompt, as the linked folders
+// of #1231 are. In a terminal with an AGENTS.md, both prompts would otherwise be asked.
+test("agent-init in a terminal refuses a .calavera/state.json link outside the project before it asks anything", async () => {
+  await withProject(async (paths) => {
+    await writeFile(join(paths.project, "AGENTS.md"), "# Existing project guidance\n");
+    const target = join(paths.outside, "state.json");
+    await linkFile(paths.project, ".calavera/state.json", target);
+    const projectBefore = await snapshotDirectory(paths.project);
+    const outsideBefore = await snapshotDirectory(paths.outside);
+    /** @type {string[]} */
+    const asked = [];
+    const ask = (/** @type {string} */ prompt) => async () => {
+      asked.push(prompt);
+      throw new Error(`asked ${prompt} before the refusal`);
+    };
+    await inTerminal(paths.project, async () => {
+      await assert.rejects(
+        agentBootstrap(
+          {},
+          { ask: { guidanceMode: ask("guidanceMode"), mcpHarness: ask("mcpHarness") } },
+        ),
+        { message: refusal(".calavera/state.json", target, { exists: false }) },
+      );
+    });
+
+    assert.deepEqual(asked, []);
+    assert.deepEqual(await snapshotDirectory(paths.project), projectBefore);
+    assert.deepEqual(await snapshotDirectory(paths.outside), outsideBefore);
+  });
+});
+
+// A harness picked at the prompt is known only after the first check, so its MCP config is checked
+// again before anything is written.
+test("agent-init in a terminal refuses a .mcp.json link outside the project after claude-code is picked at the prompt", async () => {
+  await withProject(async (paths) => {
+    const target = join(paths.outside, "mcp.json");
+    await linkFile(paths.project, ".mcp.json", target);
+    const projectBefore = await snapshotDirectory(paths.project);
+    const outsideBefore = await snapshotDirectory(paths.outside);
+    await inTerminal(paths.project, async () => {
+      await assert.rejects(
+        agentBootstrap(
+          {},
+          {
+            ask: {
+              guidanceMode: async () => "append",
+              mcpHarness: async () => "claude-code",
+            },
+          },
+        ),
+        { message: refusal(".mcp.json", target, { exists: false }) },
+      );
+    });
+
+    assert.deepEqual(await snapshotDirectory(paths.project), projectBefore);
+    assert.deepEqual(await snapshotDirectory(paths.outside), outsideBefore);
+  });
+});

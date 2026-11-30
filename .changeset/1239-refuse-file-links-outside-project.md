@@ -1,0 +1,5 @@
+---
+"create-project-calavera": patch
+---
+
+`--init`, `agent-init`, and `bootstrap` now stop before they write anything, with or without `--dry-run`, when a file they write is a symbolic link that leads outside the project, or a link to a missing file outside the project. Before, they wrote through the link and changed or created the file outside the project. The files are `.agents/calavera/mcp.md`, `.calavera/state.json`, and the chosen harness's MCP config (`.mcp.json`, `.codex/config.toml`, `.cursor/mcp.json`, or `opencode.json`), which are always checked, and `AGENTS.md`, `AGENTS.calavera.md`, and `.coderabbit.yaml`, which are checked only when the run would change them. The message names the link and its target, and says to replace the link with a real file or point it at a file inside the project. A link that leads to a file inside the project, such as `AGENTS.md` linked to `CLAUDE.md`, is still followed. A link that loops, or that leads into a folder that does not exist, now stops the command before it writes anything, instead of failing partway through.

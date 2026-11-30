@@ -1183,6 +1183,23 @@ command again. A link that points from another tool's folder to a folder under
 is a linked `.codex` or `.cursor` itself when the bootstrap writes that harness's
 MCP config.
 
+The files the bootstrap writes may be symbolic links to other files in the
+project, such as `AGENTS.md` linked to `CLAUDE.md`: the bootstrap follows the
+link and writes the file it leads to, or creates that file when it is missing
+and its folder exists. `--init`, `agent-init`, and `bootstrap` stop before they
+write anything, with or without `--dry-run`, when one of those files is a link
+that leads outside the project, or a link to a missing file outside the project
+that writing would create. They also stop when the link loops or leads into a
+folder that does not exist, because the write would then fail partway through.
+The files are `.agents/calavera/mcp.md`, `.calavera/state.json`, and the chosen
+harness's MCP config (`.mcp.json`, `.codex/config.toml`, `.cursor/mcp.json`, or
+`opencode.json`), which are always checked, and `AGENTS.md`,
+`AGENTS.calavera.md`, and `.coderabbit.yaml`, which are checked only when the
+run would change them. So an `AGENTS.md` linked to guidance outside the project
+still works when the bootstrap only reads it and writes `AGENTS.calavera.md`
+instead. The message names the link and where it leads; replace the link with a
+real file, or point it at a file inside the project, and run the command again.
+
 When a recipe installs a skill, Calavera also creates or updates
 `.coderabbit.yaml` so CodeRabbit excludes `.claude/skills/**`,
 `.agents/skills/**`, and `pnpm-lock.yaml`. This avoids spending downstream
