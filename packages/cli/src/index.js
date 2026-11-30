@@ -3070,6 +3070,11 @@ async function planAndApplyRecipe(recipeInput, options, artifactServices, leftov
   if (manifestOutcome.result) {
     return manifestOutcome.result;
   }
+  // #1258 (owner decision of 2026-11-30, extending #1193): apply writes its state file into
+  // `.calavera` whatever the recipe selects, so a symbolic link there stops every run, a dry run as
+  // well, before apply reads the state through it or writes anything. It comes after the manifest
+  // choice, because apply-at-ancestor runs this function again in the ancestor's directory.
+  await refuseLinkedArtifactFolders([dirname(STATE_FILE)]);
   // A recipe that cannot apply in this directory stops before anyone is asked for an input value.
   // These checks read only the selections and the package manager, which inputs do not change.
   const integrations = resolveRecipeIntegrations(recipeInput);
@@ -6120,6 +6125,9 @@ export function planCleanManagedFiles(
  * @returns {Promise<CleanResult>}
  */
 async function clean(options) {
+  // #1258: clean rewrites the state file, so a linked `.calavera` stops every run, a dry run as
+  // well, before clean reads the state through the link.
+  await refuseLinkedArtifactFolders([dirname(STATE_FILE)]);
   const hasState = await fileExists(STATE_FILE);
 
   if (!hasState) {

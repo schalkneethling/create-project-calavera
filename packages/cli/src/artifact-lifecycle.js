@@ -467,7 +467,9 @@ export async function prepareArtifactSources(
   // the outputs of every selection itself, without an artifact transaction, so a linked folder on
   // any of those paths stops apply and its dry run before anything is rebuilt, installed, or
   // written. The install of the unlocked selections checks only its own folders. A recipe without
-  // AI items writes no artifact, so it is not checked.
+  // AI items writes no artifact, so its artifact folders are not checked here. Apply refuses a
+  // linked `.calavera`, where it writes its state file, for every recipe before it calls this
+  // (#1258).
   if (resolveAiArtifacts(recipe).length > 0) {
     await refuseLinkedArtifactFolders(artifactInstallFolders(recipe, selections));
   }
@@ -2463,7 +2465,8 @@ function linkedFolderRefusal(link) {
  * folder. The registry cache folder itself is not checked, because no transaction targets it. A
  * targeted update checks the outputs of every selection it stages again, including those whose
  * files do not change. The agent bootstrap has no transaction, so this check is the only one that
- * stops it (#1231).
+ * stops it (#1231). Apply, update, and clean write the state file without a transaction too, so
+ * this check is the only one that stops them from writing it through a linked `.calavera` (#1258).
  *
  * @param {string[]} folders Project paths of the folders the command writes into.
  */
