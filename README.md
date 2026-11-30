@@ -1157,7 +1157,9 @@ link, because the update check fills the registry cache in `.calavera/cache`.
 `apply`, `update`, and `clean`, with or without `--dry-run`, and the MCP tools
 `dry_run_apply` and `apply_recipe`, stop before they write anything when
 `.calavera` is a symbolic link, whatever the recipe selects, because they write
-the Calavera state file into it.
+the Calavera state file into it. A run that ends at the `package.json` choice,
+such as one with `--manifest-choice abandon`, writes nothing and ends before
+this check.
 `--init`, `agent-init`, and `bootstrap` stop before they write anything, with or
 without `--dry-run`, when `.agents`, `.agents/skills`, `.agents/skills/calavera`,
 `.agents/calavera`, or `.calavera` is a symbolic link, because those are the
