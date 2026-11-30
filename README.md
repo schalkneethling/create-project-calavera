@@ -615,6 +615,13 @@ The interactive recipe composer lets you choose a profile, package manager,
 integration packs, and bundled AI artifacts. By default it only writes
 `calavera.config.json`.
 
+When `calavera.config.json` already exists, `init` leaves it alone if it holds
+the recipe `init` composed. If it differs, `init` replaces it only after you
+confirm in a terminal, so a recipe you edited by hand is not lost. A run that
+cannot ask, including one with `--yes` or `--json`, stops before it writes
+anything: move or remove the file, or pass `--config` with another path.
+`init --dry-run` asks nothing and says when `init` would replace the file.
+
 Run `init` without selection flags for guided prompts that present the available
 options. Use selection flags only for scripted or CI flows:
 
@@ -961,6 +968,8 @@ approves the proposed recipe and dry-run result.
 - `--yes`; `init` without a terminal, with `CI` set, or with `--json`, refuses the
   profile, package manager, AI artifact, and apply confirmation prompts, as `--new`
   refuses its confirmation, and names `--yes` and the flag that answers each prompt;
+  `--yes` never approves replacing a `calavera.config.json` that differs from the
+  composed recipe, so `init --yes` stops there and names the remedy;
   with `eject`, `--yes` removes only the items that match Calavera's records exactly
 - `--json`; when the arguments themselves are invalid, such as an unknown flag, a flag
   missing its value, or an unknown command, or when the command stops with an error while it

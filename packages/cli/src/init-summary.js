@@ -88,22 +88,60 @@ export function initDefaultInputLines(artifactInputs, integrationInputs, config,
 }
 
 /**
- * The apply dry run as `apply --dry-run` prints it, with a headline that says init has already
- * written the recipe file, unless init itself is a dry run.
+ * The headline of the apply dry run init prints: what init itself has done to the recipe file so
+ * far, unless init is a dry run too.
+ *
+ * @param {{ config: string, dryRun: boolean, existingRecipe?: InitResult["existingRecipe"] }} init
+ */
+function initApplyDryRunHeadline({ config, dryRun, existingRecipe }) {
+  if (dryRun) return APPLY_DRY_RUN_HEADLINE;
+  return existingRecipe === "identical"
+    ? `Calavera apply dry run complete. Apply has not changed any files yet, and init left ${config} unchanged.`
+    : `Calavera apply dry run complete. Apply has not changed any files yet; init wrote only ${config}.`;
+}
+
+/**
+ * The apply dry run as `apply --dry-run` prints it, with a headline that says what init has
+ * already done to the recipe file, unless init itself is a dry run.
  *
  * @param {import("./index.js").ApplyResult} applyDryRun
- * @param {{ config: string, dryRun: boolean, noInstall: boolean }} init
+ * @param {{ config: string, dryRun: boolean, noInstall: boolean, existingRecipe?: InitResult["existingRecipe"] }} init
  * @returns {SummaryLine[]}
  */
-export function initApplyDryRunLines(applyDryRun, { config, dryRun, noInstall }) {
+export function initApplyDryRunLines(applyDryRun, init) {
   return [
-    info(
-      dryRun
-        ? APPLY_DRY_RUN_HEADLINE
-        : `Calavera apply dry run complete. Apply has not changed any files yet; init wrote only ${config}.`,
-    ),
-    ...applySummaryBody(applyDryRun, { noInstall }),
+    info(initApplyDryRunHeadline(init)),
+    ...applySummaryBody(applyDryRun, { noInstall: init.noInstall }),
   ];
+}
+
+/**
+ * The line that names the recipe file, once: written, left unchanged because it already holds the
+ * recipe, or replaced after the person confirmed (#1247). A dry run says what the real run would
+ * do, and warns that it would ask before replacing a file.
+ *
+ * @param {InitResult} result
+ * @returns {SummaryLine}
+ */
+function recipeFileLine({ config, dryRun, existingRecipe }) {
+  const dryRunHeadline = "Calavera recipe dry run complete.";
+  if (existingRecipe === "identical") {
+    return info(
+      dryRun
+        ? `${dryRunHeadline} ${config} already holds this recipe, so init would leave it unchanged.`
+        : `${config} already holds this recipe, so init left it unchanged.`,
+    );
+  }
+  if (existingRecipe === "differs") {
+    return dryRun
+      ? warn(
+          `${dryRunHeadline} Would replace ${config}, which differs from this recipe. init asks before it replaces the file, and a run that cannot ask, including --yes and --json, stops without writing.`,
+        )
+      : { level: "success", text: `Replaced ${config}.` };
+  }
+  return dryRun
+    ? info(`${dryRunHeadline} Would write ${config}.`)
+    : { level: "success", text: `Wrote ${config}.` };
 }
 
 /**
@@ -116,11 +154,7 @@ export function initApplyDryRunLines(applyDryRun, { config, dryRun, noInstall })
 export function initSummaryLines(result) {
   const { recipe, applyDryRun, applyResult } = result;
   /** @type {SummaryLine[]} */
-  const lines = [
-    result.dryRun
-      ? info(`Calavera recipe dry run complete. Would write ${result.config}.`)
-      : { level: "success", text: `Wrote ${result.config}.` },
-  ];
+  const lines = [recipeFileLine(result)];
 
   // With --apply, the recipe summary and the apply dry run already named these.
   if (applyDryRun === undefined) {

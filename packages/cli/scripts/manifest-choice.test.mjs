@@ -753,6 +753,9 @@ test("create-here does not run vp fmt when the parent is not managed by Vite+", 
 
 test("init --apply with create-here formats the recipe it writes with vp fmt when the parent is managed by Vite+", async () => {
   await using workspace = await directoryUnderManagedWorkspace();
+  // The fixture's recipe differs from the one init composes, and init --yes never replaces a
+  // differing recipe (#1247), so init writes its own where there is none.
+  await rm(join(workspace.project, "calavera.config.json"));
 
   const result = await runCli(workspace, [
     "init",
@@ -777,6 +780,8 @@ test("init --apply with create-here formats the recipe it writes with vp fmt whe
 
 test("init --apply with create-here does not run vp fmt when the parent is not managed by Vite+", async () => {
   await using fixture = await directoryUnderUnmanagedProject();
+  // As above, init --yes never replaces the fixture's differing recipe (#1247).
+  await rm(join(fixture.project, "calavera.config.json"));
   await using tools = await createTemporaryFixture("manifest-choice-init-unmanaged-tools", {});
   const bin = join(tools.root, "bin");
   await writePackageManagerStubs(bin);
