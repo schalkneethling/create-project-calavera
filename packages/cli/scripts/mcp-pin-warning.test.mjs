@@ -33,6 +33,14 @@ const launch = (pinned) => ({
   args: ["--package", `create-project-calavera@${pinned}`, "create-project-calavera-mcp"],
 });
 
+/** The harness `--mcp-harness` names for each file. */
+const harnessOf = {
+  ".mcp.json": "claude-code",
+  ".cursor/mcp.json": "cursor",
+  "opencode.json": "opencode",
+  ".codex/config.toml": "codex",
+};
+
 /** Each harness file `--init` writes, holding an entry pinned to `pinned`. */
 const harnessFiles = {
   ".mcp.json": (/** @type {string} */ pinned) => json(createMcpServersJsonConfig(launch(pinned))),
@@ -43,9 +51,17 @@ const harnessFiles = {
   ".codex/config.toml": (/** @type {string} */ pinned) => createCodexMcpTomlBlock(launch(pinned)),
 };
 
-/** @param {string} path @param {string} pinned */
-const warning = (path, pinned) =>
-  `${path} pins the Calavera MCP server to create-project-calavera@${pinned}, earlier than this release, ${version}. An agent that applies a recipe through that server runs ${pinned}, which replaces the package.json scripts this release keeps as your own and drops their record. Update the pinned version to ${version}; npm create project-calavera -- --init updates a pin Calavera wrote.`;
+/**
+ * @param {keyof typeof harnessOf} path
+ * @param {string} pinned
+ * @param {boolean} [written] Whether Calavera wrote the entry, so --init updates it.
+ */
+const warning = (path, pinned, written = true) =>
+  `${path} pins the Calavera MCP server to create-project-calavera@${pinned}, earlier than this release, ${version}. An agent that applies a recipe through that server runs ${pinned}, which can undo what this release does, such as keeping the package.json scripts you changed. ${
+    written
+      ? `To update the pin to ${version}, run: npm create project-calavera -- --init --mcp-harness ${harnessOf[path]}`
+      : `Change create-project-calavera@${pinned} in that entry to create-project-calavera@${version}.`
+  }`;
 
 /**
  * Runs `callback` in a new project with the recipe and `files`.
@@ -97,18 +113,14 @@ for (const [path, write] of Object.entries(harnessFiles)) {
       assert.equal(count(await cli(["apply", "--dry-run"])), 1);
       assert.equal(count(await cli(["apply", "--no-install", "--yes"])), 1);
 
-      // The warning line goes to stderr, as each warning doctor prints does.
-      const doctor = await execFileAsync(process.execPath, [cliPath, "doctor"]).catch(
-        (/** @type {{ stdout: string, stderr: string }} */ error) => error,
-      );
+      // The warning line goes to stderr, as each warning doctor prints does, and doctor still
+      // succeeds: a warning is not an error.
+      const doctor = await execFileAsync(process.execPath, [cliPath, "doctor"]);
       assert.equal(count(`${doctor.stdout}${doctor.stderr}`), 1, doctor.stdout);
       const doctorJSON = JSON.parse(
-        (
-          await execFileAsync(process.execPath, [cliPath, "doctor", "--json"]).catch(
-            (/** @type {{ stdout: string }} */ error) => error,
-          )
-        ).stdout,
+        (await execFileAsync(process.execPath, [cliPath, "doctor", "--json"])).stdout,
       );
+      assert.equal(doctorJSON.ok, true);
       assert.deepEqual(
         doctorJSON.issues.filter(({ message }) => message === expected),
         [{ level: "warning", check: "project", message: expected }],
@@ -134,10 +146,55 @@ test("opencode.json's earlier layout, with calavera directly under mcp, is read 
   };
   await inProject({ "opencode.json": json(earlierLayout) }, async () => {
     const inspection = await callMcpTool("inspect_project", { recipe });
-    assert.deepEqual(
-      pinFindings(inspection.findings).map(({ message }) => message),
-      [warning("opencode.json", "6.2.1")],
+    // 6.2.1 wrote this layout without `enabled`, so the entry is not one a release wrote as it is;
+    // the remedy names the pin to change either way.
+    assert.equal(pinFindings(inspection.findings).length, 1);
+    assert.ok(
+      pinFindings(inspection.findings)[0].message.startsWith(
+        `opencode.json pins the Calavera MCP server to create-project-calavera@6.2.1, earlier than this release, ${version}.`,
+      ),
     );
+  });
+});
+
+for (const [name, path, text] of /** @type {const} */ ([
+  [
+    "an entry the person edited",
+    ".mcp.json",
+    json({ mcpServers: { calavera: { ...launch("6.2.1"), env: { DEBUG: "1" } } } }),
+  ],
+  ["a pin to a version npm does not have", ".mcp.json", harnessFiles[".mcp.json"]("6.2.1-local.1")],
+  [
+    "an opencode.json with comments, which --init does not rewrite",
+    "opencode.json",
+    `// mine\n${harnessFiles["opencode.json"]("6.2.1")}`,
+  ],
+])) {
+  test(`for ${name}, the warning names the pin to change instead of --init`, async () => {
+    await inProject({ [path]: text }, async () => {
+      const pinned = name.includes("npm does not have") ? "6.2.1-local.1" : "6.2.1";
+      const inspection = await callMcpTool("inspect_project", { recipe });
+      assert.deepEqual(
+        pinFindings(inspection.findings).map(({ message }) => message),
+        [warning(path, pinned, false)],
+      );
+    });
+  });
+}
+
+test("only the launch command counts, so a pin elsewhere in the entry does not warn", async () => {
+  const entry = { ...launch(version), env: { NOTE: "create-project-calavera@1.0.0" } };
+  await inProject({ ".mcp.json": json({ mcpServers: { calavera: entry } }) }, async () => {
+    const inspection = await callMcpTool("inspect_project", { recipe });
+    assert.deepEqual(pinFindings(inspection.findings), []);
+  });
+});
+
+test("a named pipe in place of .mcp.json is skipped without blocking", async () => {
+  await inProject({}, async () => {
+    await execFileAsync("mkfifo", [".mcp.json"]);
+    const inspection = await callMcpTool("inspect_project", { recipe });
+    assert.deepEqual(pinFindings(inspection.findings), []);
   });
 });
 
@@ -165,14 +222,20 @@ for (const [name, files] of /** @type {const} */ ([
     },
   ],
   ["a configuration that does not parse", { ".codex/config.toml": "[mcp_servers.calavera\n" }],
+  [
+    "a .mcp.json cut off partway, which --init cannot parse either",
+    { ".mcp.json": harnessFiles[".mcp.json"]("6.2.1").slice(0, 80) },
+  ],
+  [
+    "a .mcp.json with a comment, which --init reads as JSON and cannot parse",
+    { ".mcp.json": `// mine\n${harnessFiles[".mcp.json"]("6.2.1")}` },
+  ],
 ])) {
   test(`nothing warns about ${name}`, async () => {
     await inProject(files, async () => {
       const dryRun = JSON.parse(await cli(["apply", "--dry-run", "--json"]));
       assert.deepEqual(pinFindings(dryRun.projectInspection.findings), []);
-      const doctor = await execFileAsync(process.execPath, [cliPath, "doctor"]).catch(
-        (/** @type {{ stdout: string, stderr: string }} */ error) => error,
-      );
+      const doctor = await execFileAsync(process.execPath, [cliPath, "doctor"]);
       assert.doesNotMatch(`${doctor.stdout}${doctor.stderr}`, /pins the Calavera MCP server/);
     });
   });

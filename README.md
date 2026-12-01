@@ -835,13 +835,15 @@ Project-local config targets:
 - OpenCode: `opencode.json`
 
 The config pins the MCP server to the release that wrote it. When you update
-the CLI, update that pin too, for example by running `--init` again, which
-updates a pin Calavera wrote. An agent whose MCP server is pinned to an earlier
-release applies recipes with that release, which replaces the `package.json`
-scripts a later release keeps as your own and drops their record. `apply
---dry-run`, the apply summary, and `doctor` warn when a project MCP config pins
-a release earlier than the CLI that runs them, naming the file and the version
-(ADR-0025).
+the CLI, update that pin too, for example with `--init --mcp-harness <host>`,
+which updates a pin Calavera wrote. An agent whose MCP server is pinned to an
+earlier release applies recipes with that release, which can undo what a later
+release does: a release from before Calavera recorded who owns each generated
+script replaces the `package.json` scripts a later release keeps as your own
+and drops their record. `apply --dry-run`, the
+apply summary, and `doctor` warn when a project MCP config pins a release
+earlier than the CLI that runs them, naming the file, the version, and how to
+update it.
 
 Use the package manager declared by the target project's `package.json`.
 When configuring MCP manually, choose the matching command and put the first

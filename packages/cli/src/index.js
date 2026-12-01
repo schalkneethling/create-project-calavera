@@ -2765,12 +2765,16 @@ async function planPackageScripts({
  * @returns {Promise<ProjectInspectionFinding[]>}
  */
 async function earlierMcpPinFindings(recipe) {
-  const initCommand = calaveraCommand(recipe, CONFIG_FILE, [], ["--init"]);
-  return (await earlierMcpPins(packageJson.version)).map((pin) => ({
+  return (await earlierMcpPins(packageJson.version, mcpLaunchCommands())).map((pin) => ({
     severity: "warning",
     kind: "mcp-server-pin-earlier",
     path: pin.path,
-    message: earlierMcpPinMessage(pin, packageJson.version, initCommand),
+    message: earlierMcpPinMessage(
+      pin,
+      packageJson.version,
+      // --init writes the MCP configuration only for the harness it is given or asked for.
+      calaveraCommand(recipe, CONFIG_FILE, [], ["--init", "--mcp-harness", pin.harness]),
+    ),
   }));
 }
 
@@ -7058,9 +7062,12 @@ export async function doctor(options, services = {}) {
   }
 
   // ADR-0025, Decision 9: an MCP configuration pinned to an earlier release, whose apply_recipe
-  // would replace the scripts this release keeps as the person's.
-  for (const { message } of await earlierMcpPinFindings(recipe)) {
-    issues.push({ level: "warning", check: "project", message });
+  // can undo what this release does. Doctor reads no file while an eject transaction is pending,
+  // because its rollback may still be changing these files.
+  if (!pending) {
+    for (const { message } of await earlierMcpPinFindings(recipe)) {
+      issues.push({ level: "warning", check: "project", message });
+    }
   }
 
   let phase;
