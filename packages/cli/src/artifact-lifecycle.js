@@ -1,7 +1,7 @@
 // @ts-check
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, rmSync, rmdirSync } from "node:fs";
+import { readFileSync, readlinkSync, rmSync, rmdirSync } from "node:fs";
 import {
   access,
   constants,
@@ -610,9 +610,9 @@ async function installUnlockedArtifacts(
     // and the cleanup below never removes a link the person made (#1193).
     try {
       await lstat(path);
-      // #611: a `.calavera` that holds only the transaction lock is the one this command created
-      // to hold the lock, so the cleanup removes it, lock and all. The command only ends after
-      // this, and its release then finds no lock to remove.
+      // #611: a `.calavera` that holds only the transaction lock held nothing of this install's
+      // before it, so the cleanup removes what the install put in it, but not the lock. Releasing
+      // the lock removes the folder too when taking the lock created it.
       if (path !== ".calavera" || (await holdsMoreThanTransactionLock(path))) {
         existedBefore.add(path);
       }
@@ -654,7 +654,9 @@ async function installUnlockedArtifacts(
     // Not "were not changed": under create-here, apply has already recorded the package.json it
     // created in the state before this step (#1085).
     const message = `${stopped}, so this step did not change the artifact lock, artifact outputs, or Calavera state. ${reason} Review the install with create-project-calavera artifacts install --dry-run.`;
-    if (!dryRun) {
+    // #611: a journal this install did not create, and the staging folders beside it, belong to
+    // another transaction, so the install leaves them, and the folders around them, as they are.
+    if (!dryRun && !stoppedAtForeignJournal(error)) {
       try {
         if (await fileExists(TRANSACTION_PATH)) await recoverArtifactTransaction();
       } catch (recoveryError) {
@@ -672,7 +674,8 @@ async function installUnlockedArtifacts(
       for (const path of createdDirectories) {
         if (existedBefore.has(path)) continue;
         try {
-          await rm(path, { recursive: true, force: true });
+          if (path === ".calavera") await removeAllButTransactionLock(path);
+          else await rm(path, { recursive: true, force: true });
         } catch (cleanupError) {
           cleanupErrors.push(cleanupError);
         }
@@ -701,6 +704,25 @@ async function installUnlockedArtifacts(
       }
     }
     throw new Error(message, { cause: error });
+  }
+}
+
+/**
+ * Removes everything in `folder` except the transaction lock, which the command still holds.
+ *
+ * @param {string} folder
+ */
+async function removeAllButTransactionLock(folder) {
+  const lockName = nodePath.basename(TRANSACTION_LOCK_PATH);
+  let names;
+  try {
+    names = await readdir(folder);
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return;
+    throw error;
+  }
+  for (const name of names) {
+    if (name !== lockName) await rm(join(folder, name), { recursive: true, force: true });
   }
 }
 
@@ -1729,7 +1751,7 @@ async function commitArtifactCacheBlock(
     // A commit that failed part way leaves its journal and staging for recovery. Otherwise the
     // staging folder is removed, and a folder that stays is named after the failure that stopped
     // the command, with its remedy (#1136).
-    if (!commitStarted || !(await fileExists(TRANSACTION_PATH))) {
+    if (!commitStarted || stoppedAtForeignJournal(error) || !(await fileExists(TRANSACTION_PATH))) {
       throw errorWithLeftovers(error, await cleanupFailures([removeStaging]));
     }
     throw error;
@@ -1998,7 +2020,7 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
     };
   } catch (error) {
     // A commit that failed part way leaves its journal and staging for recovery.
-    if (!commitStarted || !(await fileExists(TRANSACTION_PATH))) {
+    if (!commitStarted || stoppedAtForeignJournal(error) || !(await fileExists(TRANSACTION_PATH))) {
       // #1136: a folder that stays is named after the failure, with its remedy, as apply does.
       throw errorWithLeftovers(error, await cleanupFailures([dispose]));
     }
@@ -2176,6 +2198,27 @@ export async function commitArtifactTransaction(transactionRoot, operations) {
 }
 
 /**
+ * The error with which a commit stops, before it changes anything, at a journal it did not create
+ * (#611). Under the lock, that journal belongs to a command that ended, or to one still running
+ * after its lock was removed, so whoever catches this neither rolls the journal back nor removes
+ * the staging folders beside it.
+ */
+class ForeignJournalError extends Error {}
+
+/**
+ * Whether `error`, or an error it wraps, stopped a commit at a journal the commit did not create.
+ *
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function stoppedAtForeignJournal(error) {
+  if (error instanceof ForeignJournalError) return true;
+  return (
+    error instanceof Error && error.cause !== undefined && stoppedAtForeignJournal(error.cause)
+  );
+}
+
+/**
  * `commitArtifactTransaction`, run while this call holds the transaction lock.
  *
  * @param {string} transactionRoot
@@ -2256,7 +2299,7 @@ async function commitLockedTransaction(transactionRoot, operations) {
     operations: journalOperations,
   };
   if (!(await createFileExclusively(TRANSACTION_PATH, `${JSON.stringify(journal, null, 2)}\n`))) {
-    throw new Error(
+    throw new ForeignJournalError(
       `Calavera did not start the artifact transaction, because ${TRANSACTION_PATH} already records one that this command did not create. If another Calavera command is running in this project, wait for it to finish. Then run this command again, which rolls that transaction back before it starts its own.`,
     );
   }
@@ -2288,8 +2331,8 @@ export async function recoverArtifactTransaction(options = {}) {
   // #611: only the command that holds the lock rolls a journal back, so a journal that another
   // running command is committing is never rolled back underneath it.
   await withArtifactTransactionLock(async () => {
-    // The command that held the lock may have finished its commit, and removed the journal, while
-    // this one waited to read the lock.
+    // Another command may have finished its commit, and removed the journal, between this
+    // command's check for the journal above and its taking the lock.
     if (!(await fileExists(TRANSACTION_PATH))) return;
     const { transactionRoot, operations } = await readTransactionJournal();
     await refuseEditedRollbackTargets(resolve("."), operations);
@@ -2302,9 +2345,9 @@ export async function recoverArtifactTransaction(options = {}) {
 /**
  * The absolute paths of the transaction locks that the current chain of calls holds (#611). A call
  * made inside a command that holds the lock, such as the recovery and the commit inside `apply`,
- * goes on without taking it again. A concurrent call in the same process, such as a second MCP
- * tool call in the same project, runs in another chain, so it finds the lock taken and stops, as
- * another process does.
+ * goes on without taking it again. A concurrent call in the same process, such as a program that
+ * calls `apply_recipe` twice at once, runs in another chain, so it finds the lock taken and stops,
+ * as another process does. The MCP server itself runs one tool call at a time.
  *
  * @type {AsyncLocalStorage<ReadonlySet<string>>}
  */
@@ -2386,7 +2429,7 @@ async function acquireTransactionLock(lockPath) {
   // (#1258), but the artifacts commands take the lock before they check the folders they write.
   await refuseLinkedArtifactFolders([folder]);
   const createdFolder = !(await pathExists(folder));
-  const text = `${JSON.stringify({ pid: process.pid, hostname: hostname(), startedAt: new Date().toISOString() })}\n`;
+  const text = `${JSON.stringify({ pid: process.pid, ...processPlace(), startedAt: new Date().toISOString() })}\n`;
   /** @type {TransactionLockHolder | null} */
   let ended = null;
   try {
@@ -2395,7 +2438,17 @@ async function acquireTransactionLock(lockPath) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       // Again on each try, because another command that ends removes a `.calavera` it created.
       await mkdir(folder, { recursive: true });
-      if (await createFileExclusively(lockPath, text)) {
+      /** @type {boolean} */
+      let created;
+      try {
+        created = await createFileExclusively(lockPath, text);
+      } catch (error) {
+        // Another command that ended removed the `.calavera` it created between this command's
+        // `mkdir` and its write, so this command tries again.
+        if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") continue;
+        throw error;
+      }
+      if (created) {
         if (ended) {
           logger.warn(
             `Process ${ended.pid}, which started a Calavera command at ${ended.startedAt}, is no longer running, so this command took over ${TRANSACTION_LOCK_PATH} and rolls back any artifact transaction that command left in ${TRANSACTION_PATH}.`,
@@ -2505,8 +2558,9 @@ async function createFileExclusively(path, text) {
 
 /**
  * @typedef {{ text: string, pid: number, startedAt: string, elsewhere: boolean, running: boolean }} TransactionLockHolder
- *   The command a transaction lock names. `elsewhere` when the lock was taken on another computer
- *   or in another container, whose processes this one cannot see, so it counts as running.
+ *   The command a transaction lock names. `elsewhere` when the lock was taken on another computer,
+ *   in another container, or in another operating system, whose processes this one cannot see, so
+ *   it counts as running.
  */
 
 /**
@@ -2536,11 +2590,15 @@ async function transactionLockHolder(lockPath) {
     typeof lock !== "object" ||
     !("pid" in lock) ||
     !("hostname" in lock) ||
+    !("platform" in lock) ||
+    !("pidNamespace" in lock) ||
     !("startedAt" in lock) ||
     // Process 0 and negative IDs signal process groups, not one process.
     !Number.isSafeInteger(lock.pid) ||
     /** @type {number} */ (lock.pid) <= 0 ||
     typeof lock.hostname !== "string" ||
+    typeof lock.platform !== "string" ||
+    (typeof lock.pidNamespace !== "string" && lock.pidNamespace !== null) ||
     typeof lock.startedAt !== "string" ||
     Number.isNaN(Date.parse(lock.startedAt))
   ) {
@@ -2548,7 +2606,15 @@ async function transactionLockHolder(lockPath) {
   }
   const pid = /** @type {number} */ (lock.pid);
   const startedAt = Date.parse(lock.startedAt);
-  const elsewhere = lock.hostname !== hostname();
+  const here = processPlace();
+  // Two processes compare process IDs only when they see the same list of processes: on the same
+  // host name, in the same operating system, and, on Linux, in the same process ID namespace. A
+  // container or sandbox that shares the host name, such as one run with the host's network, or
+  // WSL beside Windows, has another namespace or operating system, so its lock counts as live.
+  const elsewhere =
+    lock.hostname !== here.hostname ||
+    lock.platform !== here.platform ||
+    lock.pidNamespace !== here.pidNamespace;
   return {
     text,
     pid,
@@ -2559,8 +2625,25 @@ async function transactionLockHolder(lockPath) {
       elsewhere ||
       // A lock that names this process but was taken before it started is an ended process's,
       // whose ID this process now has, as in a container where every command runs as process 1.
+      // The lock names this process's namespace, so it is not another container's process 1.
       (processIsRunning(pid) && !(pid === process.pid && startedAt < performance.timeOrigin)),
   };
+}
+
+/**
+ * Where this process runs, as far as its process IDs are concerned: the host name, the operating
+ * system, and, on Linux, the process ID namespace, such as `pid:[4026531836]`, which differs in
+ * each container. It is null where the system has no namespaces or does not show them.
+ */
+function processPlace() {
+  /** @type {string | null} */
+  let pidNamespace = null;
+  try {
+    pidNamespace = readlinkSync("/proc/self/ns/pid");
+  } catch {
+    // Not Linux, or `/proc` is not mounted.
+  }
+  return { hostname: hostname(), platform: process.platform, pidNamespace };
 }
 
 /**
@@ -2599,10 +2682,11 @@ export async function takeOverEndedLock(lockPath, holder) {
     throw error;
   }
   try {
-    if ((await readFile(moved, "utf8")) === holder.text) return true;
-    await link(moved, lockPath).catch((/** @type {NodeJS.ErrnoException} */ error) => {
-      if (error.code !== "EEXIST") throw error;
-    });
+    const movedText = await readFile(moved, "utf8");
+    if (movedText === holder.text) return true;
+    // Created exclusively, as the lock first was, so a lock taken in the meantime stays, and a file
+    // system without hard links still gets the lock back.
+    await createFileExclusively(lockPath, movedText);
     return false;
   } finally {
     await rm(moved, { force: true });
@@ -2615,7 +2699,7 @@ export async function takeOverEndedLock(lockPath, holder) {
  * @param {TransactionLockHolder} holder
  */
 function runningLockRefusal({ pid, startedAt, elsewhere }) {
-  const where = elsewhere ? " on another computer or container" : "";
+  const where = elsewhere ? " on another computer, container, or operating system" : "";
   return `Another Calavera command, process ${pid}${where}, has held ${TRANSACTION_LOCK_PATH} since ${startedAt}, so this command stopped before changing anything. Only that command may commit or roll back the artifact transaction that ${TRANSACTION_PATH} records while it runs. Wait for that command to finish, then run this command again. ${LOCK_REMOVAL_REMEDY}`;
 }
 

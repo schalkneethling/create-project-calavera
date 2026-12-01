@@ -17,6 +17,7 @@ import fsPromises, {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { readlinkSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,6 +35,7 @@ import {
 import { applyRecipeObject } from "../src/index.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
+import { stubRegistry } from "./artifact-registry-stub.mjs";
 import { snapshotDirectory } from "./project-snapshot.mjs";
 import { removeTemporaryFolderAfter } from "../../../scripts/temporary-folder.mjs";
 
@@ -99,6 +101,33 @@ async function inProjectWithPendingTransaction(callback) {
   });
 }
 
+/** This process's process ID namespace on Linux, or null where there is none to read. */
+function pidNamespace() {
+  try {
+    return readlinkSync("/proc/self/ns/pid");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The text of a lock that process `pid` holds on this computer, with `fields` replacing any of its
+ * fields.
+ *
+ * @param {number} pid
+ * @param {Record<string, unknown>} [fields]
+ */
+function lockText(pid, fields = {}) {
+  return `${JSON.stringify({
+    pid,
+    hostname: hostname(),
+    platform: process.platform,
+    pidNamespace: pidNamespace(),
+    startedAt: STARTED_AT,
+    ...fields,
+  })}\n`;
+}
+
 /**
  * Writes the lock as the command of process `pid` would hold it.
  *
@@ -107,7 +136,7 @@ async function inProjectWithPendingTransaction(callback) {
  * @param {string} [startedAt]
  */
 async function writeLock(pid, host = hostname(), startedAt = STARTED_AT) {
-  const text = `${JSON.stringify({ pid, hostname: host, startedAt })}\n`;
+  const text = lockText(pid, { hostname: host, startedAt });
   await mkdir(".calavera", { recursive: true });
   await writeFile(LOCK, text);
   return text;
@@ -276,7 +305,10 @@ test("recovery leaves a transaction alone when the lock names a process on anoth
 
     await assert.rejects(recoverArtifactTransaction(), (error) => {
       assert.ok(error instanceof Error);
-      assert.match(error.message, new RegExp(`process ${pid} on another computer or container`));
+      assert.match(
+        error.message,
+        new RegExp(`process ${pid} on another computer, container, or operating system`),
+      );
       assert.ok(error.message.includes(LOCK), error.message);
       return true;
     });
@@ -285,9 +317,58 @@ test("recovery leaves a transaction alone when the lock names a process on anoth
   });
 });
 
+for (const [name, fields] of [
+  // As WSL beside Windows, which shares the Windows computer name.
+  ["another operating system with this host name", { platform: `${process.platform}-elsewhere` }],
+  // As a container or sandbox that shares the host's name but not its processes.
+  ["another process ID namespace with this host name", { pidNamespace: "pid:[1]" }],
+]) {
+  test(`recovery leaves a transaction alone when the lock names a process in ${name}`, async () => {
+    await inProjectWithPendingTransaction(async () => {
+      const pid = endedProcessId();
+      await mkdir(".calavera", { recursive: true });
+      await writeFile(LOCK, lockText(pid, fields));
+      const before = await snapshotDirectory();
+
+      await assert.rejects(recoverArtifactTransaction(), (error) => {
+        assert.ok(error instanceof Error);
+        assert.match(
+          error.message,
+          new RegExp(`process ${pid} on another computer, container, or operating system`),
+        );
+        return true;
+      });
+
+      assert.deepEqual(await snapshotDirectory(), before);
+    });
+  });
+}
+
+test("a lock that names this process ID in another namespace is live, though it predates this process", async () => {
+  // Two containers that share a host name each run their command as process 1.
+  await inProjectWithPendingTransaction(async () => {
+    await mkdir(".calavera", { recursive: true });
+    await writeFile(LOCK, lockText(process.pid, { pidNamespace: "pid:[1]" }));
+    const before = await snapshotDirectory();
+
+    await assert.rejects(
+      recoverArtifactTransaction(),
+      /on another computer, container, or operating system/,
+    );
+
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
 /** @param {Record<string, unknown>} fields */
-const lockWith = (fields) =>
-  `${JSON.stringify({ pid: 12345, hostname: hostname(), startedAt: STARTED_AT, ...fields })}\n`;
+const lockWith = (fields) => lockText(12345, fields);
+
+/** @param {string} field */
+const lockWithout = (field) => {
+  const lock = JSON.parse(lockText(12345));
+  delete lock[field];
+  return `${JSON.stringify(lock)}\n`;
+};
 
 for (const [name, text] of [
   ["is not JSON", "not json\n"],
@@ -297,10 +378,14 @@ for (const [name, text] of [
   ["names a negative process", lockWith({ pid: -1 })],
   ["names a process that is not a whole number", lockWith({ pid: 1.5 })],
   ["names a process as text", lockWith({ pid: "12345" })],
-  ["names no process", `${JSON.stringify({ hostname: hostname(), startedAt: STARTED_AT })}\n`],
-  ["names no host", `${JSON.stringify({ pid: 12345, startedAt: STARTED_AT })}\n`],
+  ["names no process", lockWithout("pid")],
+  ["names no host", lockWithout("hostname")],
   ["names a host that is not text", lockWith({ hostname: 7 })],
-  ["names no start time", `${JSON.stringify({ pid: 12345, hostname: hostname() })}\n`],
+  ["names no operating system", lockWithout("platform")],
+  ["names an operating system that is not text", lockWith({ platform: 7 })],
+  ["names no process ID namespace", lockWithout("pidNamespace")],
+  ["names a process ID namespace that is neither text nor null", lockWith({ pidNamespace: 7 })],
+  ["names no start time", lockWithout("startedAt")],
   ["names a start time that is not text", lockWith({ startedAt: 7 })],
   ["names a start time that is not a date", lockWith({ startedAt: "yesterday" })],
 ]) {
@@ -534,7 +619,7 @@ for (const { name, run } of [
 
 test("a command leaves a lock that another command replaced while it ran", async () => {
   await inProject(async () => {
-    const replaced = `${JSON.stringify({ pid: 1, hostname: hostname(), startedAt: STARTED_AT })}\n`;
+    const replaced = lockText(1);
 
     await withArtifactTransactionLock(async () => {
       await writeFile(LOCK, replaced);
@@ -594,8 +679,8 @@ test("a lock that names this process but predates it is an ended command's, and 
 test("taking over an ended lock puts back a lock another command took in the meantime", async () => {
   await inProject(async () => {
     await mkdir(".calavera");
-    const ended = `${JSON.stringify({ pid: endedProcessId(), hostname: hostname(), startedAt: STARTED_AT })}\n`;
-    const taken = `${JSON.stringify({ pid: process.pid, hostname: hostname(), startedAt: new Date().toISOString() })}\n`;
+    const ended = lockText(endedProcessId());
+    const taken = lockText(process.pid, { startedAt: new Date().toISOString() });
     await writeFile(LOCK, taken);
 
     assert.equal(await takeOverEndedLock(join(process.cwd(), LOCK), { text: ended }), false);
@@ -914,3 +999,141 @@ test(
     });
   },
 );
+
+test("taking over an ended lock puts back, without hard links, a lock another command took", async (t) => {
+  await inProject(async () => {
+    await mkdir(".calavera");
+    const taken = lockText(process.pid, { startedAt: new Date().toISOString() });
+    await writeFile(LOCK, taken);
+    failLinks(t, "EPERM");
+
+    assert.equal(
+      await takeOverEndedLock(join(process.cwd(), LOCK), { text: lockText(endedProcessId()) }),
+      false,
+    );
+
+    assert.equal(await readFile(LOCK, "utf8"), taken);
+    assert.deepEqual(await readdir(".calavera"), ["artifact-transaction.lock"]);
+  });
+});
+
+test("a command tries again when another command removes .calavera as it writes the lock", async (t) => {
+  await inProject(async () => {
+    const writeFileBefore = fsPromises.writeFile;
+    let failed = false;
+    const mock = t.mock.method(
+      fsPromises,
+      "writeFile",
+      async (/** @type {Parameters<typeof writeFileBefore>} */ ...args) => {
+        if (!failed && String(args[0]).includes("artifact-transaction.lock")) {
+          failed = true;
+          throw Object.assign(new Error("ENOENT, open"), { code: "ENOENT" });
+        }
+        return writeFileBefore(...args);
+      },
+    );
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    });
+    let held = false;
+
+    await withArtifactTransactionLock(async () => {
+      held = await exists(LOCK);
+    });
+
+    assert.equal(failed, true);
+    assert.equal(held, true);
+    assert.equal(await exists(LOCK), false);
+  });
+});
+
+/** A recipe that selects one AI artifact, which apply installs before the rest of the recipe. */
+const recipeWithSkill = () => ({
+  ...buildRecipe("minimal", [], "npm"),
+  ai: [{ id: "skill-code-review" }],
+});
+
+test("apply leaves a journal it did not create, and the transaction it records, as they are", async () => {
+  // The lock was lost while apply ran, for example because the person removed it, and another
+  // command committed a transaction during apply's install.
+  await inProject(async (project) => {
+    await rm("calavera.config.json");
+    const registry = stubRegistry(new Map([["skill-code-review", "0.3.0"]]));
+    const extract = registry.extract;
+    /** @type {string | undefined} */
+    let foreignJournal;
+    registry.extract = async (...args) => {
+      const result = await extract(...args);
+      const root = join(project, ".calavera/.transactions/other");
+      const target = join(project, ".agents/skills/foreign");
+      await mkdir(target, { recursive: true });
+      await writeFile(join(target, "SKILL.md"), "# Foreign\n");
+      await mkdir(join(root, "backups"), { recursive: true });
+      foreignJournal = `${JSON.stringify({
+        schemaVersion: 1,
+        transactionRoot: root,
+        operations: [
+          {
+            staged: join(root, "staged"),
+            target,
+            backup: join(root, "backups/0"),
+            hadTarget: false,
+            writtenHash: await writtenFingerprint(target),
+          },
+        ],
+      })}\n`;
+      await writeFile(JOURNAL, foreignJournal);
+      return result;
+    };
+
+    await assert.rejects(
+      applyRecipeObject(
+        recipeWithSkill(),
+        {
+          json: true,
+          noInstall: true,
+          assumeYes: true,
+          writeConfig: true,
+          config: "calavera.config.json",
+        },
+        registry,
+      ),
+      /already records one that this command did not create/,
+    );
+
+    assert.equal(await readFile(".agents/skills/foreign/SKILL.md", "utf8"), "# Foreign\n");
+    assert.equal(await readFile(JOURNAL, "utf8"), foreignJournal);
+    assert.deepEqual(await readdir(".calavera/.transactions"), ["other"]);
+    assert.equal(await exists(LOCK), false);
+  });
+});
+
+test("apply keeps an empty .calavera that existed before an install that failed", async () => {
+  await inProject(async () => {
+    await rm("calavera.config.json");
+    await mkdir(".calavera");
+    const registry = stubRegistry(new Map([["skill-code-review", "0.3.0"]]), {
+      failFor: "skill-code-review",
+      error: new Error("The registry is not reachable."),
+    });
+
+    await assert.rejects(
+      applyRecipeObject(
+        recipeWithSkill(),
+        {
+          json: true,
+          noInstall: true,
+          assumeYes: true,
+          writeConfig: true,
+          config: "calavera.config.json",
+        },
+        registry,
+      ),
+      /The registry is not reachable\./,
+    );
+
+    assert.deepEqual(await readdir(".calavera"), []);
+  });
+});
