@@ -5,7 +5,7 @@
 // The dry run never asks; it says that the real run would replace the file.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, readFile, stat, utimes } from "node:fs/promises";
+import { chmod, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { mock } from "node:test";
@@ -239,6 +239,49 @@ test("init replaces a differing recipe after the person confirms in a terminal",
     text: await composedRecipeText(),
     rewritten: true,
   });
+});
+
+test("init keeps a recipe the person edits while init waits for the confirmation", async () => {
+  await using fixture = await projectWithRecipe(
+    "init-existing-recipe-edited-while-asked",
+    editedRecipe,
+  );
+  const recipePath = join(fixture.root, "calavera.config.json");
+  // The person opens the file to see what differs, saves an edit, and then answers yes. The answer
+  // approved replacing the text init compared, not the newer edit.
+  const newerEdit = json({ ...JSON.parse(editedRecipe), packageManager: "pnpm" });
+  const { asked, prompts } = scriptedConfirm([true]);
+  const confirmAfterEditing = async (/** @type {any} */ request) => {
+    await writeFile(recipePath, newerEdit);
+    return prompts.confirm(request);
+  };
+
+  await assert.rejects(
+    inEnvironment(fixture.root, { terminal: true }, () =>
+      initRecipe({ ...baseOptions, initPrompts: { ...prompts, confirm: confirmAfterEditing } }),
+    ),
+    {
+      message:
+        "calavera.config.json changed while init waited for an answer. init wrote nothing. Run init again to compare the recipe as it is now.",
+    },
+  );
+  assert.deepEqual(asked, [REPLACE_QUESTION]);
+  assert.equal(await readFile(recipePath, "utf8"), newerEdit);
+});
+
+test("init keeps a differing recipe at the path --config names", async () => {
+  await using fixture = await createTemporaryFixture("init-existing-recipe-config-path", {
+    "package.json": json(plainViteManifest),
+    "recipes/team.json": editedRecipe,
+  });
+
+  await assert.rejects(
+    inEnvironment(fixture.root, { terminal: false }, () =>
+      initRecipe({ ...baseOptions, config: "recipes/team.json" }),
+    ),
+    /Move or remove recipes\/team\.json, or pass --config with another path\./,
+  );
+  assert.equal(await readFile(join(fixture.root, "recipes/team.json"), "utf8"), editedRecipe);
 });
 
 test("init keeps a differing recipe and stops when the person declines or cancels", async () => {

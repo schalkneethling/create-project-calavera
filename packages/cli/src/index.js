@@ -5592,7 +5592,8 @@ const APPLY_NOW_QUESTION = "Apply these Calavera-managed changes now?";
  * @param {string} path The resolved recipe path.
  * @param {string} config The recipe path as the person gave it.
  * @param {string} configText
- * @returns {Promise<ExistingRecipe>}
+ * @returns {Promise<{ state: ExistingRecipe, text?: string }>} The state, and the text init
+ *   compared when there is a file.
  */
 async function existingRecipeState(path, config, configText) {
   let existing;
@@ -5600,7 +5601,7 @@ async function existingRecipeState(path, config, configText) {
     existing = await readFile(path, "utf8");
   } catch (error) {
     if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") {
-      return "none";
+      return { state: "none" };
     }
     throw new Error(
       `init could not read ${config} to compare it with the recipe it composed: ${
@@ -5610,7 +5611,30 @@ async function existingRecipeState(path, config, configText) {
     );
   }
   const normalized = (/** @type {string} */ text) => withoutBom(text).replaceAll("\r\n", "\n");
-  return normalized(existing) === normalized(configText) ? "identical" : "differs";
+  return {
+    state: normalized(existing) === normalized(configText) ? "identical" : "differs",
+    text: existing,
+  };
+}
+
+/**
+ * Writes init's recipe. Where init found no file, the write refuses one that appeared since, as
+ * --new and apply's recipe copy do, so a recipe nobody compared is never replaced.
+ *
+ * @param {string} config The recipe path as the person gave it.
+ * @param {string} configText
+ * @param {ExistingRecipe} existingRecipe
+ */
+async function writeRecipeFile(config, configText, existingRecipe) {
+  try {
+    await writeFile(config, configText, existingRecipe === "none" ? { flag: "wx" } : {});
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EEXIST") throw error;
+    throw new Error(
+      `${config} appeared while init ran. init wrote nothing. Run init again to compare the recipe as it is now.`,
+      { cause: error },
+    );
+  }
 }
 
 /**
@@ -5735,12 +5759,24 @@ export async function initRecipe(options) {
   await assertRecipeWriteTarget(recipePath, process.cwd(), "init");
   // #1247: an identical recipe is left alone, and a differing one is replaced only with the
   // person's confirmation. The dry run asks nothing; its summary says init would replace the file.
-  const existingRecipe = await existingRecipeState(recipePath, options.config, configText);
+  const { state: existingRecipe, text: comparedText } = await existingRecipeState(
+    recipePath,
+    options.config,
+    configText,
+  );
   if (existingRecipe === "differs" && !options.dryRun) {
     await confirmRecipeReplacement(options);
+    // The prompt can wait while the person edits the file. The answer approved replacing the text
+    // init compared, so a newer edit stops init instead of being discarded.
+    const { text: currentText } = await existingRecipeState(recipePath, options.config, configText);
+    if (currentText !== comparedText) {
+      throw new Error(
+        `${options.config} changed while init waited for an answer. init wrote nothing. Run init again to compare the recipe as it is now.`,
+      );
+    }
   }
   if (existingRecipe !== "identical" && !options.dryRun) {
-    await writeFile(options.config, configText);
+    await writeRecipeFile(options.config, configText, existingRecipe);
   }
 
   if (!options.json) {
