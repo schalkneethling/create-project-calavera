@@ -3254,8 +3254,9 @@ async function planAndApplyRecipe(
  * @param {ManifestDecision | undefined} manifestDecision
  * @param {ArtifactServices} artifactServices
  * @param {unknown[]} leftoverFailures
- * @param {{ files?: string[] }} rollback Receives the files apply restored when it rolled back an
- *   interrupted artifact transaction.
+ * @param {{ files?: string[], createdPackageJSON?: boolean }} rollback Receives the files apply
+ *   restored when it rolled back an interrupted artifact transaction, and whether apply then created
+ *   package.json under create-here.
  * @returns {Promise<ApplyResult>}
  */
 async function applyRecipeHere(
