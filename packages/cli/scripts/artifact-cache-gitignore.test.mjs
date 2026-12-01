@@ -31,13 +31,21 @@ import { snapshotDirectory } from "./project-snapshot.mjs";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const applyOptions = { json: true, noInstall: true, assumeYes: true };
-const cacheBlock =
-  "# calavera:artifact-cache:start\n.calavera/cache/\n# calavera:artifact-cache:end\n";
+// #611: the block also keeps a transaction lock that a command left, and its files, out of Git.
+const cacheLines = [
+  ".calavera/cache/",
+  ".calavera/artifact-transaction.lock",
+  ".calavera/artifact-transaction.lock.*.tmp",
+  ".calavera/artifact-transaction.lock.*.takeover",
+];
+/** The block's lines as the text output quotes them. */
+const quotedCacheLines = cacheLines.map((line) => JSON.stringify(line)).join(", ");
+const cacheBlock = `# calavera:artifact-cache:start\n${cacheLines.join("\n")}\n# calavera:artifact-cache:end\n`;
 const cacheChange = (/** @type {string} */ type) => ({
   path: ".gitignore",
   integration: "artifact-cache",
   type,
-  lines: [".calavera/cache/"],
+  lines: cacheLines,
 });
 
 /** @param {string[]} ids */
@@ -88,7 +96,7 @@ test("the dry run plans the cache block and says why, and writes nothing", async
     assert.deepEqual(dryRun.ignoreChanges, [cacheChange("update")]);
     const [pointer, ...others] = cachePointers(dryRun);
     assert.deepEqual(others, []);
-    assert.match(pointer ?? "", /does not belong in Git/);
+    assert.match(pointer ?? "", /neither belongs in Git/);
     assert.match(
       pointer ?? "",
       /Commit \.calavera\/artifacts\.lock\.json and \.calavera\/packages\//,
@@ -97,6 +105,35 @@ test("the dry run plans the cache block and says why, and writes nothing", async
 
     const mcpDryRun = await callMcpTool("dry_run_apply", { recipe }, registry());
     assert.deepEqual(mcpDryRun.result.ignoreChanges, dryRun.ignoreChanges);
+  });
+});
+
+test("the cache block keeps a transaction lock that a command left, and its files, out of Git", async () => {
+  // #611: a lock that an ended command left names a process on this computer, so a committed lock
+  // would stop every command on another computer until someone removed it.
+  await inProject(undefined, async () => {
+    git(["init", "--quiet"]);
+    await applyRecipeObject(recipeWith(["skill-project-goal"]), applyOptions, registry());
+
+    const lockFiles = [
+      ".calavera/artifact-transaction.lock",
+      ".calavera/artifact-transaction.lock.4242.0b6c1f2e-5d3a-4c1e-9f7a-2b8d6e4a1c3f.tmp",
+      `.calavera/artifact-transaction.lock.${"a".repeat(64)}.takeover`,
+    ];
+    for (const path of lockFiles) await writeFile(path, "{}\n");
+
+    const untracked = git(["status", "--porcelain", "--untracked-files=all"]).split("\n");
+    assert.deepEqual(
+      untracked.filter((line) => line.includes("artifact-transaction.lock")),
+      [],
+    );
+    // The journal is not a lock file, so the block leaves it to Git.
+    await writeFile(".calavera/artifact-transaction.json", "{}\n");
+    assert.ok(
+      git(["status", "--porcelain", "--untracked-files=all"]).includes(
+        "?? .calavera/artifact-transaction.json",
+      ),
+    );
   });
 });
 
@@ -109,9 +146,7 @@ test("after apply, git status does not list the cache but lists the files to com
     assert.equal(await readFile(".gitignore", "utf8"), cacheBlock);
     assert.equal(cachePointers(applied).length, 1);
     const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-    assert.deepEqual(state.gitignoreBlocks, [
-      { integration: "artifact-cache", lines: [".calavera/cache/"] },
-    ]);
+    assert.deepEqual(state.gitignoreBlocks, [{ integration: "artifact-cache", lines: cacheLines }]);
 
     // The folders npm writes into its cache, as the #749 run found them.
     for (const folder of ["content-v2", "index-v5", "tmp"]) {
@@ -169,7 +204,7 @@ test("the block leaves with the cache, and the dry run says why", async () => {
         version: 1,
         integrations: [],
         managedFiles: [],
-        gitignoreBlocks: [{ integration: "artifact-cache", lines: [".calavera/cache/"] }],
+        gitignoreBlocks: [{ integration: "artifact-cache", lines: cacheLines }],
       })}\n`,
     );
     await writeFile("calavera.config.json", `${JSON.stringify(recipeWith([]), null, 2)}\n`);
@@ -179,10 +214,12 @@ test("the block leaves with the cache, and the dry run says why", async () => {
       encoding: "utf8",
     });
     assert.equal(run.status, 0, `${run.stdout}${run.stderr}`);
-    assert.match(
+    // #617: the block's line sits under the line for the file, so the path is named once.
+    assert.ok(
+      `${run.stdout}${run.stderr}`.includes(
+        `\n  Would update .gitignore\n    Would remove the artifact-cache block, because the recipe selects no artifacts and .calavera/cache/ does not exist: ${quotedCacheLines}\n`,
+      ),
       `${run.stdout}${run.stderr}`,
-      // #617: the block's line sits under the line for the file, so the path is named once.
-      /^ {2}Would update \.gitignore\n {4}Would remove the artifact-cache block, because the recipe selects no artifacts and \.calavera\/cache\/ does not exist: "\.calavera\/cache\/"$/m,
     );
 
     const removing = await applyRecipeObject(recipeWith([]), { ...applyOptions, dryRun: true });
@@ -249,7 +286,7 @@ const cachingRegistry = () => {
   };
 };
 
-const cacheRecord = { integration: "artifact-cache", lines: [".calavera/cache/"] };
+const cacheRecord = { integration: "artifact-cache", lines: cacheLines };
 const fixtureBlock = `# calavera:${fixture.id}:start\n${fixture.ignore.gitignore.join("\n")}\n# calavera:${fixture.id}:end\n`;
 const fixtureRecord = { integration: fixture.id, lines: fixture.ignore.gitignore };
 
@@ -466,12 +503,12 @@ test("the text output of an artifacts command shows the cache block it adds and 
       planned,
       /Would add the artifact-cache block to \.gitignore: "\.calavera\/cache\/"/,
     );
-    assert.match(planned, /does not belong in Git/);
+    assert.match(planned, /neither belongs in Git/);
     assert.equal(await readFile(".gitignore", "utf8"), "node_modules/\n");
 
     const installed = run([]);
     assert.doesNotMatch(installed, /Would add/);
-    assert.match(installed, /does not belong in Git/);
+    assert.match(installed, /neither belongs in Git/);
     assert.equal(await readFile(".gitignore", "utf8"), `node_modules/\n${cacheBlock}`);
   });
 });
@@ -500,9 +537,11 @@ test("the text output of artifacts install --dry-run shows a replaced cache bloc
     });
 
     assert.equal(ran.status, 0, `${ran.stdout}${ran.stderr}`);
-    assert.match(
+    assert.ok(
+      ran.stdout.includes(
+        `\nWould replace the artifact-cache block in .gitignore: ".calavera/cache/npm/" with ${quotedCacheLines}\n`,
+      ),
       ran.stdout,
-      /^Would replace the artifact-cache block in \.gitignore: "\.calavera\/cache\/npm\/" with "\.calavera\/cache\/"$/m,
     );
     assert.equal(await readFile(".gitignore", "utf8"), `node_modules/\n${oldBlock}`);
   });

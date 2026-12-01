@@ -117,11 +117,15 @@ const dispatcherWarning =
 const dispatcherSummary =
   "The Vite+ hook dispatcher is not installed in this clone, so Git runs none of the scripts in .vite-hooks, and the .vite-hooks blocks listed above will not run. Run vp config to install it.";
 
+/** The artifact cache block's lines, as the summary quotes them. */
+const cacheLines =
+  '".calavera/cache/", ".calavera/artifact-transaction.lock", ".calavera/artifact-transaction.lock.*.tmp", ".calavera/artifact-transaction.lock.*.takeover"';
+
 const notes = [
   "Notes:",
   "  Installed skills are available under .agents/skills/.",
   "  Hook scripts for claude-code are installed under .agents/hooks/claude-code/. Review bundled settings-fragment.json files before wiring them into agent settings.",
-  "  Calavera ignores .calavera/cache/ through its artifact-cache block, because the folder is a local npm download cache and does not belong in Git. Commit .calavera/artifacts.lock.json and .calavera/packages/, which hold the exact artifact versions and payloads the project uses.",
+  "  Calavera ignores .calavera/cache/ and the artifact transaction lock through its artifact-cache block, because the folder is a local npm download cache and the lock names a command running on this computer, so neither belongs in Git. Commit .calavera/artifacts.lock.json and .calavera/packages/, which hold the exact artifact versions and payloads the project uses.",
 ];
 
 test("apply --dry-run and apply name each fact once, grouped under headings (#617)", async (t) => {
@@ -159,7 +163,7 @@ test("apply --dry-run and apply name each fact once, grouped under headings (#61
         "  Would write and own scripts/repository-controls.mjs",
         "  Would write and own docs/repository-controls.md",
         "  Would update .gitignore",
-        '    Would add the artifact-cache block: ".calavera/cache/"',
+        `    Would add the artifact-cache block: ${cacheLines}`,
         "  Would write .coderabbit.yaml",
         "",
         "Scripts:",
@@ -218,7 +222,7 @@ test("apply --dry-run and apply name each fact once, grouped under headings (#61
         "  Wrote scripts/repository-controls.mjs, which Calavera owns",
         "  Wrote docs/repository-controls.md, which Calavera owns",
         "  Updated .gitignore",
-        '    Added the artifact-cache block: ".calavera/cache/"',
+        `    Added the artifact-cache block: ${cacheLines}`,
         "  Wrote .coderabbit.yaml",
         "",
         "Scripts:",
@@ -286,7 +290,7 @@ test("apply --dry-run and apply name each fact once, grouped under headings (#61
           "  Unchanged scripts/repository-controls.mjs",
           "  Unchanged docs/repository-controls.md",
           "  Unchanged .gitignore",
-          '    Already holds the artifact-cache block: ".calavera/cache/"',
+          `    Already holds the artifact-cache block: ${cacheLines}`,
           "  Unchanged .coderabbit.yaml",
           "",
         ]);
