@@ -184,11 +184,16 @@ import {
 
 import {
   aiArtifactOutputPaths,
+  BASE_SKILL_PATH,
   buildAiApplyResult,
   CODE_RABBIT_CONFIG_PATH,
   hashAiInstall,
+  keptBaseSkillNotes,
+  recipeSelectsBootstrapSkill,
   resolveAiArtifacts,
 } from "./ai/artifacts.js";
+import { BOOTSTRAP_SKILL_ID } from "./ai/catalog.js";
+import { runnerCommand } from "./project-local-commands.js";
 import {
   createEmptyState,
   managedFileStateForPath,
@@ -300,7 +305,15 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {boolean} [init]
  * @property {string[]} [newArgs] Tokens after `--new`, forwarded verbatim to `vp create`.
  * @property {string} [newConfig] Recipe path given with `--config` before `--new`, copied into the scaffold.
+ * @property {boolean} [configGiven] Whether `--config` was on the command line, whatever its value, before `--new` when `--new` is given. With it, the agent bootstrap follows the recipe for the base skill (ADR-0026, Decision 1).
+ * @property {BootstrapRecipe} [bootstrapRecipe] The recipe `--new` validated before `vp create` ran, so the bootstrap in the scaffold follows it without reading a file again (ADR-0026, Decision 3).
  * @property {RecipeCopy} [recipeCopy] The recipe `apply --config` or `update --config` copies from outside the project into the project root (#603, #1025).
+ *
+ * @typedef {object} BootstrapRecipe
+ * @property {string} name The recipe path the bootstrap names in its report: the `--config` value, or calavera.config.json for the copy `--new` makes.
+ * @property {Recipe} recipe
+ * @property {string} [source] Absolute path of the recipe `--init --config` read, for the next steps.
+ * @property {Buffer} [bytes] The bytes read, which the next steps compare with calavera.config.json.
  *
  * @typedef {object} RecipeCopy
  * @property {string} source Absolute path of the recipe given with `--config`.
@@ -517,7 +530,7 @@ const AGENT_BOOTSTRAP_SKILL_PATH = fileURLToPath(new URL("./bootstrap/calavera/"
  * @param {string} [skillPath]
  */
 export function agentBootstrapSkillSources(skillPath = AGENT_BOOTSTRAP_SKILL_PATH) {
-  return new Map([["skill-calavera", skillPath]]);
+  return new Map([[BOOTSTRAP_SKILL_ID, skillPath]]);
 }
 const VARLOCK_SCHEMA = `# @defaultSensitive=false
 # @defaultRequired=infer
@@ -1521,6 +1534,9 @@ export function parseArgs(rawArgs) {
     artifactAll: values.all === true,
     checkUpdates: values["check-updates"] === true,
     init: values.init === true,
+    // ADR-0026: the flag, not its value, decides. For --new, only a flag before --new counts,
+    // because calaveraArgs leaves every later token to vp create.
+    configGiven: values.config !== undefined,
   };
 
   if (newIndex !== -1) {
@@ -2805,26 +2821,52 @@ async function isInWorkingDirectory(path) {
  * #603 and the owner decision of 2026-11-14: `apply --config <path>` with a recipe outside the
  * project copies it, byte for byte, into the project root as calavera.config.json. `update`
  * applies the recipe as apply does, so it copies by the same rule (#1025), and `command` names
- * the command the person ran in each refusal. The project root is the working directory, and it
- * must contain a package.json; neither command offers to create one there, because a missing
- * package.json more likely means the wrong directory. A different calavera.config.json already in
- * the project is a hard stop, because neither command replaces a local recipe. Both checks run
- * before anything is planned, in the dry run as well.
+ * the command the person ran in each refusal. The checks run before anything is planned, in the
+ * dry run as well, and `checkRecipeCopy` holds them.
  *
  * @param {string} source Absolute recipe path.
  * @param {"apply" | "update"} command
  * @returns {Promise<RecipeCopy>}
  */
 async function planRecipeCopy(source, command) {
-  const directory = process.cwd();
+  const check = await checkRecipeCopy(source, () => readFile(source), command);
 
-  if (!(await fileExists(join(directory, "package.json")))) {
+  if (check.refusal) {
     throw new Error(
-      `${command} refused: ${directory} has no package.json, so it is not a project root. ${command} --config copies a recipe from outside the project into the project root, which is the current directory and must contain a package.json. Change to the project folder that contains package.json, then run ${command} again. Calavera stopped before writing anything.`,
+      `${command} refused: ${check.refusal.reason} ${check.refusal.remedy} Calavera stopped before writing anything.`,
     );
   }
 
-  const bytes = await readFile(source);
+  return check.copy;
+}
+
+/**
+ * Whether `command --config <source>` can copy the recipe into the project root, which is the
+ * working directory. It must contain a package.json; neither `apply` nor `update` offers to create
+ * one there, because a missing package.json more likely means the wrong directory. A different
+ * calavera.config.json already in the project is a refusal, because neither command replaces a
+ * local recipe. `planRecipeCopy` stops on a refusal, and the next steps after `--init --config`
+ * (ADR-0026, Decision 4) print it instead of a command that would stop. The checks only read.
+ *
+ * @param {string} source Absolute recipe path.
+ * @param {() => Promise<Buffer>} readSource Reads the recipe, after the package.json check.
+ * @param {string} command The command the reason and the remedy name.
+ * @returns {Promise<{ copy: RecipeCopy, refusal?: undefined } | { refusal: { kind: "no-project-root" | "not-a-file" | "differs", reason: string, remedy: string }, copy?: undefined }>}
+ */
+async function checkRecipeCopy(source, readSource, command) {
+  const directory = process.cwd();
+
+  if (!(await fileExists(join(directory, "package.json")))) {
+    return {
+      refusal: {
+        kind: "no-project-root",
+        reason: `${directory} has no package.json, so it is not a project root. ${command} --config copies a recipe from outside the project into the project root, which is the current directory and must contain a package.json.`,
+        remedy: `Change to the project folder that contains package.json, then run ${command} again.`,
+      },
+    };
+  }
+
+  const bytes = await readSource();
   const target = join(directory, CONFIG_FILE);
   // lstat does not follow links. A link of any kind, dangling or not, would make the copy, or a
   // later rewrite of the recipe, land wherever it points, possibly outside the project, and a
@@ -2832,20 +2874,28 @@ async function planRecipeCopy(source, command) {
   const targetStats = await lstat(target).catch(() => undefined);
 
   if (targetStats !== undefined && !targetStats.isFile()) {
-    throw new Error(
-      `${command} refused: ${target} is ${targetStats.isSymbolicLink() ? "a symbolic link" : "a directory or other entry"}, not a regular file, so ${command} cannot copy ${source} there without writing somewhere else. Replace it with the recipe file itself, or remove it, then run ${command} again. Calavera stopped before writing anything.`,
-    );
+    return {
+      refusal: {
+        kind: "not-a-file",
+        reason: `${target} is ${targetStats.isSymbolicLink() ? "a symbolic link" : "a directory or other entry"}, not a regular file, so ${command} cannot copy ${source} there without writing somewhere else.`,
+        remedy: `Replace it with the recipe file itself, or remove it, then run ${command} again.`,
+      },
+    };
   }
 
   const existing = targetStats === undefined ? undefined : await readFile(target);
 
   if (existing !== undefined && !existing.equals(bytes)) {
-    throw new Error(
-      `${command} refused: ${target} already exists and differs from ${source}, given with --config, and ${command} never replaces a project's recipe. To apply ${source}, replace ${target} with it yourself, then run ${command} without --config. To keep the project's recipe, run ${command} without --config. Calavera stopped before writing anything.`,
-    );
+    return {
+      refusal: {
+        kind: "differs",
+        reason: `${target} already exists and differs from ${source}, given with --config, and ${command} never replaces a project's recipe.`,
+        remedy: `To apply ${source}, replace ${target} with it yourself, then run ${command} without --config. To keep the project's recipe, run ${command} without --config.`,
+      },
+    };
   }
 
-  return { source, bytes, unchanged: existing !== undefined };
+  return { copy: { source, bytes, unchanged: existing !== undefined } };
 }
 
 /**
@@ -3402,6 +3452,9 @@ async function planAndApplyRecipe(recipeInput, options, artifactServices, leftov
   ).catch(async (error) => {
     throw await errorAfterCleanups(error, [artifactPlan.dispose]);
   });
+  // ADR-0026, Decision 7: the base skill a recipe does not select stays with its record, as every
+  // unselected artifact's record does (#829), and apply says so.
+  const keptBaseSkill = await keptBaseSkillNotes(recipe, previousState);
   // #1034: an old `.calavera/.staging/<id>` folder is removed only when it matches the package the
   // lock records; every other entry there is reported. Planned in the dry run too, so the dry run
   // lists what apply removes. In a real run, prepareArtifactSources above has already committed
@@ -3790,6 +3843,8 @@ async function planAndApplyRecipe(recipeInput, options, artifactServices, leftov
     scriptChanges,
     pointers: [
       ...aiResult.pointers,
+      // ADR-0026, Decision 7: a note, not a change, so a second dry run still reports no change.
+      ...keptBaseSkill,
       ...(usesVarlock ? [VARLOCK_POINTER] : []),
       // The cache sits next to files the project commits, so apply says why it is ignored when it
       // adds the block, and not again on every apply after that.
@@ -4052,8 +4107,10 @@ async function assertBootstrapDirectoryAvailable(path) {
   const pathStats = await stat(path);
 
   if (!pathStats.isDirectory()) {
+    // ADR-0026, Decision 5: a run whose recipe leaves the skill out writes no state, so the message
+    // names the folder and the reason without promising a write.
     throw new Error(
-      `Cannot write Calavera bootstrap state because ${path} exists and is not a directory.`,
+      `The Calavera bootstrap stopped because ${path} exists and is not a folder. Calavera keeps its state in a ${path} folder, so rename or remove that file, then run the command again.`,
     );
   }
 }
@@ -4634,6 +4691,13 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
     ...options,
     reownManagedFiles: options.reownManagedFiles ?? [],
   };
+  // ADR-0026: with --config, the recipe decides whether the bootstrap installs the base skill. It
+  // is read before anything else, so a recipe that cannot be read stops the run with nothing written.
+  const bootstrapRecipe =
+    bootstrapOptions.bootstrapRecipe ?? (await readBootstrapRecipe(bootstrapOptions));
+  const installsSkill =
+    bootstrapRecipe === undefined || recipeSelectsBootstrapSkill(bootstrapRecipe.recipe);
+  const skillRecipe = installsSkill ? AGENT_BOOTSTRAP_SKILL_RECIPE : { ai: [] };
   const detectedPackageJSON = await readPackageJSONIfPresent();
   const packageManager = assertSupportedPackageManager(
     bootstrapOptions.packageManager ?? detectPackageManager(detectedPackageJSON) ?? "npm",
@@ -4648,7 +4712,8 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // cannot be written; and the folder of the state file. AGENTS.md, its fallback, and
   // .coderabbit.yaml are in the project folder itself. The folder of the MCP config is checked
   // below, with the config itself, when --mcp-harness names the harness, and again once a prompt
-  // has picked it (#1238).
+  // has picked it (#1238). The base skill's folders are checked whatever the recipe selects
+  // (ADR-0026, Decision 5).
   await refuseLinkedArtifactFolders([
     ...resolveAiArtifacts(AGENT_BOOTSTRAP_SKILL_RECIPE, skillSources).flatMap(
       aiArtifactOutputPaths,
@@ -4661,8 +4726,9 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // may be a link that is followed while it leads to a file inside the project, such as AGENTS.md
   // linked to CLAUDE.md, but a link that leads outside the project stops every run, a dry run as
   // well, before anything is written. The skill folder is removed and copied again, so a link
-  // inside it is refused once the plan below shows that the copy runs. The state file is always
-  // written. The manual MCP setup notes and the harness's MCP config are checked whether or not
+  // inside it is refused once the plan below shows that the copy runs. The state file is checked on
+  // every run, as the folders above are, although a run whose recipe given with --config leaves
+  // the skill out does not write it (ADR-0026, Decision 5). The manual MCP setup notes and the harness's MCP config are checked whether or not
   // this run changes them, because whether the notes are written is known only once the MCP config
   // has been written, and the config's writers decide what they change only as they write. The
   // other files are checked once their plans below show that this run writes them, so a link to a
@@ -4691,7 +4757,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // #986: the skill records are planned without writing, as apply plans them (#838), so the state
   // that records them is formatted before any skill file is copied.
   const aiResult = await buildAiApplyResult(
-    AGENT_BOOTSTRAP_SKILL_RECIPE,
+    skillRecipe,
     { dryRun: true },
     previousState,
     skillSources,
@@ -4705,12 +4771,24 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
       : change,
   );
   await refuseFileLinksOutsideProject(writtenPaths(changes, [CODE_RABBIT_CONFIG_PATH]));
+  if (!installsSkill) {
+    // ADR-0026, Decision 4: the skill the recipe leaves out is named, so its absence never looks
+    // like a failure. Its folder, if any, is neither read nor written.
+    changes.push({
+      type: "skip",
+      path: BASE_SKILL_PATH,
+      reason: `${bootstrapRecipe?.name} does not select ${BOOTSTRAP_SKILL_ID}.`,
+    });
+  }
   // #838: formatted in the dry run as well, and before agent-init writes any file, so a project
-  // whose formatter cannot format the state is left unchanged.
-  const stateText = await formatStateText(
-    mergeAiArtifactsIntoState(previousState, aiResult.artifacts),
-    loadFormatter,
-  );
+  // whose formatter cannot format the state is left unchanged. ADR-0026, Decision 5: without the
+  // skill there is nothing to record, so the bootstrap leaves the state as it is and creates none.
+  const stateText = installsSkill
+    ? await formatStateText(
+        mergeAiArtifactsIntoState(previousState, aiResult.artifacts),
+        loadFormatter,
+      )
+    : undefined;
   // #1039: both prompts come before the first write, because a cancel at either one ends the run
   // through exitIfCancel's process.exit(0), and a file written before it would stay unrecorded.
   const guidanceMode = await resolveAgentBootstrapGuidanceMode(bootstrapOptions, ask);
@@ -4738,12 +4816,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   await refuseAgentBootstrapRunOrderLinks(changes, guidancePlan, mcpHarness);
 
   if (!bootstrapOptions.dryRun) {
-    await buildAiApplyResult(
-      AGENT_BOOTSTRAP_SKILL_RECIPE,
-      { dryRun: false, writer },
-      previousState,
-      skillSources,
-    );
+    await buildAiApplyResult(skillRecipe, { dryRun: false, writer }, previousState, skillSources);
   }
 
   const fallbackGuidanceAwaitsMerge = await writeAgentBootstrapGuidance(
@@ -4779,7 +4852,9 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   const currentStateText = (await fileExists(STATE_FILE))
     ? await readBootstrapText(STATE_FILE)
     : undefined;
-  if (currentStateText === undefined) {
+  if (stateText === undefined) {
+    // No state to write (ADR-0026, Decision 5).
+  } else if (currentStateText === undefined) {
     changes.push({ type: "write", path: STATE_FILE });
   } else if (currentStateText !== stateText) {
     changes.push({
@@ -4794,7 +4869,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // note follows fallbackGuidanceAwaitsMerge, not the change type, because an up-to-date fallback
   // is also reported as a skip; only a fallback kept as a local edit gets no note.
 
-  if (!bootstrapOptions.dryRun) {
+  if (!bootstrapOptions.dryRun && stateText !== undefined) {
     await writer.writeFile(STATE_FILE, stateText);
   }
 
@@ -4815,7 +4890,13 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
       ...(mcp.reason ? [mcp.reason] : []),
     ],
     nextPrompt: AGENT_BOOTSTRAP_NEXT_PROMPT,
-    nextSteps: recipeNextSteps(process.cwd(), packageManager, { changeDirectory: false }),
+    nextSteps:
+      bootstrapRecipe?.source === undefined
+        ? recipeNextSteps(process.cwd(), packageManager, { changeDirectory: false })
+        : await configRecipeNextSteps(
+            { ...bootstrapRecipe, source: bootstrapRecipe.source },
+            packageManager,
+          ),
     packageManager,
     mcp,
   };
@@ -4859,6 +4940,95 @@ function recipeNextSteps(target, packageManager, { changeDirectory }) {
     `  Or: compose one at ${COMPOSER_URL} and save`,
     `      ${CONFIG_FILE} into ${target}, then:`,
     ...run.map((line) => `        ${line}`),
+  ];
+}
+
+/**
+ * ADR-0026, Decisions 1 and 3: the recipe `--init`, `agent-init`, or `bootstrap` follows for the
+ * base skill, read from the `--config` path when the flag was given, and undefined otherwise. The
+ * path resolves from the working folder, as apply resolves it. The bootstrap only reads it.
+ *
+ * @param {CliOptions} options
+ * @returns {Promise<BootstrapRecipe | undefined>}
+ */
+async function readBootstrapRecipe(options) {
+  if (!options.configGiven) return undefined;
+
+  const command = options.init ? "--init" : options.command;
+  const source = resolve(options.config);
+  const { bytes, recipe } = await readConfigRecipe(
+    source,
+    command,
+    `Fix the recipe, or run ${command} without --config. No files were changed.`,
+  );
+  return { name: options.config, recipe, source, bytes };
+}
+
+/**
+ * ADR-0026, Decision 4: the next steps after a bootstrap with `--config`, which name the recipe the
+ * person gave. The project's own calavera.config.json gets the steps for a project with a recipe,
+ * which apply reads by default. Another path inside the working folder, and an outside path that
+ * apply can copy in, get apply commands that pass `--config`. An outside path that apply would
+ * refuse gets apply's reason, from the checks `planRecipeCopy` makes, instead of a command that
+ * stops. The commands use the bootstrap's package manager, and keep `--config` whatever its value.
+ *
+ * @param {BootstrapRecipe & { source: string }} bootstrapRecipe
+ * @param {PackageManager} packageManager
+ * @returns {Promise<string[]>}
+ */
+async function configRecipeNextSteps({ name, source, bytes }, packageManager) {
+  const directory = process.cwd();
+
+  if (source === join(directory, CONFIG_FILE)) {
+    return recipeNextSteps(directory, packageManager, { changeDirectory: false });
+  }
+
+  const commands = projectLocalCommandCatalog[packageManager];
+  const heading = `Your recipe is at ${source}. Calavera has not applied it.`;
+  const previewThenApply = (/** @type {string[]} */ flags) =>
+    [
+      runnerCommand(commands, ["apply"], ["--dry-run", ...flags]),
+      runnerCommand(commands, ["apply"], flags),
+    ].map((line) => `    ${line}`);
+
+  if (await isInWorkingDirectory(source)) {
+    return [
+      heading,
+      "  Preview it, then apply it after you approve the preview:",
+      ...previewThenApply(["--config", name]),
+    ];
+  }
+
+  const check = await checkRecipeCopy(
+    source,
+    async () => bytes ?? (await readFile(source)),
+    "apply",
+  );
+
+  if (check.refusal === undefined) {
+    return [
+      heading,
+      `  Preview it, then apply it after you approve the preview. apply copies it into ${join(directory, CONFIG_FILE)}:`,
+      ...previewThenApply(["--config", name]),
+    ];
+  }
+
+  const target = join(directory, CONFIG_FILE);
+  return [
+    heading,
+    `  Applying it with --config would stop: ${check.refusal.reason}`,
+    ...(check.refusal.kind === "differs"
+      ? [
+          `  To apply ${source}, replace ${target} with it. To keep the project's recipe, leave ${target} as it is. Either way, preview and apply without --config:`,
+          ...previewThenApply([]),
+        ]
+      : check.refusal.kind === "not-a-file"
+        ? [
+            `  Replace ${target} with the recipe file itself, or remove it, then preview and apply ${source} with --config.`,
+          ]
+        : [
+            `  Change to the project folder that contains package.json, then preview and apply ${source} with --config from there.`,
+          ]),
   ];
 }
 
@@ -5076,18 +5246,34 @@ function describeRunnerExit(exit) {
  * later copied, so the copy matches what was validated.
  *
  * @param {string} source Absolute recipe path.
- * @returns {Promise<{ source: string, bytes: Buffer }>}
+ * @returns {Promise<{ source: string, bytes: Buffer, recipe: Recipe }>}
  */
-async function readNewProjectRecipe(source) {
+function readNewProjectRecipe(source) {
+  return readConfigRecipe(source, "--new", "Nothing was run and no files were changed.");
+}
+
+/**
+ * Reads, parses, and validates the recipe given with `--config`, and stops with a message that
+ * starts with `command`, names `source` and the problem, and ends with `outcome`. A recipe that
+ * cannot be read and one that is not valid keep the underlying error as the cause, so the two stay
+ * distinguishable. A JSON parse error has no cause, because JSON.parse's message quotes the file
+ * (#1157).
+ *
+ * @param {string} source Absolute recipe path.
+ * @param {string} command The command the person typed, such as `--new` or `--init`.
+ * @param {string} outcome The last sentence of each refusal.
+ * @returns {Promise<{ source: string, bytes: Buffer, recipe: Recipe }>}
+ */
+async function readConfigRecipe(source, command, outcome) {
   let bytes;
 
   try {
     bytes = await readFile(source);
   } catch (error) {
     throw new Error(
-      `--new refused: the recipe given with --config, ${source}, could not be read: ${
+      `${command} refused: the recipe given with --config, ${source}, could not be read: ${
         error instanceof Error ? error.message : String(error)
-      }. Nothing was run and no files were changed.`,
+      }. ${outcome}`,
       { cause: error },
     );
   }
@@ -5100,7 +5286,7 @@ async function readNewProjectRecipe(source) {
     if (!(error instanceof JSONParseError)) throw error;
     // #1157: what is wrong, and where, with no cause, because JSON.parse's message quotes the file.
     throw new Error(
-      `--new refused: ${source}, given with --config, cannot be parsed as JSON: ${error.problem}. Nothing was run and no files were changed.`,
+      `${command} refused: ${source}, given with --config, cannot be parsed as JSON: ${error.problem}. ${outcome}`,
     );
   }
 
@@ -5108,16 +5294,16 @@ async function readNewProjectRecipe(source) {
     validateRecipe(recipe);
   } catch (error) {
     throw new Error(
-      `--new refused: ${source}, given with --config, is not a valid recipe: ${(error instanceof
+      `${command} refused: ${source}, given with --config, is not a valid recipe: ${(error instanceof
       Error
         ? error.message
         : String(error)
-      ).replace(/\.$/, "")}. Nothing was run and no files were changed.`,
+      ).replace(/\.$/, "")}. ${outcome}`,
       { cause: error },
     );
   }
 
-  return { source, bytes };
+  return { source, bytes, recipe: /** @type {Recipe} */ (recipe) };
 }
 
 /**
@@ -5156,10 +5342,10 @@ export function launchingPackageManager(userAgent) {
  * @param {PackageManager} runnerPackageManager The package manager Vite+ uses outside an existing project, and inside one where it detects none, unless one is forwarded or VP_PACKAGE_MANAGER is set.
  * @param {string} cwd
  * @param {VitePlusDetection} cwdDetection
- * @param {string} [recipeSource] Absolute path of the recipe `--config` copies.
+ * @param {{ source: string, recipe: Recipe }} [newRecipe] The recipe `--config` copies, and its absolute path.
  * @returns {string[]}
  */
-function newProjectConfirmation(runner, runnerPackageManager, cwd, cwdDetection, recipeSource) {
+function newProjectConfirmation(runner, runnerPackageManager, cwd, cwdDetection, newRecipe) {
   return [
     "Calavera will run Vite+ to scaffold a new project:",
     `  Command: ${runner}`,
@@ -5176,12 +5362,20 @@ function newProjectConfirmation(runner, runnerPackageManager, cwd, cwdDetection,
           `- The new project will sit inside another project: ${cwdDetection.ancestor.manifestPath} is ${cwdDetection.ancestor.status}.`,
         ]
       : []),
-    ...(recipeSource === undefined
+    ...(newRecipe === undefined
       ? []
       : [
-          `- After Vite+ detection reports the scaffold as managed, Calavera copies ${recipeSource} into it as ${CONFIG_FILE}. Calavera does not apply the recipe.`,
+          `- After Vite+ detection reports the scaffold as managed, Calavera copies ${newRecipe.source} into it as ${CONFIG_FILE}. Calavera does not apply the recipe.`,
         ]),
     "- After a successful scaffold, Calavera runs the --init agent bootstrap in the new directory.",
+    // ADR-0026, Decision 4: the bootstrap follows the copied recipe for the Calavera skill.
+    ...(newRecipe === undefined
+      ? []
+      : [
+          recipeSelectsBootstrapSkill(newRecipe.recipe)
+            ? `- The bootstrap installs the Calavera skill, because the recipe selects ${BOOTSTRAP_SKILL_ID}.`
+            : `- The bootstrap does not install the Calavera skill, because the recipe does not select ${BOOTSTRAP_SKILL_ID}.`,
+        ]),
   ];
 }
 
@@ -5252,8 +5446,8 @@ export async function newProject(options, runtime = {}) {
   const env = runtime.env ?? process.env;
   const runnerPackageManager =
     options.packageManager ?? launchingPackageManager(env.npm_config_user_agent) ?? "npm";
-  const runnerCommand = createVpCreateCommand(runnerPackageManager, forwardedArgs);
-  const runner = formatShellCommand(runnerCommand);
+  const vpCreateCommand = createVpCreateCommand(runnerPackageManager, forwardedArgs);
+  const runner = formatShellCommand(vpCreateCommand);
   const recipe =
     options.newConfig === undefined
       ? undefined
@@ -5263,7 +5457,7 @@ export async function newProject(options, runtime = {}) {
     runnerPackageManager,
     cwd,
     await detectVitePlus(cwd),
-    recipe?.source,
+    recipe,
   );
 
   if (options.dryRun) {
@@ -5306,7 +5500,7 @@ export async function newProject(options, runtime = {}) {
   let exit;
   try {
     exit = await (runtime.spawnRunner ?? spawnInheritedRunner)({
-      ...runnerCommand,
+      ...vpCreateCommand,
       cwd,
       env: vpCreateEnvironment(env),
     });
@@ -5324,9 +5518,9 @@ export async function newProject(options, runtime = {}) {
 
   if (exit.exitCode !== 0) {
     throw new Error(
-      `vp create through ${runnerCommand.command} ${describeRunnerExit(exit)} (run in ${cwd}). ${NEW_HARD_STOP_SUFFIX} ${cwd} may hold a partial scaffold that belongs to Vite+.${
+      `vp create through ${vpCreateCommand.command} ${describeRunnerExit(exit)} (run in ${cwd}). ${NEW_HARD_STOP_SUFFIX} ${cwd} may hold a partial scaffold that belongs to Vite+.${
         // Exit 127 means a shell did not find a command, which no cache change fixes.
-        runnerCommand.command !== "npm" || exit.exitCode === 127 ? "" : ` ${NPM_STALE_CACHE_HINT}`
+        vpCreateCommand.command !== "npm" || exit.exitCode === 127 ? "" : ` ${NPM_STALE_CACHE_HINT}`
       }`,
     );
   }
@@ -5400,6 +5594,9 @@ export async function newProject(options, runtime = {}) {
       ...options,
       command: "agent-init",
       packageManager: undefined,
+      // ADR-0026, Decision 3: the bootstrap follows the recipe validated before vp create ran. The
+      // --config value may be relative to the folder --new started in, not to the scaffold.
+      ...(recipe ? { bootstrapRecipe: { name: CONFIG_FILE, recipe: recipe.recipe } } : {}),
     });
     const nextSteps = recipeNextSteps(target, bootstrap.packageManager, { changeDirectory: true });
 
@@ -5421,7 +5618,17 @@ export async function newProject(options, runtime = {}) {
         error instanceof Error ? error.message : String(error)
       }. The scaffold is left in place${
         recipe ? `, and the recipe was copied to ${recipePath} and not applied` : ""
-      }. Run the bootstrap in that directory: cd ${quoteShellToken(target)} && ${projectLocalCommandCatalog[packageManager].agentBootstrap}`,
+      }. Run the bootstrap in that directory: cd ${quoteShellToken(target)} && ${
+        // ADR-0026, Decision 4: with a recipe, the retried bootstrap follows the copy. calaveraCommand
+        // would drop --config for calavera.config.json, so the command is built with runnerCommand.
+        recipe
+          ? runnerCommand(
+              projectLocalCommandCatalog[packageManager],
+              [],
+              ["--init", "--config", CONFIG_FILE],
+            )
+          : projectLocalCommandCatalog[packageManager].agentBootstrap
+      }`,
       { cause: error },
     );
   } finally {
@@ -7152,6 +7359,7 @@ Usage:
 Commands:
   init                 Compose calavera.config.json interactively or from flags
   agent-init           Bootstrap agent guidance, MCP notes, and the Calavera skill
+                       (with --config, only when the recipe selects skill-calavera)
   bootstrap            Alias for agent-init
   apply                Apply the recipe in calavera.config.json
   doctor               Check whether Calavera-managed files are present
@@ -7167,6 +7375,7 @@ Commands:
 
 Options:
   --init               Bootstrap agent guidance, MCP notes, and the Calavera skill
+                       (with --config, only when the recipe selects skill-calavera)
   --new [args]         Scaffold a new project with vp create, then run --init there
                        Every token after --new goes to vp create unchanged
   --dry-run            Preview writes without changing files
@@ -7174,6 +7383,8 @@ Options:
   --config <path>      Recipe path, defaults to calavera.config.json
                        Before --new: copy this recipe into the new project
                        With apply or update: copy a recipe from outside the project into it
+                       With --init, agent-init, or bootstrap: install the Calavera skill
+                       only when this recipe selects skill-calavera
   --package-manager    npm, pnpm, yarn, or bun
   --profile            default or minimal; --yes without it uses default
   --tool <id>          Add an integration by id or label; repeatable

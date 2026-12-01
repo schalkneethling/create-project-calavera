@@ -407,7 +407,32 @@ function artifactRow(artifact) {
     );
   }
 
-  return selectableRow({ name: "aiArtifact", id: artifact.id, label: artifact.label, details });
+  // ADR-0026: notes, such as when the CLI's bootstrap installs the Calavera skill, go in a hint
+  // that the checkbox names in aria-describedby, as an integration's notes do.
+  const hasNotes = artifact.notes.length > 0;
+  if (hasNotes) {
+    details.unshift(
+      element("p", { class: "hint", id: artifactNotesId(artifact.id) }, [artifact.notes.join(" ")]),
+    );
+  }
+
+  return selectableRow({
+    name: "aiArtifact",
+    id: artifact.id,
+    label: artifact.label,
+    describedBy: hasNotes ? artifactNotesId(artifact.id) : undefined,
+    details,
+  });
+}
+
+/**
+ * The id of the hint that holds an AI artifact's notes, so its checkbox names them in
+ * aria-describedby.
+ *
+ * @param {string} id
+ */
+function artifactNotesId(id) {
+  return `artifact-notes-${id}`;
 }
 
 /** @param {string} group */

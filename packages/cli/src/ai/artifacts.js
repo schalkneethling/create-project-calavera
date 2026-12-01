@@ -5,6 +5,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileExists } from "../utils/fs.js";
 import { isNotEmptyString } from "../utils/guards.js";
 import { collectFiles, hashDirectory, hashFile, textHash } from "../utils/hash.js";
+import { BOOTSTRAP_SKILL_ID } from "./catalog.js";
 import { ProjectWriteRefusal, directProjectWriter } from "../utils/project-writer.js";
 import { normalizeAiItems } from "./recipe-items.js";
 
@@ -358,11 +359,47 @@ const AI_OUTPUT_FOLDERS = Object.freeze({
 });
 
 /**
- * The base Calavera skill, which `--init` installs and records without a lock entry, and which
- * `skill-calavera` installs to when a recipe selects it. `eject` removes it, and the phase function
- * reads it to tell a bootstrapped project (ADR-0020, Decision 2).
+ * The base Calavera skill, which the `--init` bootstrap installs and records without a lock entry,
+ * without `--config` or when the recipe given with it selects `skill-calavera` (ADR-0026), and
+ * which `skill-calavera` installs to when a recipe selects it. `eject` removes it, and the phase
+ * function reads it to tell a bootstrapped project (ADR-0020, Decision 2).
  */
 export const BASE_SKILL_PATH = `${AI_OUTPUT_FOLDERS.skill}/calavera`;
+
+/**
+ * Whether the recipe selects the base Calavera skill, through an ID entry or a legacy entry that
+ * resolves to it (ADR-0026, Decision 1).
+ *
+ * @param {{ ai?: unknown }} recipe A validated recipe.
+ */
+export function recipeSelectsBootstrapSkill(recipe) {
+  return normalizeAiItems(recipe.ai).some(({ catalogId }) => catalogId === BOOTSTRAP_SKILL_ID);
+}
+
+/**
+ * ADR-0026, Decision 7: the note `apply` adds when the recipe does not select the base skill and
+ * the state records a folder that is still there. `apply` keeps the files and the record, because
+ * only `eject` removes the base skill (ADR-0017). It is a note, not a change, so a second dry run
+ * still reports no change (#617). It names the recipe, not a path, because the MCP tools apply a
+ * recipe that no file holds, and it starts with a word, not a command, so nothing reads it as a
+ * step to run.
+ *
+ * @param {{ ai?: unknown }} recipe A validated recipe.
+ * @param {CalaveraState} previousState
+ * @returns {Promise<string[]>}
+ */
+export async function keptBaseSkillNotes(recipe, previousState) {
+  if (
+    recipeSelectsBootstrapSkill(recipe) ||
+    stateAiArtifactForPath(previousState, BASE_SKILL_PATH) === undefined ||
+    !(await fileExists(BASE_SKILL_PATH))
+  ) {
+    return [];
+  }
+  return [
+    `${BASE_SKILL_PATH} stays: the recipe does not select ${BOOTSTRAP_SKILL_ID}, and only eject removes the base Calavera skill and its record.`,
+  ];
+}
 
 /**
  * The project folders AI artifact outputs, and so the artifact transaction's AI targets, lie

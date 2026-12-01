@@ -103,16 +103,39 @@ export function integrationResponseForCli(response, cliVersion) {
   };
 }
 
+/**
+ * The artifact without the notes about the bootstrap's rule, and without the sentences they add to
+ * its description, when the CLI is older than the version that follows the rule (ADR-0026). A note
+ * that describes the rule would be wrong for such a CLI. `listAiArtifactOptions` appends each note
+ * to the description after a space.
+ */
+function withoutBootstrapRuleNotesBefore(artifact, cliVersion) {
+  const minimumCliVersion = artifact.bootstrapRule?.minimumCliVersion;
+  if (!minimumCliVersion || versionMeetsMinimum(cliVersion, minimumCliVersion)) return artifact;
+
+  const suffix = (artifact.notes ?? []).map((note) => ` ${note}`).join("");
+  return {
+    ...artifact,
+    notes: [],
+    description:
+      suffix && artifact.description?.endsWith(suffix)
+        ? artifact.description.slice(0, -suffix.length)
+        : artifact.description,
+  };
+}
+
 export function filterArtifactsForCli(artifacts, cliVersion) {
-  return artifacts.filter((artifact) => {
-    const compatibility = artifact.compatibility?.calavera;
-    if (typeof compatibility !== "string") {
-      throw new Error(
-        `Artifact ${artifact.id} must declare Calavera compatibility before the hosted Composer can offer it.`,
-      );
-    }
-    return versionSatisfiesCompatibility(cliVersion, compatibility);
-  });
+  return artifacts
+    .filter((artifact) => {
+      const compatibility = artifact.compatibility?.calavera;
+      if (typeof compatibility !== "string") {
+        throw new Error(
+          `Artifact ${artifact.id} must declare Calavera compatibility before the hosted Composer can offer it.`,
+        );
+      }
+      return versionSatisfiesCompatibility(cliVersion, compatibility);
+    })
+    .map((artifact) => withoutBootstrapRuleNotesBefore(artifact, cliVersion));
 }
 
 export function artifactResponseForCli(response, cliVersion) {
