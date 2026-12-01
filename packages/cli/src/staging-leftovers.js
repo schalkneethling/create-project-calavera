@@ -6,11 +6,16 @@
 // same folder for the package folders it removes, and removes the whole folder as transient
 // (ADR-0017, Decision 7, and Amendment 4).
 import { createHash } from "node:crypto";
-import { lstat, mkdtemp, readFile, readdir, rm, rmdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { lstat, readFile, readdir, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 
-import { artifactRegistry, readLock, rebuildLockedPackage } from "./artifact-lifecycle.js";
+import {
+  CacheCopyError,
+  artifactRegistry,
+  readLock,
+  rebuildLockedPackage,
+} from "./artifact-lifecycle.js";
+import { createTemporaryFolder, removeTemporaryFolder } from "./utils/cleanup.js";
 
 const CALAVERA_ROOT = ".calavera";
 export const STAGING_ROOT = `${CALAVERA_ROOT}/.staging`;
@@ -35,8 +40,10 @@ const REMEDY = "Remove it yourself if you no longer need it.";
  * folder, named after an artifact the lock records, and holding exactly the files and folders of
  * that locked package as Calavera rebuilds it from the artifact cache, which checks the payload
  * against the lock's `payloadHash`. Nothing in the project is written; a dry run rebuilds through
- * a copy of the cache. It never throws: an entry it cannot read is kept and reported with the
- * error's code, so a cleanup step never stops apply.
+ * a copy of the cache. It never stops apply: an entry it cannot read is kept and reported with the
+ * error's code. Only a dry run that cannot copy the cache throws, with a `CacheCopyError`, because
+ * it then cannot tell whether apply, which rebuilds through the cache itself, removes the entry
+ * (#1336).
  *
  * @param {{ dryRun: boolean, services?: import("./artifact-lifecycle.js").ArtifactServices, installedIds?: Set<string> }} options
  *   `installedIds` are the artifacts the same apply run installs and locks before this plan. Their
@@ -87,6 +94,7 @@ export async function planStagingLeftovers({ dryRun, services = {}, installedIds
     try {
       await planEntry(plan, path, lockedById.get(name), dryRun, registry);
     } catch (error) {
+      if (error instanceof CacheCopyError) throw error;
       plan.items.push(keep(path, `Calavera could not read it${codeOf(error)}.`));
     }
   }
@@ -119,7 +127,10 @@ async function planEntry(plan, path, entry, dryRun, registry) {
     return;
   }
   const lockedPackage = `${entry.package}@${entry.version}`;
-  const temporaryRoot = await mkdtemp(join(tmpdir(), "calavera-staging-check-"));
+  // A folder createTemporaryFolder makes is removed even when the process is interrupted (#1081),
+  // and in a dry run it holds a copy of the artifact cache, which may hold files from outside the
+  // project.
+  const temporaryRoot = await createTemporaryFolder("calavera-staging-check-");
   try {
     let rebuilt;
     try {
@@ -127,6 +138,7 @@ async function planEntry(plan, path, entry, dryRun, registry) {
         (await rebuildLockedPackage(entry, temporaryRoot, dryRun, registry)).stage,
       );
     } catch (error) {
+      if (error instanceof CacheCopyError) throw error;
       plan.items.push(
         keep(
           path,
@@ -153,7 +165,7 @@ async function planEntry(plan, path, entry, dryRun, registry) {
     });
     plan.expected.set(path, rebuilt);
   } finally {
-    await rm(temporaryRoot, { recursive: true, force: true });
+    await removeTemporaryFolder(temporaryRoot);
   }
 }
 

@@ -66,3 +66,40 @@ for (const signal of /** @type {const} */ (["SIGINT", "SIGTERM"])) {
     },
   );
 }
+
+// #1336: the dry run checks an old .calavera/.staging folder by rebuilding the locked package in a
+// temporary folder that holds a copy of the artifact cache, which may hold files from outside the
+// project. An interrupt removes that folder too.
+test(
+  "a dry run that SIGINT interrupts while it checks a .calavera/.staging folder removes the folder it rebuilds the package in",
+  { skip: process.platform === "win32" },
+  async () => {
+    await using owned = await mkdtempDisposable(join(tmpdir(), "calavera-1336-"));
+    const temporaryRoot = join(owned.path, "tmp");
+    const project = join(owned.path, "project");
+    await mkdir(temporaryRoot);
+    await mkdir(project);
+
+    const run = startSignalChild(CHILD, [project, "staging-leftover"], temporaryRoot);
+    let exitSignal;
+    /** @type {string[]} */
+    let created = [];
+    try {
+      assert.equal(await run.nextLine(), "ready");
+      created = await readdir(temporaryRoot);
+      assert.deepEqual(
+        created.map((name) => name.replace(/[^-]+$/, "")),
+        ["calavera-staging-check-"],
+      );
+      run.child.kill("SIGINT");
+      [, exitSignal] = await run.exited();
+    } finally {
+      run.stop();
+    }
+
+    assert.equal(exitSignal, "SIGINT");
+    for (const name of created) {
+      await assert.rejects(stat(join(temporaryRoot, name)), { code: "ENOENT" }, name);
+    }
+  },
+);
