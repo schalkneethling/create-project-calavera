@@ -83,6 +83,17 @@ export const TRANSACTION_ROOT = ".calavera/.transactions";
  * ended command left behind.
  */
 export const TRANSACTION_LOCK_PATH = ".calavera/artifact-transaction.lock";
+/**
+ * The `.gitignore` lines that keep a lock an ended command left, and the files taking it writes
+ * beside it, out of Git: a committed lock names a process on one computer, so every other computer
+ * would stop at it (#611). They go into the artifact cache block, which already keeps local files
+ * of the artifact commands out of Git.
+ */
+const TRANSACTION_LOCK_IGNORE_LINES = [
+  TRANSACTION_LOCK_PATH,
+  `${TRANSACTION_LOCK_PATH}.*.tmp`,
+  `${TRANSACTION_LOCK_PATH}.*.takeover`,
+];
 
 // #841: the npm cache that artifact packages resolve through is not committed (owner decision,
 // 2026-11-14). Apply keeps it out of Git with its own marked `.gitignore` block (ADR-0016,
@@ -93,9 +104,9 @@ export const ARTIFACT_CACHE_BLOCK = "artifact-cache";
 
 /** The two halves of why the cache is ignored; the apply summary drops the file name between them. */
 export const ARTIFACT_CACHE_IGNORED =
-  "Calavera ignores .calavera/cache/ through its artifact-cache block";
+  "Calavera ignores .calavera/cache/ and the artifact transaction lock through its artifact-cache block";
 export const ARTIFACT_CACHE_REASON =
-  "because the folder is a local npm download cache and does not belong in Git. Commit .calavera/artifacts.lock.json and .calavera/packages/, which hold the exact artifact versions and payloads the project uses.";
+  "because the folder is a local npm download cache and the lock names a command running on this computer, so neither belongs in Git. Commit .calavera/artifacts.lock.json and .calavera/packages/, which hold the exact artifact versions and payloads the project uses.";
 
 /** Why the artifact cache is ignored (#841), as `pointers` carries it. */
 export const ARTIFACT_CACHE_POINTER = `${ARTIFACT_CACHE_IGNORED} in .gitignore, ${ARTIFACT_CACHE_REASON}`;
@@ -116,7 +127,14 @@ export async function artifactCacheIgnoreLines(recipe, { resolvesPackages = fals
     resolvesPackages ||
     normalizePackageSelections(recipe.ai).length > 0 ||
     (await fileExists(CACHE_ROOT));
-  return needed ? [{ integration: ARTIFACT_CACHE_BLOCK, lines: [`${CACHE_ROOT}/`] }] : [];
+  return needed
+    ? [
+        {
+          integration: ARTIFACT_CACHE_BLOCK,
+          lines: [`${CACHE_ROOT}/`, ...TRANSACTION_LOCK_IGNORE_LINES],
+        },
+      ]
+    : [];
 }
 
 /**
@@ -2343,13 +2361,16 @@ export async function recoverArtifactTransaction(options = {}) {
 }
 
 /**
- * The absolute paths of the transaction locks that the current chain of calls holds (#611). A call
- * made inside a command that holds the lock, such as the recovery and the commit inside `apply`,
- * goes on without taking it again. A concurrent call in the same process, such as a program that
- * calls `apply_recipe` twice at once, runs in another chain, so it finds the lock taken and stops,
- * as another process does. The MCP server itself runs one tool call at a time.
+ * The transaction locks that the current chain of calls took, by absolute path, each with whether
+ * the call that took it has released it (#611). A call made inside a command that holds the lock,
+ * such as the recovery and the commit inside `apply`, goes on without taking it again. A concurrent
+ * call in the same process, such as a program that calls `apply_recipe` twice at once, runs in
+ * another chain, so it finds the lock taken and stops, as another process does. The MCP server
+ * itself runs one tool call at a time. A callback that a locked call scheduled, such as a timer,
+ * belongs to the same chain but can run after the release, so it takes the lock again. A call that
+ * started while the lock was held and goes on after the release is not stopped.
  *
- * @type {AsyncLocalStorage<ReadonlySet<string>>}
+ * @type {AsyncLocalStorage<ReadonlyMap<string, { released: boolean }>>}
  */
 const heldTransactionLocks = new AsyncLocalStorage();
 
@@ -2366,15 +2387,17 @@ const heldTransactionLocks = new AsyncLocalStorage();
  */
 export async function withArtifactTransactionLock(run) {
   const lockPath = resolve(TRANSACTION_LOCK_PATH);
-  const held = heldTransactionLocks.getStore() ?? new Set();
-  if (held.has(lockPath)) return run();
+  const held = heldTransactionLocks.getStore() ?? new Map();
+  if (held.get(lockPath)?.released === false) return run();
   const lock = await acquireTransactionLock(lockPath);
   const removeExitCallback = onExit(() => releaseTransactionLockSync(lock));
+  const hold = { released: false };
   /** @type {T} */
   let result;
   try {
-    result = await heldTransactionLocks.run(new Set([...held, lockPath]), run);
+    result = await heldTransactionLocks.run(new Map([...held, [lockPath, hold]]), run);
   } catch (error) {
+    hold.released = true;
     try {
       await releaseTransactionLock(lock);
     } catch (releaseError) {
@@ -2388,6 +2411,7 @@ export async function withArtifactTransactionLock(run) {
     }
     throw error;
   }
+  hold.released = true;
   try {
     await releaseTransactionLock(lock);
   } catch (releaseError) {
@@ -2461,11 +2485,24 @@ async function acquireTransactionLock(lockPath) {
       if (holder.running) throw new Error(runningLockRefusal(holder));
       if (await takeOverEndedLock(lockPath, holder)) ended = holder;
     }
+    // A command that ended while it took over a lock leaves its claim, which keeps every later
+    // command from taking over that lock, so this message names the removal remedy too.
     throw new Error(
-      `Calavera could not take ${TRANSACTION_LOCK_PATH}, because other Calavera commands kept taking it, so this command stopped before changing anything. Wait for the other Calavera commands in this project to finish, then run this command again.`,
+      `Calavera could not take ${TRANSACTION_LOCK_PATH}, because other Calavera commands kept taking it, so this command stopped before changing anything. Wait for the other Calavera commands in this project to finish, then run this command again. ${LOCK_REMOVAL_REMEDY}`,
     );
   } catch (error) {
-    if (createdFolder) await removeEmptyFolder(folder);
+    if (createdFolder) {
+      try {
+        await removeEmptyFolder(folder);
+      } catch (cleanupError) {
+        // The reason this command stopped comes first, and both failures stay on the error.
+        throw new AggregateError(
+          [error, cleanupError],
+          `${messageOf(error)} Removing the ${dirname(TRANSACTION_LOCK_PATH)} folder that this command created also failed: ${messageOf(cleanupError)}`,
+          { cause: error },
+        );
+      }
+    }
     throw error;
   }
 }
@@ -2535,15 +2572,16 @@ async function createFileExclusively(path, text) {
   await writeFile(temporary, text, { flag: "wx" });
   /** @type {unknown} */
   let linkError;
+  let linked = false;
   try {
     await link(temporary, path);
-    return true;
+    linked = true;
   } catch (error) {
-    if (/** @type {NodeJS.ErrnoException} */ (error).code === "EEXIST") return false;
     linkError = error;
-  } finally {
-    await rm(temporary, { force: true });
   }
+  await removeTemporaryFile(temporary);
+  if (linked) return true;
+  if (/** @type {NodeJS.ErrnoException} */ (linkError).code === "EEXIST") return false;
   if (!NO_HARD_LINK_CODES.has(/** @type {NodeJS.ErrnoException} */ (linkError).code ?? "")) {
     throw linkError;
   }
@@ -2557,7 +2595,25 @@ async function createFileExclusively(path, text) {
 }
 
 /**
- * @typedef {{ text: string, pid: number, startedAt: string, elsewhere: boolean, running: boolean }} TransactionLockHolder
+ * Removes the temporary file that `createFileExclusively` wrote. A file that cannot be removed
+ * stays and is reported, but does not fail the call: the file was linked, or the link failed on
+ * its own, and failing here would leave a lock that names this process with no command to release
+ * it.
+ *
+ * @param {string} temporary
+ */
+async function removeTemporaryFile(temporary) {
+  try {
+    await rm(temporary, { force: true });
+  } catch (error) {
+    logger.warn(
+      `Calavera could not remove its temporary file ${relative(resolve("."), temporary)}: ${messageOf(error)} The file holds no state that Calavera reads, so you can remove it.`,
+    );
+  }
+}
+
+/**
+ * @typedef {{ text: string, pid: number, hostname: string, startedAt: string, elsewhere: boolean, running: boolean }} TransactionLockHolder
  *   The command a transaction lock names. `elsewhere` when the lock was taken on another computer,
  *   in another container, or in another operating system, whose processes this one cannot see, so
  *   it counts as running.
@@ -2618,6 +2674,7 @@ async function transactionLockHolder(lockPath) {
   return {
     text,
     pid,
+    hostname: /** @type {string} */ (lock.hostname),
     // Printed as the date it parses to, so a message never quotes the lock's own text.
     startedAt: new Date(startedAt).toISOString(),
     elsewhere,
@@ -2665,31 +2722,46 @@ function processIsRunning(pid) {
 }
 
 /**
- * Removes the lock of a command whose process has ended, and returns whether it did. The lock is
- * moved aside first and compared with the text read, so a lock that another command took over in
- * between is put back instead of removed, and this returns false. Only a third command that takes
- * the lock in the moment it is moved aside can miss it.
+ * Removes the lock of a command whose process has ended, and returns whether it did. Several
+ * commands can find the same ended lock, so each first creates a claim named after a digest of the
+ * lock's text, exclusively, and only the command that creates it goes on. That command removes the
+ * lock only while its text is still the text it judged, because a lock with other text belongs to a
+ * command that took the lock after this one read it. Another command can only remove a lock it
+ * claimed and only create a lock where there is none, so the text cannot change between this read
+ * and the removal. A command that ends while it holds a claim leaves it, and later commands stop
+ * with the remedy to remove the lock.
  *
  * @param {string} lockPath
  * @param {Pick<TransactionLockHolder, "text">} holder
  */
 export async function takeOverEndedLock(lockPath, holder) {
-  const moved = `${lockPath}.${process.pid}.${randomUUID()}.ended`;
+  const claim = `${lockPath}.${createHash("sha256").update(holder.text).digest("hex")}.takeover`;
   try {
-    await rename(lockPath, moved);
+    await writeFile(claim, `${process.pid}\n`, { flag: "wx" });
   } catch (error) {
-    if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return false;
+    const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+    // EEXIST: another command is taking over this lock. ENOENT: the folder, and the lock, are gone.
+    if (code === "EEXIST" || code === "ENOENT") return false;
     throw error;
   }
   try {
-    const movedText = await readFile(moved, "utf8");
-    if (movedText === holder.text) return true;
-    // Created exclusively, as the lock first was, so a lock taken in the meantime stays, and a file
-    // system without hard links still gets the lock back.
-    await createFileExclusively(lockPath, movedText);
-    return false;
+    let current;
+    try {
+      current = await readFile(lockPath, "utf8");
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return false;
+      throw error;
+    }
+    if (current !== holder.text) return false;
+    await rm(lockPath, { force: true });
+    return true;
   } finally {
-    await rm(moved, { force: true });
+    try {
+      await rm(claim, { force: true });
+    } catch {
+      // A claim that stays names a lock this command removed, or one it found changed, so it
+      // stops no one; when the lock removal failed too, the remedy names the lock.
+    }
   }
 }
 
@@ -2698,8 +2770,14 @@ export async function takeOverEndedLock(lockPath, holder) {
  *
  * @param {TransactionLockHolder} holder
  */
-function runningLockRefusal({ pid, startedAt, elsewhere }) {
-  const where = elsewhere ? " on another computer, container, or operating system" : "";
+function runningLockRefusal({ pid, hostname: lockHostname, startedAt, elsewhere }) {
+  if (!elsewhere && pid === process.pid) {
+    return `Another call in this Calavera process, process ${pid}, has held ${TRANSACTION_LOCK_PATH} since ${startedAt}, so this call stopped before changing anything. Only that call may commit or roll back the artifact transaction that ${TRANSACTION_PATH} records while it runs. Wait for that call to finish, then try again. ${LOCK_REMOVAL_REMEDY}`;
+  }
+  // Quoted as JSON, so a host name in the lock cannot break the message across lines.
+  const where = elsewhere
+    ? ` on another computer, container, or operating system, with the host name ${JSON.stringify(lockHostname)}`
+    : "";
   return `Another Calavera command, process ${pid}${where}, has held ${TRANSACTION_LOCK_PATH} since ${startedAt}, so this command stopped before changing anything. Only that command may commit or roll back the artifact transaction that ${TRANSACTION_PATH} records while it runs. Wait for that command to finish, then run this command again. ${LOCK_REMOVAL_REMEDY}`;
 }
 

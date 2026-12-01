@@ -5,6 +5,7 @@
 // is still recovered. The journal is created exclusively, so a commit never replaces one.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fsPromises, {
   chmod,
@@ -199,6 +200,25 @@ function assertLiveRefusal(message, pid, startedAt = STARTED_AT) {
   assert.match(message, /If no Calavera command is running in this project, remove/);
 }
 
+/**
+ * Asserts that `message` refuses because another call in this process holds the lock, which it
+ * says instead of calling this process another command, and gives both remedies.
+ *
+ * @param {string} message
+ * @param {string} startedAt When the other call took the lock.
+ */
+function assertSameProcessRefusal(message, startedAt) {
+  assert.ok(
+    message.startsWith(`Another call in this Calavera process, process ${process.pid}, has held `),
+    message,
+  );
+  assert.ok(message.includes(`since ${startedAt}`), message);
+  assert.ok(message.includes(LOCK), message);
+  assert.ok(message.includes(JOURNAL), message);
+  assert.match(message, /Wait for that call to finish/);
+  assert.match(message, /If no Calavera command is running in this project, remove/);
+}
+
 test("recovery leaves a transaction alone while another live process holds the lock", async () => {
   await inProjectWithPendingTransaction(async () => {
     await using owner = await liveProcess();
@@ -225,7 +245,7 @@ test("recovery leaves a transaction alone while another call in this process hol
 
     await assert.rejects(recoverArtifactTransaction(), (error) => {
       assert.ok(error instanceof Error);
-      assertLiveRefusal(error.message, process.pid, startedAt);
+      assertSameProcessRefusal(error.message, startedAt);
       return true;
     });
 
@@ -257,7 +277,7 @@ test("a call that holds the lock recovers inside it, while a concurrent call in 
     const { startedAt } = JSON.parse(await readFile(LOCK, "utf8"));
     await assert.rejects(recoverArtifactTransaction(), (error) => {
       assert.ok(error instanceof Error);
-      assertLiveRefusal(error.message, process.pid, startedAt);
+      assertSameProcessRefusal(error.message, startedAt);
       return true;
     });
     const { [LOCK]: lock, ...rest } = await snapshotDirectory();
@@ -308,6 +328,11 @@ test("recovery leaves a transaction alone when the lock names a process on anoth
       assert.match(
         error.message,
         new RegExp(`process ${pid} on another computer, container, or operating system`),
+      );
+      // The host name the lock records, quoted, so the person can find that command.
+      assert.ok(
+        error.message.includes(`with the host name ${JSON.stringify(`${hostname()}-elsewhere`)}`),
+        error.message,
       );
       assert.ok(error.message.includes(LOCK), error.message);
       return true;
@@ -676,7 +701,7 @@ test("a lock that names this process but predates it is an ended command's, and 
   });
 });
 
-test("taking over an ended lock puts back a lock another command took in the meantime", async () => {
+test("taking over an ended lock leaves a lock another command took in the meantime", async () => {
   await inProject(async () => {
     await mkdir(".calavera");
     const ended = lockText(endedProcessId());
@@ -758,7 +783,7 @@ test("a command that cannot take the lock after three tries stops and removes th
       withArtifactTransactionLock(async () => {}),
       {
         message:
-          "Calavera could not take .calavera/artifact-transaction.lock, because other Calavera commands kept taking it, so this command stopped before changing anything. Wait for the other Calavera commands in this project to finish, then run this command again.",
+          "Calavera could not take .calavera/artifact-transaction.lock, because other Calavera commands kept taking it, so this command stopped before changing anything. Wait for the other Calavera commands in this project to finish, then run this command again. If no Calavera command is running in this project, remove .calavera/artifact-transaction.lock, and the next Calavera command that changes the project rolls back any artifact transaction left in .calavera/artifact-transaction.json.",
       },
     );
 
@@ -863,18 +888,16 @@ test(
   },
 );
 
-test("taking over an ended lock stops with the error that moving it aside fails with", async (t) => {
+test("taking over an ended lock stops with the error that removing it fails with", async (t) => {
   await inProject(async () => {
     await mkdir(".calavera");
     const ended = lockText(endedProcessId());
     await writeFile(LOCK, ended);
-    const mock = t.mock.method(fsPromises, "rename", async () => {
-      throw Object.assign(new Error("EACCES, rename"), { code: "EACCES" });
-    });
-    syncBuiltinESMExports();
-    t.after(() => {
-      mock.mock.restore();
-      syncBuiltinESMExports();
+    replaceFsMethod(t, "rm", async (original, ...args) => {
+      if (String(args[0]).endsWith(LOCK)) {
+        throw Object.assign(new Error("EACCES, unlink"), { code: "EACCES" });
+      }
+      return original(...args);
     });
 
     await assert.rejects(takeOverEndedLock(join(process.cwd(), LOCK), { text: ended }), {
@@ -882,6 +905,44 @@ test("taking over an ended lock stops with the error that moving it aside fails 
     });
 
     assert.equal(await readFile(LOCK, "utf8"), ended);
+    // The claim is removed, so the next command can try again.
+    assert.deepEqual(await readdir(".calavera"), ["artifact-transaction.lock"]);
+  });
+});
+
+test("only one command takes over an ended lock: another command's claim stops this one", async () => {
+  await inProject(async () => {
+    await mkdir(".calavera");
+    const ended = lockText(endedProcessId());
+    await writeFile(LOCK, ended);
+    const claim = `${LOCK}.${createHash("sha256").update(ended).digest("hex")}.takeover`;
+    await writeFile(claim, "4242\n");
+
+    assert.equal(await takeOverEndedLock(join(process.cwd(), LOCK), { text: ended }), false);
+
+    assert.equal(await readFile(LOCK, "utf8"), ended);
+    assert.equal(await readFile(claim, "utf8"), "4242\n");
+  });
+});
+
+test("a claim that an ended takeover left stops commands with the remedy to remove the lock", async () => {
+  await inProjectWithPendingTransaction(async () => {
+    const ended = await writeLock(endedProcessId());
+    await writeFile(`${LOCK}.${createHash("sha256").update(ended).digest("hex")}.takeover`, "1\n");
+    const before = await snapshotDirectory();
+
+    await assert.rejects(recoverArtifactTransaction(), (/** @type {Error} */ error) => {
+      assert.match(error.message, /kept taking it/);
+      assert.match(error.message, /If no Calavera command is running in this project, remove/);
+      return true;
+    });
+    assert.deepEqual(await snapshotDirectory(), before);
+
+    // Removing the lock, as the message says, lets the next command recover.
+    await rm(LOCK);
+    await recoverArtifactTransaction();
+    assert.equal(await exists(".agents/skills/new/SKILL.md"), false);
+    assert.equal(await exists(LOCK), false);
   });
 });
 
@@ -1038,7 +1099,7 @@ test(
   },
 );
 
-test("taking over an ended lock puts back, without hard links, a lock another command took", async (t) => {
+test("taking over an ended lock leaves, without hard links, a lock another command took", async (t) => {
   await inProject(async () => {
     await mkdir(".calavera");
     const taken = lockText(process.pid, { startedAt: new Date().toISOString() });
@@ -1351,5 +1412,171 @@ test("a .calavera that cannot be removed after the command is reported", async (
     assert.equal(warn.mock.callCount(), 1);
     assert.match(warn.mock.calls[0].arguments.join(" "), /EACCES, rmdir/);
     assert.equal(await exists(LOCK), false);
+  });
+});
+
+/**
+ * Replaces `fsPromises[name]` with `replacement` until the test ends, for the module under test as
+ * well, and returns the original.
+ *
+ * @template {"readFile" | "rename" | "rm" | "rmdir" | "writeFile"} Name
+ * @param {import("node:test").TestContext} t
+ * @param {Name} name
+ * @param {(original: (typeof fsPromises)[Name], ...args: any[]) => Promise<unknown>} replacement
+ */
+function replaceFsMethod(t, name, replacement) {
+  const original = fsPromises[name];
+  const mock = t.mock.method(fsPromises, name, (/** @type {any[]} */ ...args) =>
+    replacement(original, ...args),
+  );
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
+test("a takeover of an ended lock never lets a third command replace a running command's lock", async (t) => {
+  // Merge-gate review of #611. Command A ended and left its lock. Commands B and C both read it.
+  // B took it over and wrote its own lock, and B runs. C, still judging A's lock, must not move
+  // B's lock aside: if it does, command D can create a lock in that moment, and B and D both run.
+  // D tries to create the lock after each file operation of C's takeover, which covers every
+  // moment in which C could have moved B's lock.
+  await inProject(async (project) => {
+    await mkdir(".calavera");
+    const lockPath = join(project, LOCK);
+    const running = lockText(process.pid, { startedAt: new Date().toISOString() });
+    await writeFile(LOCK, running);
+    const dLock = `${lockPath}.d.tmp`;
+    await writeFile(dLock, lockText(process.pid, { startedAt: "2026-12-01T00:00:00.000Z" }));
+    const link = fsPromises.link;
+    let dCreated = false;
+    for (const name of /** @type {const} */ (["readFile", "rename", "rm", "writeFile"])) {
+      replaceFsMethod(t, name, async (original, ...args) => {
+        try {
+          return await /** @type {(...args: any[]) => Promise<unknown>} */ (original)(...args);
+        } finally {
+          await link(dLock, lockPath).then(
+            () => {
+              dCreated = true;
+            },
+            () => {},
+          );
+        }
+      });
+    }
+
+    const result = await takeOverEndedLock(lockPath, {
+      text: lockText(endedProcessId()),
+    }).catch((/** @type {unknown} */ error) => error);
+
+    assert.equal(dCreated, false, "D created a lock while B held one");
+    assert.equal(await fsPromises.readFile(LOCK, "utf8"), running);
+    assert.equal(result, false);
+  });
+});
+
+test("a call that a locked call leaves to run after the lock is released takes the lock itself", async () => {
+  // The chain of calls still marks the lock as held after the call that took it has released it,
+  // so a callback that the locked call scheduled must not run as if it held the lock.
+  await inProject(async () => {
+    /** @type {() => void} */
+    let markReleased = () => {};
+    const released = new Promise((resolve) => {
+      markReleased = () => resolve(undefined);
+    });
+    /** @type {Promise<boolean> | undefined} */
+    let later;
+
+    await withArtifactTransactionLock(async () => {
+      later = (async () => {
+        await released;
+        return withArtifactTransactionLock(async () => exists(LOCK));
+      })();
+    });
+    assert.equal(await exists(LOCK), false);
+    markReleased();
+
+    assert.equal(await later, true);
+    assert.equal(await exists(LOCK), false);
+  });
+});
+
+test("taking over an ended lock leaves a running command's lock in place when a write fails", async (t) => {
+  // Merge-gate review of #611: the takeover moved the lock aside, and removed it when putting it
+  // back failed, for example with ENOSPC, so a running command lost its lock.
+  await inProject(async () => {
+    await mkdir(".calavera");
+    const taken = lockText(process.pid, { startedAt: new Date().toISOString() });
+    await writeFile(LOCK, taken);
+    replaceFsMethod(t, "writeFile", async (original, ...args) => {
+      if (String(args[0]).endsWith(".tmp")) {
+        throw Object.assign(new Error("ENOSPC, write"), { code: "ENOSPC" });
+      }
+      return original(...args);
+    });
+
+    const result = await takeOverEndedLock(join(process.cwd(), LOCK), {
+      text: lockText(endedProcessId()),
+    }).catch((/** @type {unknown} */ error) => error);
+
+    assert.equal(await readFile(LOCK, "utf8").catch(() => "(no lock)"), taken);
+    assert.equal(result, false);
+    assert.deepEqual(await readdir(".calavera"), ["artifact-transaction.lock"]);
+  });
+});
+
+test("a command runs, and releases its lock, when it cannot remove the temporary file it linked", async (t) => {
+  // Merge-gate review of #611: the failure to remove the temporary file replaced the lock that had
+  // been created, so the command stopped and left a lock naming its own process.
+  await inProject(async () => {
+    const warn = t.mock.method(console, "warn", () => {});
+    replaceFsMethod(t, "rm", async (original, ...args) => {
+      if (String(args[0]).endsWith(".tmp")) {
+        throw Object.assign(new Error("EBUSY, unlink"), { code: "EBUSY" });
+      }
+      return original(...args);
+    });
+
+    const result = await withArtifactTransactionLock(async () =>
+      (await exists(LOCK)) ? "held" : "not held",
+    ).catch((/** @type {Error} */ error) => error.message);
+
+    assert.equal(result, "held");
+    assert.equal(await exists(LOCK), false);
+    const [temporary, ...others] = (await readdir(".calavera")).filter((name) =>
+      name.endsWith(".tmp"),
+    );
+    assert.equal(others.length, 0);
+    assert.equal(warn.mock.callCount(), 1);
+    const warning = warn.mock.calls[0].arguments.join(" ");
+    assert.ok(warning.includes(join(".calavera", temporary)), warning);
+    assert.match(warning, /EBUSY, unlink/);
+  });
+});
+
+test("a refusal keeps its message when the .calavera it created cannot be removed", async (t) => {
+  // Keep failures diagnosable: the cleanup failure must not hide why the command stopped.
+  await inProject(async () => {
+    failLinks(t, "EEXIST");
+    replaceFsMethod(t, "rmdir", async () => {
+      throw Object.assign(new Error("EACCES, rmdir"), { code: "EACCES" });
+    });
+
+    await assert.rejects(
+      withArtifactTransactionLock(async () => {}),
+      (/** @type {AggregateError} */ error) => {
+        assert.ok(error instanceof AggregateError, String(error));
+        assert.ok(
+          error.message.startsWith(`Calavera could not take ${LOCK}, because other Calavera`),
+          error.message,
+        );
+        assert.ok(error.message.includes("EACCES, rmdir"), error.message);
+        assert.equal(error.cause, error.errors[0]);
+        assert.match(/** @type {Error} */ (error.errors[0]).message, /kept taking it/);
+        assert.equal(/** @type {NodeJS.ErrnoException} */ (error.errors[1]).code, "EACCES");
+        return true;
+      },
+    );
   });
 });

@@ -31,13 +31,19 @@ import { snapshotDirectory } from "./project-snapshot.mjs";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const applyOptions = { json: true, noInstall: true, assumeYes: true };
-const cacheBlock =
-  "# calavera:artifact-cache:start\n.calavera/cache/\n# calavera:artifact-cache:end\n";
+// #611: the block also keeps a transaction lock that a command left, and its files, out of Git.
+const cacheLines = [
+  ".calavera/cache/",
+  ".calavera/artifact-transaction.lock",
+  ".calavera/artifact-transaction.lock.*.tmp",
+  ".calavera/artifact-transaction.lock.*.takeover",
+];
+const cacheBlock = `# calavera:artifact-cache:start\n${cacheLines.join("\n")}\n# calavera:artifact-cache:end\n`;
 const cacheChange = (/** @type {string} */ type) => ({
   path: ".gitignore",
   integration: "artifact-cache",
   type,
-  lines: [".calavera/cache/"],
+  lines: cacheLines,
 });
 
 /** @param {string[]} ids */
@@ -100,6 +106,35 @@ test("the dry run plans the cache block and says why, and writes nothing", async
   });
 });
 
+test("the cache block keeps a transaction lock that a command left, and its files, out of Git", async () => {
+  // #611: a lock that an ended command left names a process on this computer, so a committed lock
+  // would stop every command on another computer until someone removed it.
+  await inProject(undefined, async () => {
+    git(["init", "--quiet"]);
+    await applyRecipeObject(recipeWith(["skill-project-goal"]), applyOptions, registry());
+
+    const lockFiles = [
+      ".calavera/artifact-transaction.lock",
+      ".calavera/artifact-transaction.lock.4242.0b6c1f2e-5d3a-4c1e-9f7a-2b8d6e4a1c3f.tmp",
+      `.calavera/artifact-transaction.lock.${"a".repeat(64)}.takeover`,
+    ];
+    for (const path of lockFiles) await writeFile(path, "{}\n");
+
+    const untracked = git(["status", "--porcelain", "--untracked-files=all"]).split("\n");
+    assert.deepEqual(
+      untracked.filter((line) => line.includes("artifact-transaction.lock")),
+      [],
+    );
+    // The journal is not a lock file, so the block leaves it to Git.
+    await writeFile(".calavera/artifact-transaction.json", "{}\n");
+    assert.ok(
+      git(["status", "--porcelain", "--untracked-files=all"]).includes(
+        "?? .calavera/artifact-transaction.json",
+      ),
+    );
+  });
+});
+
 test("after apply, git status does not list the cache but lists the files to commit", async () => {
   await inProject(undefined, async () => {
     git(["init", "--quiet"]);
@@ -109,9 +144,7 @@ test("after apply, git status does not list the cache but lists the files to com
     assert.equal(await readFile(".gitignore", "utf8"), cacheBlock);
     assert.equal(cachePointers(applied).length, 1);
     const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-    assert.deepEqual(state.gitignoreBlocks, [
-      { integration: "artifact-cache", lines: [".calavera/cache/"] },
-    ]);
+    assert.deepEqual(state.gitignoreBlocks, [{ integration: "artifact-cache", lines: cacheLines }]);
 
     // The folders npm writes into its cache, as the #749 run found them.
     for (const folder of ["content-v2", "index-v5", "tmp"]) {
@@ -169,7 +202,7 @@ test("the block leaves with the cache, and the dry run says why", async () => {
         version: 1,
         integrations: [],
         managedFiles: [],
-        gitignoreBlocks: [{ integration: "artifact-cache", lines: [".calavera/cache/"] }],
+        gitignoreBlocks: [{ integration: "artifact-cache", lines: cacheLines }],
       })}\n`,
     );
     await writeFile("calavera.config.json", `${JSON.stringify(recipeWith([]), null, 2)}\n`);
@@ -249,7 +282,7 @@ const cachingRegistry = () => {
   };
 };
 
-const cacheRecord = { integration: "artifact-cache", lines: [".calavera/cache/"] };
+const cacheRecord = { integration: "artifact-cache", lines: cacheLines };
 const fixtureBlock = `# calavera:${fixture.id}:start\n${fixture.ignore.gitignore.join("\n")}\n# calavera:${fixture.id}:end\n`;
 const fixtureRecord = { integration: fixture.id, lines: fixture.ignore.gitignore };
 
