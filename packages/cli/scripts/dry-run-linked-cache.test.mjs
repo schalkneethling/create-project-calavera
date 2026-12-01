@@ -341,19 +341,23 @@ for (const { entry, skip, make } of CACHE_ENTRIES) {
 
 /**
  * Makes `cp` fail with `code` from the `failFrom`th copy of the project's artifact cache on, as a
- * full disk would, until the test ends. The error names `path`, when given, as Node.js errors do.
+ * full disk would, until the test ends. The error names the file it read as `path` and the file it
+ * wrote as `dest`, as the errors of Node.js's `cp` do.
  *
  * @param {import("node:test").TestContext} t
  * @param {string} code
  * @param {number} [failFrom]
- * @param {string} [path]
  */
-function failCacheCopy(t, code, failFrom = 1, path = undefined) {
+function failCacheCopy(t, code, failFrom = 1) {
   const original = fsPromises.cp;
   let copies = 0;
   t.mock.method(fsPromises, "cp", async (/** @type {string} */ source, ...rest) => {
     if (source === resolve(CACHE_PATH) && ++copies >= failFrom) {
-      throw Object.assign(new Error(`${code}: copy failed`), { code, path });
+      throw Object.assign(new Error(`${code}: copy failed`), {
+        code,
+        path: "/cache/index-v5/bucket",
+        dest: "/temporary/cache/index-v5/bucket",
+      });
     }
     return original(source, ...rest);
   });
@@ -401,20 +405,20 @@ async function assertRemoved(folders, count) {
 }
 
 /**
- * @param {string} code The code, and the path the error names, if any, as the message shows them.
+ * @param {string} code
+ * @param {string} path The path the message names.
  * @param {string} remedy
  */
-function cacheCopyError(code, remedy) {
+function cacheCopyError(code, path, remedy) {
   return (/** @type {unknown} */ error) => {
     assert.ok(error instanceof Error);
     assert.equal(error.name, "CacheCopyError");
     assert.equal(
       error.message,
-      `Calavera could not copy the artifact cache ${CACHE_PATH} into the system's temporary folder (${code}). A dry run resolves through this copy so that it never changes the cache. ${remedy}, then run the dry run again.`,
+      `Calavera could not copy the artifact cache ${CACHE_PATH} into the system's temporary folder (${code} at ${path}). A dry run resolves through this copy so that it never changes the cache. ${remedy}, then run the dry run again.`,
     );
-    const [errorCode] = code.split(" ");
-    assert.equal(/** @type {{ code?: unknown }} */ (error).code, errorCode);
-    assert.equal(/** @type {{ code?: unknown }} */ (error.cause).code, errorCode);
+    assert.equal(/** @type {{ code?: unknown }} */ (error).code, code);
+    assert.equal(/** @type {{ code?: unknown }} */ (error.cause).code, code);
     return true;
   };
 }
@@ -430,7 +434,12 @@ test("apply --dry-run stops with the cause when it cannot copy the cache to rebu
 
     await assert.rejects(
       applyRecipeObject(recipe, dryRunOptions, registry),
-      cacheCopyError("ENOSPC", "Free space in the system's temporary folder"),
+      // A full disk holds the copy, so the message names the file the copy was writing.
+      cacheCopyError(
+        "ENOSPC",
+        "/temporary/cache/index-v5/bucket",
+        "Free space in the system's temporary folder",
+      ),
     );
 
     assert.deepEqual(registry.requests, []);
@@ -454,11 +463,11 @@ test("apply --dry-run stops with the cause when it cannot copy the cache to chec
     const registry = stubRegistry(new Map());
     const folders = recordTemporaryFolders(t, "calavera-");
     // The first copy rebuilds the locked package; the second is the staging folder's check.
-    failCacheCopy(t, "EMFILE", 2, "/cache/index-v5/bucket");
+    failCacheCopy(t, "EMFILE", 2);
 
     await assert.rejects(
       applyRecipeObject(recipe, dryRunOptions, registry),
-      cacheCopyError("EMFILE at /cache/index-v5/bucket", "Fix what the error code names"),
+      cacheCopyError("EMFILE", "/cache/index-v5/bucket", "Fix what the error code names"),
     );
 
     assert.deepEqual(
@@ -472,26 +481,37 @@ test("apply --dry-run stops with the cause when it cannot copy the cache to chec
   });
 });
 
-// When the temporary folder of the check cannot be removed either, the dry run still stops with
-// the copy's failure, and the removal's failure joins it rather than replacing it.
-test("apply --dry-run stops with both failures when it cannot copy the cache to check a .calavera/.staging folder or remove its temporary folder", async (t) => {
+// Two old staging folders: the first check succeeds but its temporary folder cannot be removed,
+// and the second check cannot copy the cache. The dry run stops with the copy's failure, and the
+// folder the first check left joins it, because the plan that recorded that folder is not
+// returned.
+test("apply --dry-run stops with the copy failure and every folder an earlier .calavera/.staging check left", async (t) => {
   await inProject(async () => {
-    await installArtifact();
+    const SECOND = "skill-code-review";
+    const twoArtifacts = { ...recipe, ai: [{ id: ID }, { id: SECOND }] };
+    const releases = new Map([
+      [ID, "0.1.0"],
+      [SECOND, "0.3.0"],
+    ]);
+    await applyRecipeObject(twoArtifacts, applyOptions, stubRegistry(releases));
     await mkdir(CACHE_PATH, { recursive: true });
     await mkdir(STAGING_ROOT, { recursive: true });
-    await cp(`.calavera/packages/${ID}/0.1.0`, `${STAGING_ROOT}/${ID}`, { recursive: true });
+    for (const [id, version] of releases) {
+      await cp(`.calavera/packages/${id}/${version}`, `${STAGING_ROOT}/${id}`, { recursive: true });
+    }
     const folders = recordTemporaryFolders(t, "calavera-staging-check-");
-    failCacheCopy(t, "ENOSPC");
+    // The checks run in name order, so skill-code-review's copy succeeds and the second fails.
+    failCacheCopy(t, "ENOSPC", 2);
     const originalRm = fsPromises.rm;
     t.mock.method(fsPromises, "rm", async (/** @type {string} */ path, ...rest) => {
-      if (folders.includes(path)) throw Object.assign(new Error("EBUSY: busy"), { code: "EBUSY" });
+      if (path === folders[0]) throw Object.assign(new Error("EBUSY: busy"), { code: "EBUSY" });
       return originalRm(path, ...rest);
     });
     syncBuiltinESMExports();
 
     try {
       await assert.rejects(
-        applyRecipeObject(recipe, dryRunOptions, stubRegistry(new Map())),
+        applyRecipeObject(twoArtifacts, dryRunOptions, stubRegistry(new Map())),
         (/** @type {unknown} */ error) => {
           assert.ok(error instanceof AggregateError);
           assert.equal(/** @type {Error} */ (error.cause).name, "CacheCopyError");
@@ -499,6 +519,7 @@ test("apply --dry-run stops with both failures when it cannot copy the cache to 
             error.errors.map((/** @type {{ code?: unknown }} */ failure) => failure.code),
             ["ENOSPC", "EBUSY"],
           );
+          assert.match(error.message, new RegExp(`\\nNot removed ${folders[0]}: `));
           return true;
         },
       );
@@ -507,7 +528,7 @@ test("apply --dry-run stops with both failures when it cannot copy the cache to 
         folders.map((folder) => originalRm(folder, { recursive: true, force: true })),
       );
     }
-    assert.equal(folders.length, 1);
+    assert.equal(folders.length, 2);
   });
 });
 

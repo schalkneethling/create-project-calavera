@@ -18,7 +18,7 @@ import {
 import {
   cleanupFailures,
   createTemporaryFolder,
-  errorAfterCleanups,
+  errorWithLeftovers,
   removeTemporaryFolder,
 } from "./utils/cleanup.js";
 
@@ -48,10 +48,10 @@ const REMEDY = "Remove it yourself if you no longer need it.";
  * that locked package as Calavera rebuilds it from the artifact cache, which checks the payload
  * against the lock's `payloadHash`. Nothing in the project is written; a dry run rebuilds through
  * a copy of the cache. It never stops apply: an entry it cannot read is kept and reported with the
- * error's code. Only a dry run that cannot copy the cache throws, with a `CacheCopyError`, or with
- * an AggregateError whose cause is one when removing its temporary folder failed too, because it
- * then cannot tell whether apply, which rebuilds through the cache itself, removes the entry
- * (#1336).
+ * error's code. Only a dry run that cannot copy the cache throws, with a `CacheCopyError`, because
+ * it then cannot tell whether apply, which rebuilds through the cache itself, removes the entry
+ * (#1336). When the plan could not remove some of its temporary folders, the error is an
+ * AggregateError, from `errorWithLeftovers`, whose cause is the `CacheCopyError`.
  *
  * @param {{ dryRun: boolean, services?: import("./artifact-lifecycle.js").ArtifactServices, installedIds?: Set<string> }} options
  *   `installedIds` are the artifacts the same apply run installs and locks before this plan. Their
@@ -102,7 +102,8 @@ export async function planStagingLeftovers({ dryRun, services = {}, installedIds
     try {
       await planEntry(plan, path, lockedById.get(name), dryRun, registry);
     } catch (error) {
-      if (isCacheCopyFailure(error)) throw error;
+      // The plan is not returned then, so the folders earlier entries left go with the error.
+      if (error instanceof CacheCopyError) throw errorWithLeftovers(error, plan.cleanupFailures);
       plan.items.push(keep(path, `Calavera could not read it${codeOf(error)}.`));
     }
   }
@@ -142,9 +143,7 @@ async function planEntry(plan, path, entry, dryRun, registry) {
   try {
     await compareWithLockedPackage(plan, path, entry, temporaryRoot, dryRun, registry);
   } catch (error) {
-    // A failed removal never replaces the failure, and the dry run's stop keeps both.
-    if (error instanceof CacheCopyError)
-      throw await errorAfterCleanups(error, [removeTemporaryRoot]);
+    // A failed removal never replaces the failure; the caller reports both.
     plan.cleanupFailures.push(...(await cleanupFailures([removeTemporaryRoot])));
     throw error;
   }
@@ -198,19 +197,6 @@ async function compareWithLockedPackage(plan, path, entry, temporaryRoot, dryRun
     reason: `A copy of ${lockedPackage}, which the lock records, that an earlier release of Calavera left after restoring the package.`,
   });
   plan.expected.set(path, rebuilt);
-}
-
-/**
- * Whether `error` is a dry run's failure to copy the artifact cache, alone or with the failures to
- * remove temporary folders that `errorAfterCleanups` added to it.
- *
- * @param {unknown} error
- */
-function isCacheCopyFailure(error) {
-  return (
-    error instanceof CacheCopyError ||
-    /** @type {{ cause?: unknown }} */ (error)?.cause instanceof CacheCopyError
-  );
 }
 
 /**

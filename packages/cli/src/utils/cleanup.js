@@ -206,8 +206,15 @@ export async function makeFoldersRemovable(folder) {
  * @param {string} folder
  */
 function makeFoldersRemovableSync(folder) {
-  chmodSync(folder, 0o700);
-  for (const entry of readdirSync(folder, { withFileTypes: true })) {
+  let entries;
+  try {
+    chmodSync(folder, 0o700);
+    entries = readdirSync(folder, { withFileTypes: true });
+  } catch (error) {
+    if (/** @type {{ code?: unknown }} */ (error)?.code === "ENOENT") return;
+    throw error;
+  }
+  for (const entry of entries) {
     if (entry.isDirectory()) makeFoldersRemovableSync(join(folder, entry.name));
   }
 }

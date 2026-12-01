@@ -757,18 +757,21 @@ export async function lockedArtifactSources(recipe, dryRun = false, services = {
 /**
  * Why a dry run could not copy the artifact cache it resolves through. The dry run cannot tell what
  * apply would do then, so it stops, and `code` and `cause` keep the file-system error (#1336). The
- * message names the path the error names, a file or folder, never text from the configuration.
+ * message names the file or folder the error names, never text from the configuration: for a full
+ * disk the copy it was writing, which is in the system's temporary folder, and otherwise the entry
+ * it was reading.
  */
 export class CacheCopyError extends Error {
   /** @param {unknown} cause A Node.js file-system error, which always carries a code. */
   constructor(cause) {
-    const { code, path } = /** @type {NodeJS.ErrnoException} */ (cause);
+    const { code, path, dest } = /** @type {NodeJS.ErrnoException & { dest?: unknown }} */ (cause);
+    const named = code === "ENOSPC" && typeof dest === "string" ? dest : path;
     const remedy =
       code === "ENOSPC"
         ? "Free space in the system's temporary folder"
         : "Fix what the error code names";
     super(
-      `Calavera could not copy the artifact cache ${CACHE_PATH} into the system's temporary folder (${code}${typeof path === "string" ? ` at ${path}` : ""}). A dry run resolves through this copy so that it never changes the cache. ${remedy}, then run the dry run again.`,
+      `Calavera could not copy the artifact cache ${CACHE_PATH} into the system's temporary folder (${code}${typeof named === "string" ? ` at ${named}` : ""}). A dry run resolves through this copy so that it never changes the cache. ${remedy}, then run the dry run again.`,
       { cause },
     );
     this.name = "CacheCopyError";
