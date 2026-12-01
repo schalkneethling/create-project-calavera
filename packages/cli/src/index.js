@@ -54,6 +54,7 @@ import {
   withArtifactTransactionLock,
 } from "./artifact-lifecycle.js";
 import {
+  APPLY_PLAN_PATH,
   deleteApplyPlan,
   lockHash,
   plannedArtifacts,
@@ -2802,9 +2803,20 @@ export async function applyRecipe(options) {
 
   // ADR-0024, Decision 2: apply and update both read and write the apply plan, and a refusal of
   // it names the dry run of the command the person ran, with the recipe path they gave.
+  // The manifest choice decides which folder's plan the dry run writes, so the remedy keeps it.
   /** @param {Recipe} recipe */
   const approvalDryRun = (recipe) =>
-    calaveraCommand(recipe, options.config, [options.command ?? "apply"], ["--dry-run"]);
+    calaveraCommand(
+      recipe,
+      options.config,
+      [options.command ?? "apply"],
+      [
+        "--dry-run",
+        ...(options.manifestChoice === undefined
+          ? []
+          : ["--manifest-choice", options.manifestChoice]),
+      ],
+    );
 
   if (
     (options.command === "apply" || options.command === "update") &&
@@ -3127,7 +3139,7 @@ export async function applyRecipeObject(recipeInput, options = {}, artifactServi
   // on after such a failure, so a later step that fails names them with its own error.
   /** @type {unknown[]} */
   const leftoverFailures = [];
-  /** @type {{ files?: string[] }} */
+  /** @type {{ files?: string[], createdPackageJSON?: boolean }} */
   const rollback = {};
   try {
     return await planAndApplyRecipe(
@@ -3138,7 +3150,7 @@ export async function applyRecipeObject(recipeInput, options = {}, artifactServi
       rollback,
     );
   } catch (error) {
-    const reported = rollback.files ? errorAfterRollback(error, rollback.files) : error;
+    const reported = rollback.files ? errorAfterRollback(error, rollback) : error;
     throw errorWithLeftovers(reported, leftoverFailures);
   }
 }
@@ -3146,21 +3158,28 @@ export async function applyRecipeObject(recipeInput, options = {}, artifactServi
 /**
  * ADR-0024, Decision 3: apply rolls back an interrupted artifact transaction before its refusals,
  * so a refusal that follows can no longer say that Calavera wrote nothing. The error says first
- * that apply rolled back the transaction and which files that restored, and the refusal's own
- * "stopped before writing anything" becomes "anything else". How a rollback is reported in the
- * result belongs to #612. The refusal's cause stays the error's cause, for diagnostics.
+ * that apply rolled back the transaction and which files that restored, and, under create-here,
+ * that apply then created package.json, and the refusal's own "stopped before writing anything"
+ * becomes "anything else". How a rollback is reported in the result belongs to #612. The refusal
+ * stays the cause, with its code and any errors it aggregates, for diagnostics; its message is
+ * rewritten the same way, so the error chain does not repeat the claim it replaces.
  *
  * @param {unknown} error
- * @param {string[]} files The project paths the rollback restored.
+ * @param {{ files?: string[], createdPackageJSON?: boolean }} rollback What apply restored, and
+ *   whether it created package.json after that.
  */
-function errorAfterRollback(error, files) {
-  const message = (error instanceof Error ? error.message : String(error))
-    .replaceAll("stopped before writing anything", "then stopped before writing anything else")
-    .replaceAll("stop before writing anything", "stop before writing anything else");
-  return new Error(
-    `Apply first rolled back an interrupted artifact transaction${files.length > 0 ? `, which restored ${files.join(", ")}` : ""}. ${message}`,
-    { cause: error instanceof Error ? error.cause : undefined },
-  );
+function errorAfterRollback(error, { files = [], createdPackageJSON = false }) {
+  /** @param {string} text */
+  const rewrite = (text) =>
+    text
+      .replaceAll("stopped before writing anything", "then stopped before writing anything else")
+      .replaceAll("stop before writing anything", "stop before writing anything else");
+  const restored = files.length > 0 ? `, which restored ${files.join(", ")}` : "";
+  const created = createdPackageJSON ? ", and then created package.json" : "";
+  const prefix = `Apply first rolled back an interrupted artifact transaction${restored}${created}.`;
+  if (!(error instanceof Error)) return new Error(`${prefix} ${rewrite(String(error))}`);
+  error.message = rewrite(error.message);
+  return new Error(`${prefix} ${error.message}`, { cause: error });
 }
 
 /**
@@ -3169,8 +3188,8 @@ function errorAfterRollback(error, files) {
  * @param {ArtifactServices} artifactServices
  * @param {unknown[]} leftoverFailures Receives each failure to remove a temporary folder after the
  *   last planning step.
- * @param {{ files?: string[] }} rollback Receives the files apply restored when it rolled back an
- *   interrupted artifact transaction.
+ * @param {{ files?: string[], createdPackageJSON?: boolean }} rollback Receives the files apply restored when it rolled back an
+ *   interrupted artifact transaction, and whether apply then created package.json under create-here.
  * @returns {Promise<ApplyResult>}
  */
 async function planAndApplyRecipe(
@@ -3487,6 +3506,8 @@ async function applyRecipeHere(
   // already exists. So the state records the text init wrote as soon as init has written it, which
   // covers a format that fails, and then the formatted text.
   if (createsPackageJSON && !applyOptions.dryRun) {
+    // A refusal after a rollback names this write too (ADR-0024, Decision 3).
+    rollback.createdPackageJSON = true;
     await mkdir(".calavera", { recursive: true });
     await recordCreatedPackageJSON(
       previousState,
@@ -4069,7 +4090,23 @@ async function readApplyPlanForRecipe(recipe, applyOptions) {
     };
   }
 
-  const onDisk = await readPlanOnDisk();
+  /** @type {TemporaryFolderLeftover[]} */
+  const readProblems = [];
+  /** @type {import("./apply-plan.js").PlanOnDisk} */
+  let onDisk;
+  try {
+    onDisk = await readPlanOnDisk();
+  } catch (error) {
+    // A recipe that selects no artifact never stops on a plan (ADR-0024, Decision 3), so a plan it
+    // cannot read is reported as a leftover and kept.
+    if (selectsArtifact) throw error;
+    onDisk = { kind: "missing" };
+    const code = /** @type {{ code?: unknown }} */ (error)?.code;
+    readProblems.push({
+      path: resolve(APPLY_PLAN_PATH),
+      reason: `Calavera could not read the plan an earlier dry run wrote${typeof code === "string" ? ` (${code})` : ""}, so it left it in place. Nothing uses it once apply has run, so remove it yourself.`,
+    });
+  }
   const approved = selectsArtifact
     ? plannedArtifacts(onDisk, {
         ...expected,
@@ -4082,7 +4119,10 @@ async function readApplyPlanForRecipe(recipe, applyOptions) {
     const { removedPath, leftovers } = await deleteApplyPlan(onDisk);
     // A plan apply installed from is consumed; one an apply without artifacts deletes is removed.
     const field = selectsArtifact ? "consumedPlanPath" : "removedPlanPath";
-    return { ...(removedPath === undefined ? {} : { [field]: removedPath }), leftovers };
+    return {
+      ...(removedPath === undefined ? {} : { [field]: removedPath }),
+      leftovers: [...readProblems, ...leftovers],
+    };
   };
   return {
     approved: /** @type {ArtifactLockEntry[] | undefined} */ (approved),

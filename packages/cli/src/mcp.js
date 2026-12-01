@@ -214,6 +214,12 @@ const toolConfigs = {
           .describe(
             "Selected artifacts without a lock entry, which apply installs and locks before it applies the recipe.",
           ),
+        planPath: z
+          .string()
+          .optional()
+          .describe(
+            "The absolute path of .calavera/apply-plan.json, the one file the dry run wrote, which records the artifact versions apply_recipe installs; present only when the recipe selects an artifact.",
+          ),
       }),
     }),
     annotations: toolAnnotations.dryRun,

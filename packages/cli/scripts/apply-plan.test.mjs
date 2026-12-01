@@ -564,6 +564,60 @@ test("apply_recipe that rolls back a transaction and then stops says that it rol
   });
 });
 
+test("a refusal after a rollback keeps the refusal, with its code, as its cause", async (t) => {
+  await inProject(async () => {
+    const registry = movingRegistry(new Map([["skill-code-review", "0.3.0"]]));
+    const recipe = recipeWith(["skill-code-review"]);
+    await callMcpTool("dry_run_apply", { recipe }, registry);
+    const restore = leaveTransactionPending(t);
+    await assert.rejects(() => callMcpTool("apply_recipe", { recipe, noInstall: true }, registry));
+    restore();
+    registry.pinned.integrity = CHANGED_INTEGRITY;
+
+    await assert.rejects(
+      () => callMcpTool("apply_recipe", { recipe, noInstall: true }, registry),
+      (/** @type {Error} */ error) => {
+        assert.match(error.message, /^Apply first rolled back an interrupted artifact transaction/);
+        // The install step's wrapper, then the integrity refusal with its code (#1364).
+        const causes = [];
+        for (let cause = error.cause; cause instanceof Error; cause = cause.cause)
+          causes.push(cause);
+        assert.ok(
+          causes.some((cause) => /** @type {{ code?: string }} */ (cause).code === "EINTEGRITY"),
+          "the refusal's code stays reachable",
+        );
+        return true;
+      },
+    );
+  });
+});
+
+test("a plan an apply without artifacts cannot read is reported as a leftover and kept, and never stops it", async () => {
+  await inProject(async (project) => {
+    const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
+    await callMcpTool("dry_run_apply", { recipe: recipeWith([GOAL]) }, registry);
+    await fsPromises.chmod(APPLY_PLAN_PATH, 0o000);
+    try {
+      const applied = await callMcpTool(
+        "apply_recipe",
+        { recipe: recipeWith([]), noInstall: true },
+        registry,
+      );
+      assert.equal(applied.result.removedPlanPath, undefined);
+      assert.deepEqual(
+        applied.result.temporaryFolderLeftovers.map(({ path }) => path),
+        [join(project, APPLY_PLAN_PATH)],
+      );
+      assert.match(
+        applied.result.temporaryFolderLeftovers[0].reason,
+        /could not read the plan an earlier dry run wrote \(EACCES\)/,
+      );
+    } finally {
+      await fsPromises.chmod(APPLY_PLAN_PATH, 0o644);
+    }
+  });
+});
+
 /**
  * Makes writing the plan's temporary file fail.
  *
@@ -724,6 +778,45 @@ test("dry_run_apply with create-here writes its plan in the working directory, a
     ]);
     assert.equal(applied.result.consumedPlanPath, undefined);
     assert.deepEqual(await readFile(join(working, APPLY_PLAN_PATH)), plan);
+  } finally {
+    process.chdir(originalDirectory);
+  }
+});
+
+test("dry_run_apply with apply-at-ancestor writes its plan in the ancestor, and apply_recipe there installs from it", async () => {
+  await using fixture = await createTemporaryFixture("apply-plan-at-ancestor", {
+    "package.json": json(plainViteManifest),
+  });
+  const working = join(fixture.root, "sub");
+  await mkdir(working);
+  await mkdir(join(fixture.root, ".git"));
+  const originalDirectory = process.cwd();
+  process.chdir(working);
+  try {
+    const releases = new Map([[GOAL, "0.1.0"]]);
+    const registry = movingRegistry(releases);
+    const recipe = recipeWith([GOAL]);
+
+    const preview = await callMcpTool(
+      "dry_run_apply",
+      { recipe, manifestChoice: "apply-at-ancestor" },
+      registry,
+    );
+    assert.equal(preview.result.planPath, join(fixture.root, APPLY_PLAN_PATH));
+    assert.equal(await exists(join(working, ".calavera")), false);
+
+    releases.set(GOAL, "0.2.0");
+    const applied = await callMcpTool(
+      "apply_recipe",
+      { recipe, manifestChoice: "apply-at-ancestor", noInstall: true },
+      registry,
+    );
+
+    assert.deepEqual(idsAndVersions(applied.result.autoInstalledArtifacts), [
+      { id: GOAL, version: "0.1.0" },
+    ]);
+    assert.equal(applied.result.consumedPlanPath, join(fixture.root, APPLY_PLAN_PATH));
+    assert.equal(await exists(join(fixture.root, APPLY_PLAN_PATH)), false);
   } finally {
     process.chdir(originalDirectory);
   }
