@@ -9,6 +9,7 @@ import { join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { containedProjectWriter } from "../src/contained-project-writer.js";
 import { callMcpTool } from "../src/mcp.js";
 import { textHash } from "../src/utils/hash.js";
 import { writeMcpServersJsonConfig } from "../src/utils/mcp-config.js";
@@ -260,6 +261,7 @@ async function runFlow({ directory, integrations, quality, guard }, root) {
       false,
       [],
       () => loadProjectFormatter(project, "managed"),
+      containedProjectWriter(),
     ),
   );
   const before = await snapshotTree(root);

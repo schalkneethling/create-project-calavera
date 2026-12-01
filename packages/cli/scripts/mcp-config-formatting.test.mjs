@@ -13,6 +13,7 @@ import {
   writeOpenCodeMcpConfig,
 } from "../src/utils/mcp-config.js";
 import { loadProjectFormatter } from "../src/utils/project-formatter.js";
+import { directProjectWriter } from "../src/utils/project-writer.js";
 import { createTemporaryFixture, writeVitePlusFormatter } from "./vite-plus-fixtures.mjs";
 
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
@@ -55,7 +56,15 @@ async function inVitePlusProject(callback) {
 async function writeEntry(path, calavera, load) {
   /** @type {import("../src/utils/mcp-config.js").McpConfigChange[]} */
   const changes = [];
-  const action = await writeMcpServersJsonConfig(path, calavera, entries, false, changes, load);
+  const action = await writeMcpServersJsonConfig(
+    path,
+    calavera,
+    entries,
+    false,
+    changes,
+    load,
+    directProjectWriter,
+  );
   return { action, changes };
 }
 
@@ -143,6 +152,7 @@ test("a formatted opencode.json stays formatted when the entry moves from mcp to
       false,
       changes,
       load,
+      directProjectWriter,
     );
     const after = await readFile("opencode.json", "utf8");
 

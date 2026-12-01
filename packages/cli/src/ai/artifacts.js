@@ -1,14 +1,16 @@
 // @ts-check
-import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 
 import { fileExists } from "../utils/fs.js";
 import { isNotEmptyString } from "../utils/guards.js";
 import { collectFiles, hashDirectory, hashFile, textHash } from "../utils/hash.js";
+import { ProjectWriteRefusal, directProjectWriter } from "../utils/project-writer.js";
 import { normalizeAiItems } from "./recipe-items.js";
 
 /**
  * @typedef {import("../state.js").CalaveraState} CalaveraState
+ * @typedef {import("../utils/project-writer.js").ProjectWriter} ProjectWriter
  *
  * @typedef {"skill" | "hook" | "agent"} AiArtifactType
  *
@@ -549,35 +551,32 @@ function stateAiArtifactForPath(state, path) {
  *
  * @param {string} source
  * @param {string} target
+ * @param {ProjectWriter} writer
  */
-async function copySkillDirectory(source, target) {
-  // Created up front, as `cp` did, so a skill without files still installs as a directory.
-  await mkdir(target, { recursive: true });
+async function copySkillDirectory(source, target, writer) {
+  // Created again up front, as `cp` did, so a skill without files still installs as a directory.
+  await writer.replaceFolder(target);
   for (const file of await collectFiles(source)) {
-    const destination = join(target, relative(source, file));
-    await mkdir(dirname(destination), { recursive: true });
-    await copyFile(file, destination);
+    await writer.copyFile(file, join(target, relative(source, file)));
   }
 }
 
 /**
  * @param {ResolvedAiArtifact} artifact
- * @param {string} [outputRoot]
+ * @param {string | undefined} outputRoot
+ * @param {ProjectWriter} writer
  */
-async function copyAiArtifact(artifact, outputRoot) {
+async function copyAiArtifact(artifact, outputRoot, writer) {
   const installPath = outputRoot ? resolve(outputRoot, artifact.path) : resolve(artifact.path);
 
   if (artifact.type === "skill") {
-    await rm(installPath, { force: true, recursive: true });
-    await copySkillDirectory(artifact.sourcePath, installPath);
+    await copySkillDirectory(artifact.sourcePath, installPath, writer);
     return;
   }
 
-  await mkdir(dirname(installPath), { recursive: true });
-
   if (artifact.type === "hook") {
-    await writeFile(installPath, await readFile(join(artifact.sourcePath, "hook.mjs")));
-    await writeFile(
+    await writer.writeFile(installPath, await readFile(join(artifact.sourcePath, "hook.mjs")));
+    await writer.writeFile(
       hookSettingsInstallPath(installPath),
       await readFile(join(artifact.sourcePath, "settings-fragment.json")),
     );
@@ -586,11 +585,14 @@ async function copyAiArtifact(artifact, outputRoot) {
   }
 
   if (isCodexAgentArtifact(artifact)) {
-    await writeFile(installPath, createCodexAgentToml(await readFile(artifact.sourcePath, "utf8")));
+    await writer.writeFile(
+      installPath,
+      createCodexAgentToml(await readFile(artifact.sourcePath, "utf8")),
+    );
     return;
   }
 
-  await writeFile(installPath, await readFile(artifact.sourcePath));
+  await writer.writeFile(installPath, await readFile(artifact.sourcePath));
 }
 
 /**
@@ -633,12 +635,15 @@ async function assertSafeAiWrite(artifact, path, sourceHash, previousState) {
 
 /**
  * @param {{ ai?: unknown }} recipe
- * @param {{ dryRun: boolean, outputRoot?: string }} options
+ * @param {{ dryRun: boolean, outputRoot?: string, writer?: ProjectWriter }} options `writer`
+ *   writes the files, `directProjectWriter` unless the caller checks each write itself, as the
+ *   agent bootstrap does (review of #1432).
  * @param {CalaveraState} previousState
  * @returns {Promise<{ artifacts: AiArtifactState[], changes: AiChange[], pointers: string[] }>}
  */
 export async function buildAiApplyResult(recipe, options, previousState, sourcePaths = new Map()) {
   const artifacts = resolveAiArtifacts(recipe, sourcePaths);
+  const writer = options.writer ?? directProjectWriter;
   const codeRabbitPlan = artifacts.some(({ type }) => type === "skill")
     ? await planCodeRabbitSkillConfig()
     : undefined;
@@ -690,7 +695,7 @@ export async function buildAiApplyResult(recipe, options, previousState, sourceP
     }
 
     if (needsWrite && !options.dryRun) {
-      await copyAiArtifact(artifact, options.outputRoot);
+      await copyAiArtifact(artifact, options.outputRoot, writer);
     }
 
     if (artifact.type === "skill") {
@@ -727,9 +732,10 @@ export async function buildAiApplyResult(recipe, options, previousState, sourceP
         ? resolve(options.outputRoot, CODE_RABBIT_CONFIG_PATH)
         : resolve(CODE_RABBIT_CONFIG_PATH);
       try {
-        await mkdir(dirname(configPath), { recursive: true });
-        await writeFile(configPath, codeRabbitPlan.contents);
+        await writer.writeFile(configPath, codeRabbitPlan.contents);
       } catch (error) {
+        // The writer's own refusal already names the file and what the run wrote before it.
+        if (error instanceof ProjectWriteRefusal) throw error;
         // A file system error names the path and the code, never the file's text (#1083).
         const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "unknown error";
         throw new Error(`Cannot update ${CODE_RABBIT_CONFIG_PATH}: cannot write it (${code}).`, {

@@ -7,7 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { refuseFileLinksOutsideProject } from "../src/project-file-links.js";
+import {
+  refuseFileLinksOutsideProject,
+  refuseLinksInsideReplacedFolder,
+} from "../src/project-file-links.js";
 
 /**
  * Runs `callback` in a new project folder, with a separate folder outside it, then restores the
@@ -318,8 +321,9 @@ test("an unreachable link keeps the file system's error as the cause", async () 
       assert.equal(/** @type {NodeJS.ErrnoException} */ (error).code, "ENOENT");
       const cause = /** @type {NodeJS.ErrnoException} */ (error.cause);
       assert.equal(cause.code, "ENOENT");
-      assert.equal(cause.syscall, "realpath");
-      assert.equal(cause.path, `${project}/docs/missing/`);
+      // The walk stops at the first missing folder on the way, as the write would.
+      assert.equal(cause.syscall, "lstat");
+      assert.equal(cause.path, join(project, "docs"));
       return true;
     });
   });
@@ -465,3 +469,226 @@ test(
     });
   },
 );
+
+/**
+ * The message that refuses the link `link`, whose chain leads to or through `through`, a path the
+ * run writes itself.
+ *
+ * @param {string} link
+ * @param {string} through
+ */
+function through(link, through) {
+  return `Calavera does not write through the symbolic link ${link}, because it leads to or through ${through}, which this run writes or creates too, so the run's own writes could change where ${link} leads. Replace ${link} with a real file, or point it at a file that the run does not write, then run the command again.`;
+}
+
+// Review of #1432: with `replacedFolders`, the files are every file the run writes, and a link
+// whose chain an earlier write of the run could change is refused.
+test("a link to another file the run writes is refused only when the whole run is checked", async () => {
+  await inProject(async ({ project }) => {
+    await symlink(".coderabbit.yaml", join(project, "AGENTS.md"));
+    await refuseFileLinksOutsideProject(["AGENTS.md", ".coderabbit.yaml"]);
+    await assert.rejects(
+      refuseFileLinksOutsideProject(["AGENTS.md", ".coderabbit.yaml"], { replacedFolders: [] }),
+      { message: through("AGENTS.md", ".coderabbit.yaml") },
+    );
+  });
+});
+
+test("a link to a file the run does not write is followed when the whole run is checked", async () => {
+  await inProject(async ({ project }) => {
+    await writeFile(join(project, "CLAUDE.md"), "# Guidance\n");
+    await symlink("CLAUDE.md", join(project, "AGENTS.md"));
+    await refuseFileLinksOutsideProject(["AGENTS.md", ".calavera/state.json"], {
+      replacedFolders: [".agents/skills/calavera"],
+    });
+  });
+});
+
+test("two links that lead to the same file are refused", async () => {
+  await inProject(async ({ project }) => {
+    await writeFile(join(project, "CLAUDE.md"), "# Guidance\n");
+    await symlink("CLAUDE.md", join(project, "AGENTS.md"));
+    await symlink("CLAUDE.md", join(project, ".mcp.json"));
+    await assert.rejects(
+      refuseFileLinksOutsideProject(["AGENTS.md", ".mcp.json"], { replacedFolders: [] }),
+      { message: through("AGENTS.md", "CLAUDE.md") },
+    );
+  });
+});
+
+test("a link that passes another link the run writes is refused", async () => {
+  await inProject(async ({ project }) => {
+    await writeFile(join(project, "CLAUDE.md"), "# Guidance\n");
+    await symlink("CLAUDE.md", join(project, "AGENTS.md"));
+    await symlink("AGENTS.md", join(project, "AGENTS.calavera.md"));
+    await assert.rejects(
+      refuseFileLinksOutsideProject(["AGENTS.calavera.md", "AGENTS.md"], { replacedFolders: [] }),
+      { message: through("AGENTS.calavera.md", "AGENTS.md") },
+    );
+  });
+});
+
+test("a link into, through, or to a replaced folder is refused", async () => {
+  await inProject(async ({ project }) => {
+    const skill = join(project, ".agents", "skills", "calavera");
+    await mkdir(join(skill, "agents"), { recursive: true });
+    await mkdir(join(project, ".calavera"));
+    for (const target of [
+      "../.agents/skills/calavera/notes.md",
+      "../.agents/skills/calavera/agents/../../../../state.json",
+      "../.agents/skills/calavera",
+    ]) {
+      await rm(join(project, ".calavera", "state.json"), { force: true });
+      await symlink(target, join(project, ".calavera", "state.json"));
+      await assert.rejects(
+        refuseFileLinksOutsideProject([".calavera/state.json"], {
+          replacedFolders: [".agents/skills/calavera"],
+        }),
+        // The last target is a folder, which is refused first, as a link to a folder is.
+        target.endsWith("calavera")
+          ? { message: /is not a regular file/ }
+          : { message: through(".calavera/state.json", ".agents/skills/calavera") },
+        target,
+      );
+    }
+  });
+});
+
+test("a folder beside a replaced folder whose name starts the same is not refused", async () => {
+  await inProject(async ({ project }) => {
+    await mkdir(join(project, ".agents", "skills", "calavera-notes"), { recursive: true });
+    await symlink(".agents/skills/calavera-notes/AGENTS.md", join(project, "AGENTS.md"));
+    await refuseFileLinksOutsideProject(["AGENTS.md"], {
+      replacedFolders: [".agents/skills/calavera"],
+    });
+  });
+});
+
+// macOS finds the same entry under any letter case, so the spelling does not hide the file.
+test("a link to another file the run writes is refused in any letter case", async () => {
+  await inProject(async ({ project }) => {
+    await symlink(".CodeRabbit.yaml", join(project, "AGENTS.md"));
+    await assert.rejects(
+      refuseFileLinksOutsideProject(["AGENTS.md", ".coderabbit.yaml"], { replacedFolders: [] }),
+      { message: through("AGENTS.md", ".coderabbit.yaml") },
+    );
+  });
+});
+
+test("a link that the walk follows records the folders a `..` reaches", async () => {
+  await inProject(async ({ project }) => {
+    await mkdir(join(project, ".agents", "skills", "calavera", "agents"), { recursive: true });
+    await mkdir(join(project, "deep", "1"), { recursive: true });
+    await symlink(
+      "../../../../deep/1",
+      join(project, ".agents", "skills", "calavera", "agents", "x"),
+    );
+    // `x/..` is deep, reached through a link inside the replaced folder.
+    await symlink(".agents/skills/calavera/agents/x/../AGENTS.md", join(project, "AGENTS.md"));
+    await assert.rejects(
+      refuseFileLinksOutsideProject(["AGENTS.md"], {
+        replacedFolders: [".agents/skills/calavera"],
+      }),
+      { message: through("AGENTS.md", ".agents/skills/calavera") },
+    );
+  });
+});
+
+test("a replaced folder that holds no link, or does not exist, is not refused", async () => {
+  await inProject(async ({ project }) => {
+    await refuseLinksInsideReplacedFolder(".agents/skills/calavera");
+    await mkdir(join(project, ".agents", "skills", "calavera", "agents"), { recursive: true });
+    await writeFile(join(project, ".agents", "skills", "calavera", "agents", "openai.yaml"), "a\n");
+    await refuseLinksInsideReplacedFolder(".agents/skills/calavera");
+  });
+});
+
+test("a link anywhere inside a replaced folder is refused", async () => {
+  await inProject(async ({ project, outside }) => {
+    const agents = join(project, ".agents", "skills", "calavera", "agents");
+    await mkdir(agents, { recursive: true });
+    await symlink(outside, join(agents, "deep"));
+    await assert.rejects(refuseLinksInsideReplacedFolder(".agents/skills/calavera"), {
+      message:
+        "Calavera does not replace .agents/skills/calavera while it holds the symbolic link .agents/skills/calavera/agents/deep, because the copy removes that link, so a path through it would lead somewhere else partway through the run. Remove .agents/skills/calavera/agents/deep, then run the command again.",
+    });
+  });
+});
+
+test("an error other than a missing replaced folder is not hidden", async () => {
+  await inProject(async ({ project }) => {
+    await mkdir(join(project, ".agents", "skills"), { recursive: true });
+    await writeFile(join(project, ".agents", "skills", "calavera"), "a file\n");
+    await assert.rejects(refuseLinksInsideReplacedFolder(".agents/skills/calavera"), {
+      code: "ENOTDIR",
+    });
+  });
+});
+
+// A file the run only reads may link outside the project, but not to or through a path the run
+// writes, because its text decides what the run writes.
+test("a link among the files the run reads is refused only when it passes a path the run writes", async () => {
+  await inProject(async ({ project, outside }) => {
+    await writeFile(join(outside, "AGENTS.md"), "# Root guidance\n");
+    await symlink(join(outside, "AGENTS.md"), join(project, "AGENTS.md"));
+    await symlink(join(outside, "missing", "x.md"), join(project, "AGENTS.calavera.md"));
+    const options = { replacedFolders: [], readFiles: ["AGENTS.md", "AGENTS.calavera.md"] };
+    await refuseFileLinksOutsideProject([".coderabbit.yaml"], options);
+
+    await rm(join(project, "AGENTS.md"));
+    await symlink(".coderabbit.yaml", join(project, "AGENTS.md"));
+    await assert.rejects(refuseFileLinksOutsideProject([".coderabbit.yaml"], options), {
+      message: through("AGENTS.md", ".coderabbit.yaml"),
+    });
+    // A file the run reads that is not a link, or is missing, holds no chain to check.
+    await writeFile(join(project, "CLAUDE.md"), "# Guidance\n");
+    await refuseFileLinksOutsideProject([".calavera/state.json"], {
+      replacedFolders: [],
+      readFiles: ["CLAUDE.md", "missing.md"],
+    });
+    // Without `replacedFolders`, only the files the run writes are checked.
+    await refuseFileLinksOutsideProject([".coderabbit.yaml"], { readFiles: ["AGENTS.md"] });
+  });
+});
+
+// A folder that the run creates on the way to a file it writes is a folder once the run has
+// created it, so a link that leads to one is refused, but a chain may pass through one.
+test("a link to a folder the run creates is refused, and a chain through one is followed", async () => {
+  await inProject(async ({ project }) => {
+    await mkdir(join(project, ".agents", "docs"), { recursive: true });
+    await symlink(".agents/calavera", join(project, "AGENTS.md"));
+    const options = { replacedFolders: [".agents/skills/calavera"] };
+    await assert.rejects(
+      refuseFileLinksOutsideProject(["AGENTS.md", ".agents/calavera/mcp.md"], options),
+      { message: through("AGENTS.md", ".agents/calavera") },
+    );
+    // .agents exists, so a link to it is refused as a folder; .agents/skills does not yet.
+    for (const folder of [".agents/skills"]) {
+      await rm(join(project, "AGENTS.md"));
+      await symlink(folder, join(project, "AGENTS.md"));
+      await assert.rejects(refuseFileLinksOutsideProject(["AGENTS.md"], options), {
+        message: through("AGENTS.md", folder),
+      });
+    }
+    await rm(join(project, "AGENTS.md"));
+    await symlink(".agents/docs/AGENTS.md", join(project, "AGENTS.md"));
+    await refuseFileLinksOutsideProject(["AGENTS.md", ".agents/calavera/mcp.md"], options);
+  });
+});
+
+test("a file the run writes that is a folder is refused only when the whole run is checked", async () => {
+  await inProject(async ({ project }) => {
+    await mkdir(join(project, ".agents", "calavera", "mcp.md"), { recursive: true });
+    await writeFile(join(project, "AGENTS.md"), "# Guidance\n");
+    await refuseFileLinksOutsideProject([".agents/calavera/mcp.md"]);
+    await assert.rejects(
+      refuseFileLinksOutsideProject(["AGENTS.md", ".agents/calavera/mcp.md"], {
+        replacedFolders: [],
+      }),
+      {
+        message:
+          "Calavera cannot write .agents/calavera/mcp.md, because it is not a regular file. Move it away, then run the command again.",
+      },
+    );
+  });
+});

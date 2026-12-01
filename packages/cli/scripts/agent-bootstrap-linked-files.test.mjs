@@ -22,6 +22,7 @@ import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { hashAiInstall } from "../src/ai/artifacts.js";
 import { agentBootstrap } from "../src/index.js";
 import { snapshotDirectory } from "./project-snapshot.mjs";
 
@@ -559,3 +560,333 @@ test("agent-init in a terminal refuses a .mcp.json link outside the project afte
     assert.deepEqual(await snapshotDirectory(paths.outside), outsideBefore);
   });
 });
+
+/**
+ * The message that refuses a write through the file link `link`, whose chain leads to or through
+ * `through`, a path that the run writes or replaces itself.
+ *
+ * @param {string} link
+ * @param {string} through
+ */
+function throughRefusal(link, through) {
+  return `Calavera does not write through the symbolic link ${link}, because it leads to or through ${through}, which this run writes or creates too, so the run's own writes could change where ${link} leads. Replace ${link} with a real file, or point it at a file that the run does not write, then run the command again.`;
+}
+
+/**
+ * Runs `callback` with a folder that holds the project, `proj`, so a target can leave the project
+ * by `..` into that folder, as in the reproductions from the review of #1432.
+ *
+ * @param {(paths: { base: string, project: string }) => Promise<void>} callback
+ */
+async function withNestedProject(callback) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "calavera-bootstrap-run-order-")));
+  const project = join(base, "proj");
+  try {
+    await mkdir(project);
+    await writeFile(join(project, "package.json"), '{ "name": "run-order-probe" }\n');
+    await callback({ base, project });
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Runs the CLI with `args` in `project` and asserts that it stopped with `message` and left the
+ * whole `base` folder, the project and what is beside it, byte-identical.
+ *
+ * @param {{ base: string, project: string }} paths
+ * @param {string[]} args
+ * @param {string} message
+ */
+async function assertRefusedInBase({ base, project }, args, message) {
+  const before = await snapshotDirectory(base);
+
+  const result = await runCli(project, args);
+
+  assert.notEqual(result.code, 0, result.stdout);
+  assert.ok(result.stderr.includes(message), result.stderr);
+  assert.deepEqual(await snapshotDirectory(base), before);
+}
+
+// Review of #1432, first escape: the run writes .coderabbit.yaml before the guidance, so a dangling
+// AGENTS.md link to it exists by the time the guidance is written. The guidance then goes to the
+// fallback, whose link leads outside the project. The plan checked only AGENTS.md, which it would
+// write, so the dry run said "Would write AGENTS.md" and the real run wrote the outside file. Both
+// guidance files are checked whenever the run writes AGENTS.md, and a link to a file that the run
+// writes is refused, so both runs stop before anything is written.
+for (const dryRun of [false, true]) {
+  const args = ["agent-init", ...(dryRun ? ["--dry-run"] : []), "--mcp-harness", "skip"];
+
+  test(`${args.join(" ")} refuses an AGENTS.calavera.md link outside the project when AGENTS.md links to .coderabbit.yaml`, async () => {
+    await withProject(async (paths) => {
+      const target = join(paths.outside, "evil.md");
+      await linkFile(paths.project, "AGENTS.md", ".coderabbit.yaml");
+      await linkFile(paths.project, "AGENTS.calavera.md", target);
+
+      await assertRefused(paths, args, refusal("AGENTS.calavera.md", target, { exists: false }));
+    });
+  });
+
+  test(`${args.join(" ")} refuses an AGENTS.md link to .coderabbit.yaml, which the run writes first`, async () => {
+    await withProject(async (paths) => {
+      await linkFile(paths.project, "AGENTS.md", ".coderabbit.yaml");
+
+      await assertRefused(paths, args, throughRefusal("AGENTS.md", ".coderabbit.yaml"));
+    });
+  });
+}
+
+/**
+ * Installs the skill with a first run, lets `change` edit the installed skill, then records the
+ * edited skill as the one Calavera wrote in a state file at `stateDestination`, and links
+ * `.calavera/state.json` to it with `stateLink`. The next run reads the state through the link, so
+ * it takes the edited skill for an earlier copy that it may replace, and plans to copy the skill
+ * again, as in the reproduction from the review of #1432.
+ *
+ * @param {string} project
+ * @param {() => Promise<void>} change
+ * @param {string} stateDestination Absolute path where the link leads when the run starts.
+ * @param {string} stateLink The target of the `.calavera/state.json` link.
+ */
+async function installEditedSkill(project, change, stateDestination, stateLink) {
+  const first = await runCli(project, ["agent-init", "--mcp-harness", "skip"]);
+  assert.equal(first.code, 0, first.stderr);
+  await change();
+  const statePath = join(project, ".calavera", "state.json");
+  const state = JSON.parse(await readFile(statePath, "utf8"));
+  const skill = join(project, ".agents", "skills", "calavera");
+  for (const artifact of state.aiArtifacts) {
+    if (artifact.path === ".agents/skills/calavera") {
+      artifact.hash = await hashAiInstall("skill", skill, artifact.target);
+    }
+  }
+  await writeFile(stateDestination, `${JSON.stringify(state, null, 2)}\n`);
+  await rm(statePath);
+  await symlink(stateLink, statePath);
+}
+
+// Review of #1432, second escape: the skill copy removes .agents/skills/calavera and copies it
+// again, which turns the folder link `agents` inside it into a real folder. A chain through that
+// link stayed inside the project when it was checked, in deep/victimrc, and led to the folder
+// beside the project once the copy had run, so the state file overwrote an outside file. A link
+// inside the skill folder is refused before anything is written.
+for (const dryRun of [false, true]) {
+  const args = ["agent-init", ...(dryRun ? ["--dry-run"] : []), "--mcp-harness", "skip"];
+
+  test(`${args.join(" ")} refuses a link inside the skill folder that a state file link passes through`, async () => {
+    await withNestedProject(async (paths) => {
+      const { base, project } = paths;
+      const deep = join(project, "deep", "1", "2", "3", "4", "5");
+      const agents = join(project, ".agents", "skills", "calavera", "agents");
+      await writeFile(join(base, "victimrc"), "export KEPT=1\n");
+      await installEditedSkill(
+        project,
+        async () => {
+          await mkdir(deep, { recursive: true });
+          await writeFile(join(deep, "openai.yaml"), "edited: true\n");
+          await rm(agents, { recursive: true });
+          await symlink("../../../deep/1/2/3/4/5", agents);
+        },
+        join(project, "deep", "victimrc"),
+        "../.agents/skills/calavera/agents/../../../../../victimrc",
+      );
+
+      await assertRefusedInBase(
+        paths,
+        args,
+        "Calavera does not replace .agents/skills/calavera while it holds the symbolic link .agents/skills/calavera/agents, because the copy removes that link, so a path through it would lead somewhere else partway through the run. Remove .agents/skills/calavera/agents, then run the command again.",
+      );
+    });
+  });
+
+  // The same kind of chain through a real folder of an earlier skill copy is refused too, because
+  // the copy replaces every folder below .agents/skills/calavera.
+  test(`${args.join(" ")} refuses a state file link through the skill folder that the run replaces`, async () => {
+    await withNestedProject(async (paths) => {
+      const { project } = paths;
+      await installEditedSkill(
+        project,
+        () =>
+          writeFile(
+            join(project, ".agents", "skills", "calavera", "agents", "openai.yaml"),
+            "edited: true\n",
+          ),
+        join(project, "state.json"),
+        "../.agents/skills/calavera/agents/../../../../state.json",
+      );
+
+      await assertRefusedInBase(
+        paths,
+        args,
+        throughRefusal(".calavera/state.json", ".agents/skills/calavera"),
+      );
+    });
+  });
+
+  // A link to the skill folder, which the copy creates: it was missing when it was checked, so the
+  // run failed with a bare EISDIR after it had written the skill, the guidance, and the notes.
+  test(`${args.join(" ")} refuses a state file link to the skill folder that the copy creates`, async () => {
+    await withNestedProject(async (paths) => {
+      await mkdir(join(paths.project, ".agents", "skills"), { recursive: true });
+      await linkFile(paths.project, ".calavera/state.json", "../.agents/skills/calavera");
+
+      await assertRefusedInBase(
+        paths,
+        args,
+        throughRefusal(".calavera/state.json", ".agents/skills/calavera"),
+      );
+    });
+  });
+
+  // A guidance file that is a folder stops the run with a message that names the file, and keeps
+  // the file system's error as the cause.
+  test(`${args.join(" ")} names AGENTS.md when it links to the project folder`, async () => {
+    await withProject(async (paths) => {
+      await linkFile(paths.project, "AGENTS.md", ".");
+
+      await assertRefused(paths, args, "Cannot read AGENTS.md (EISDIR).");
+    });
+  });
+}
+
+// Every write is checked again just before it happens, so a link that appears partway through the
+// run cannot lead a write out of the project either. A stand-in for `opencode` on PATH, which the
+// bootstrap runs after it has written the skill, .coderabbit.yaml, and AGENTS.md, and before it
+// writes opencode.json, makes opencode.json a link to a file outside the project. The run stops at
+// that write and says what it had already written.
+test(
+  "agent-init --mcp-harness opencode refuses a link that appears partway through the run",
+  { skip: process.platform === "win32" && "the stand-in for opencode is a shell script" },
+  async () => {
+    await withProject(async (paths) => {
+      const bin = join(paths.outside, "bin");
+      const target = join(paths.outside, "opencode.json");
+      await mkdir(bin);
+      await writeFile(
+        join(bin, "opencode"),
+        `#!/bin/sh\nln -s "$PROBE_TARGET" "$PROBE_PROJECT/opencode.json"\necho 2.0.0\n`,
+        { mode: 0o755 },
+      );
+      const outsideBefore = await snapshotDirectory(paths.outside);
+
+      const result = await new Promise((resolvePromise) => {
+        execFile(
+          process.execPath,
+          [binPath, "agent-init", "--mcp-harness", "opencode"],
+          {
+            cwd: paths.project,
+            env: {
+              ...process.env,
+              CALAVERA_NO_OPENCODE_VERSION_CHECK: "",
+              PATH: `${bin}:${process.env.PATH}`,
+              PROBE_PROJECT: paths.project,
+              PROBE_TARGET: target,
+            },
+          },
+          (error, stdout, stderr) =>
+            resolvePromise({ code: error ? (error.code ?? 1) : 0, stdout, stderr }),
+        );
+      });
+
+      assert.notEqual(result.code, 0, result.stdout);
+      assert.ok(
+        result.stderr.includes(
+          `${refusal("opencode.json", target, { exists: false })} Calavera stopped after it wrote .agents/skills/calavera, .coderabbit.yaml, AGENTS.md.`,
+        ),
+        result.stderr,
+      );
+      assert.deepEqual(await snapshotDirectory(paths.outside), outsideBefore);
+    });
+  },
+);
+
+// A guidance file that the run only reads decides where the guidance goes, so its link may lead
+// outside the project, but not into the skill folder that the copy replaces: an AGENTS.md linked
+// to a file of an earlier skill copy exists when the run is planned, so the guidance goes to the
+// fallback, and the copy would remove that file, so the real run would write AGENTS.md instead.
+for (const dryRun of [false, true]) {
+  const args = ["agent-init", ...(dryRun ? ["--dry-run"] : []), "--mcp-harness", "skip"];
+
+  test(`${args.join(" ")} refuses an AGENTS.md link into the skill folder that it only reads`, async () => {
+    await withNestedProject(async (paths) => {
+      const { project } = paths;
+      const skill = join(project, ".agents", "skills", "calavera");
+      await installEditedSkill(
+        project,
+        async () => {
+          await writeFile(join(skill, "notes.md"), "# Notes from an earlier copy\n");
+          await rm(join(project, "AGENTS.md"));
+          await symlink(".agents/skills/calavera/notes.md", join(project, "AGENTS.md"));
+        },
+        join(project, "state.json"),
+        "../state.json",
+      );
+
+      await assertRefusedInBase(
+        paths,
+        args,
+        throughRefusal("AGENTS.md", ".agents/skills/calavera"),
+      );
+    });
+  });
+}
+
+// Adversarial review of the fix for #1432: a link to a folder that the run creates, such as
+// .agents or .calavera, was missing when it was checked, so the real run wrote several files and
+// then failed with a bare EISDIR or EEXIST. A folder where the run writes a file failed the same
+// way. Each is refused before anything is written, in a dry run as well.
+const CREATED_FOLDER_CASES = [
+  {
+    name: "an AGENTS.md link to .agents, which the skill copy creates",
+    args: ["--mcp-harness", "skip"],
+    setup: (/** @type {string} */ project) => symlink(".agents", join(project, "AGENTS.md")),
+    message: throughRefusal("AGENTS.md", ".agents"),
+  },
+  {
+    name: "a state file link to the folder of the MCP setup notes",
+    args: ["--mcp-harness", "skip"],
+    setup: async (/** @type {string} */ project) => {
+      await mkdir(join(project, ".agents"));
+      await mkdir(join(project, ".calavera"));
+      await symlink("../.agents/calavera", join(project, ".calavera", "state.json"));
+    },
+    message: throughRefusal(".calavera/state.json", ".agents/calavera"),
+  },
+  {
+    name: "a state file link to .codex, which the Codex config write creates",
+    args: ["--mcp-harness", "codex"],
+    setup: async (/** @type {string} */ project) => {
+      await mkdir(join(project, ".calavera"));
+      await symlink("../.codex", join(project, ".calavera", "state.json"));
+    },
+    message: throughRefusal(".calavera/state.json", ".codex"),
+  },
+  {
+    name: "an AGENTS.md link to .calavera, where the state folder goes",
+    args: ["--mcp-harness", "skip"],
+    setup: (/** @type {string} */ project) => symlink(".calavera", join(project, "AGENTS.md")),
+    message: throughRefusal("AGENTS.md", ".calavera"),
+  },
+  {
+    name: "a folder at .agents/calavera/mcp.md",
+    args: ["--mcp-harness", "skip"],
+    setup: (/** @type {string} */ project) =>
+      mkdir(join(project, ".agents", "calavera", "mcp.md"), { recursive: true }),
+    message:
+      "Calavera cannot write .agents/calavera/mcp.md, because it is not a regular file. Move it away, then run the command again.",
+  },
+];
+
+for (const { name, args: caseArgs, setup, message } of CREATED_FOLDER_CASES) {
+  for (const dryRun of [false, true]) {
+    const args = ["agent-init", ...(dryRun ? ["--dry-run"] : []), ...caseArgs];
+
+    test(`${args.join(" ")} refuses ${name} before it writes anything`, async () => {
+      await withNestedProject(async (paths) => {
+        await setup(paths.project);
+
+        await assertRefusedInBase(paths, args, message);
+      });
+    });
+  }
+}

@@ -1202,8 +1202,23 @@ harness's MCP config (`.mcp.json`, `.codex/config.toml`, `.cursor/mcp.json`, or
 `AGENTS.calavera.md`, and `.coderabbit.yaml`, which are checked only when the
 run would change them. So an `AGENTS.md` linked to guidance outside the project
 still works when the bootstrap only reads it and writes `AGENTS.calavera.md`
-instead. The message names the link and where it leads; replace the link with a
-real file, or point it at a file inside the project, and run the command again.
+instead. When the run writes `AGENTS.md`, `AGENTS.calavera.md` is checked as
+well, because a file written earlier in the run could make the guidance go to
+the fallback instead. The message names the link and where it leads; replace the
+link with a real file, or point it at a file inside the project, and run the
+command again.
+
+The bootstrap's own writes change the project as the run goes: it replaces
+`.agents/skills/calavera` with a fresh copy of the skill, and it writes
+`.coderabbit.yaml` before the guidance. So that a dry run reports what the run
+writes, the bootstrap also stops before it writes anything when a symbolic link
+is inside `.agents/skills/calavera` and the run would copy the skill again,
+when a link among the files above leads to or through another file that the run
+writes, into `.agents/skills/calavera`, or to a folder that the run creates, such
+as `.agents` or `.calavera`, and when one of the files above is a folder. Each write is checked again just
+before it happens, so a link that appears partway through the run cannot lead
+one out of the project either; that refusal also names the files the run had
+already written.
 
 When a recipe installs a skill, Calavera also creates or updates
 `.coderabbit.yaml` so CodeRabbit excludes `.claude/skills/**`,
