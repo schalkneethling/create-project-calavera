@@ -169,6 +169,12 @@ import {
   recipePathOutsideAncestorError,
 } from "./manifest-decision.js";
 import { assertRecipeWriteTarget } from "./recipe-write-target.js";
+import { containedProjectWriter } from "./contained-project-writer.js";
+import {
+  refuseFileLinksOutsideProject,
+  refuseLinksInsideReplacedFolder,
+} from "./project-file-links.js";
+import { ProjectWriteRefusal } from "./utils/project-writer.js";
 import {
   integrationDependencies,
   resolveStrykerTestRunner,
@@ -179,6 +185,7 @@ import {
 import {
   aiArtifactOutputPaths,
   buildAiApplyResult,
+  CODE_RABBIT_CONFIG_PATH,
   hashAiInstall,
   resolveAiArtifacts,
 } from "./ai/artifacts.js";
@@ -257,6 +264,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @typedef {"npm" | "pnpm" | "yarn" | "bun"} PackageManager
  * @typedef {"claude-code" | "codex" | "cursor" | "opencode" | "skip"} McpHarness
  * @typedef {import("./ai/artifacts.js").AiArtifactState} AiArtifactState
+ * @typedef {import("./utils/project-writer.js").ProjectWriter} ProjectWriter
  * @typedef {import("./state.js").CalaveraState} CalaveraState
  * @typedef {import("./state.js").ManagedFileState} ManagedFileState
  * @typedef {import("./vite-plus-detection.js").VitePlusDetection} VitePlusDetection
@@ -3959,6 +3967,7 @@ function earlierGuidanceUpdateReason(earlier) {
  * @param {string} path
  * @param {string} contents
  * @param {boolean} dryRun
+ * @param {ProjectWriter} writer Writes the file when `dryRun` is false.
  * @param {Change[]} changes
  * @param {string} conflictReason
  * @param {import("./utils/earlier-guidance.js").EarlierGuidanceKind} [earlierKind]
@@ -3968,6 +3977,7 @@ async function writeBootstrapTextFile(
   path,
   contents,
   dryRun,
+  writer,
   changes,
   conflictReason,
   earlierKind,
@@ -3979,7 +3989,7 @@ async function writeBootstrapTextFile(
   }
 
   if (await fileExists(targetPath)) {
-    const currentContents = await readFile(targetPath, "utf8");
+    const currentContents = await readBootstrapText(targetPath);
 
     if (currentContents === contents) {
       changes.push({ type: "skip", path: targetPath, reason: "Already up to date." });
@@ -3996,7 +4006,7 @@ async function writeBootstrapTextFile(
       });
 
       if (!dryRun) {
-        await writeFile(targetPath, contents);
+        await writer.writeFile(targetPath, contents);
       }
 
       return true;
@@ -4009,15 +4019,26 @@ async function writeBootstrapTextFile(
   changes.push({ type: "write", path: targetPath });
 
   if (!dryRun) {
-    const directory = dirname(targetPath);
-    if (directory !== ".") {
-      await mkdir(directory, { recursive: true });
-    }
-
-    await writeFile(targetPath, contents);
+    await writer.writeFile(targetPath, contents);
   }
 
   return true;
+}
+
+/**
+ * The text of `path`, a file the bootstrap reads before it writes it, such as AGENTS.md. A read
+ * that fails, for example because the path is a folder or a link to one, names the file and keeps
+ * the file system's error as the cause, so the person knows which file to fix.
+ *
+ * @param {string} path
+ */
+async function readBootstrapText(path) {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "unknown error";
+    throw new Error(`Cannot read ${path} (${code}).`, { cause: error });
+  }
 }
 
 /**
@@ -4065,7 +4086,7 @@ async function resolveAgentBootstrapGuidanceMode(options, ask) {
   if (
     !canPrompt(options) ||
     !(await fileExists(AGENT_BOOTSTRAP_GUIDANCE_FILE)) ||
-    !agentGuidanceNeedsMode(await readFile(AGENT_BOOTSTRAP_GUIDANCE_FILE, "utf8"))
+    !agentGuidanceNeedsMode(await readBootstrapText(AGENT_BOOTSTRAP_GUIDANCE_FILE))
   ) {
     return "fallback";
   }
@@ -4163,18 +4184,90 @@ const askForAgentBootstrap = {
 };
 
 /**
- * The folder of `harness`'s project MCP config, such as `.codex` or `.cursor`, which must be a real
- * folder (#1238), or none when no harness is chosen yet or the harness writes no config. It is
- * derived from the config's path, so a new harness is checked without a change here. A config at
- * the project root gives `.`, which holds no link to check.
+ * The project MCP config that `harness` writes, such as `.mcp.json` or `.codex/config.toml`, or
+ * none when no harness is chosen yet or the harness writes no config. Its folder, such as `.codex`
+ * or `.cursor`, must be a real folder (#1238), and the file itself must not link out of the project
+ * (#1239). Both checks take it from `projectMcpConfigPath`, so a new harness is checked without a
+ * change here. A config at the project root has the folder `.`, which holds no link to check.
  *
  * @param {McpHarness | undefined} harness
  * @returns {string[]}
  */
-function agentBootstrapMcpConfigFolders(harness) {
+function agentBootstrapMcpConfigFiles(harness) {
   // A harness that is not chosen yet writes no config, as `skip` does.
   const path = projectMcpConfigPath(harness ?? "skip");
-  return path === undefined ? [] : [dirname(path)];
+  return path === undefined ? [] : [path];
+}
+
+/**
+ * The paths among `paths` that `changes`, a plan made without writing, writes or updates.
+ *
+ * @param {{ type: string, path: string }[]} changes
+ * @param {string[]} paths
+ */
+function writtenPaths(changes, paths) {
+  return changes
+    .filter(({ type, path }) => (type === "write" || type === "update") && paths.includes(path))
+    .map(({ path }) => path);
+}
+
+/**
+ * Refuses, before anything is written, a link on the way to `harness`'s project MCP config or at
+ * the config itself, as `agentBootstrap` refuses them for its other files.
+ *
+ * @param {McpHarness | undefined} harness
+ */
+async function refuseLinkedAgentBootstrapMcpConfig(harness) {
+  const files = agentBootstrapMcpConfigFiles(harness);
+  await refuseLinkedArtifactFolders(files.map(dirname));
+  await refuseFileLinksOutsideProject(files);
+}
+
+/**
+ * Review of #1432: the checks of #1239 resolve each link as the project is before the first write,
+ * but the bootstrap's own writes change the project as the run goes. The skill copy replaces
+ * `.agents/skills/calavera`, which turns a folder link inside it into a real folder, and
+ * `.coderabbit.yaml`, written before the guidance, can make a dangling AGENTS.md link lead to a
+ * file, so the guidance then goes to the fallback. So that a dry run reports what the run writes,
+ * and a refusal still comes before anything is written, this refuses, before the first write:
+ *
+ * - a symbolic link inside a skill folder that the copy replaces;
+ * - a link among the files the run writes whose chain leads to or through another file the run
+ *   writes, to where another one of them leads, or into a replaced skill folder;
+ * - both guidance files whenever the run writes AGENTS.md, because a write before the guidance
+ *   could make AGENTS.md exist, and the guidance would then go to the fallback.
+ *
+ * A guidance file that the run only reads, such as AGENTS.md linked to a monorepo's root guidance
+ * while the guidance goes to the fallback, may still lead outside the project, but not to or
+ * through a path the run writes, because its text decides where the guidance goes.
+ * `containedProjectWriter` checks each write again as it happens.
+ *
+ * @param {Change[]} changes The plan of the skill copy and `.coderabbit.yaml`.
+ * @param {Change[]} guidancePlan The plan of the guidance files.
+ * @param {McpHarness} mcpHarness
+ */
+async function refuseAgentBootstrapRunOrderLinks(changes, guidancePlan, mcpHarness) {
+  const replacedFolders = changes
+    .filter((change) => change.category === "ai" && change.type === "write")
+    .map(({ path }) => path);
+  for (const folder of replacedFolders) await refuseLinksInsideReplacedFolder(folder);
+
+  const guidanceFiles = [AGENT_BOOTSTRAP_GUIDANCE_FILE, AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE];
+  const planned = writtenPaths(guidancePlan, guidanceFiles);
+  const guidance = planned.includes(AGENT_BOOTSTRAP_GUIDANCE_FILE) ? guidanceFiles : planned;
+  await refuseFileLinksOutsideProject(
+    [
+      AGENT_BOOTSTRAP_MCP_FILE,
+      STATE_FILE,
+      ...agentBootstrapMcpConfigFiles(mcpHarness),
+      ...writtenPaths(changes, [CODE_RABBIT_CONFIG_PATH]),
+      ...guidance,
+    ],
+    {
+      replacedFolders,
+      readFiles: guidanceFiles.filter((file) => !guidance.includes(file)),
+    },
+  );
 }
 
 /**
@@ -4183,6 +4276,7 @@ function agentBootstrapMcpConfigFolders(harness) {
  * @param {boolean} dryRun
  * @param {Change[]} changes
  * @param {() => Promise<import("./utils/project-formatter.js").ProjectFormatter>} loadFormatter
+ * @param {ProjectWriter} writer Writes the config when `dryRun` is false.
  * @returns {Promise<{ harness: McpHarness, action: "manual" | "write" | "update" | "skip", path?: string, reason?: string, versionCheck?: import("./utils/opencode-version.js").OpenCodeVersionCheck }>}
  */
 async function writeAgentBootstrapMcpConfig(
@@ -4191,6 +4285,7 @@ async function writeAgentBootstrapMcpConfig(
   dryRun,
   changes,
   loadFormatter,
+  writer,
 ) {
   const path = projectMcpConfigPath(harness);
 
@@ -4227,6 +4322,7 @@ async function writeAgentBootstrapMcpConfig(
           dryRun,
           changes,
           loadFormatter,
+          writer,
         );
         break;
       case "codex":
@@ -4236,6 +4332,7 @@ async function writeAgentBootstrapMcpConfig(
           calaveraMcpEntries(harness, launches),
           dryRun,
           changes,
+          writer,
         );
         break;
       case "opencode":
@@ -4246,12 +4343,16 @@ async function writeAgentBootstrapMcpConfig(
           dryRun,
           changes,
           loadFormatter,
+          writer,
         );
         break;
       default:
         action = "skip";
     }
   } catch (error) {
+    // A write that the writer refused partway through the run stops the run, because the manual
+    // setup notes it would fall back to are written the same way (review of #1432).
+    if (error instanceof ProjectWriteRefusal) throw error;
     changes.splice(initialChangeCount);
     return {
       harness,
@@ -4373,6 +4474,7 @@ export async function agentBootstrapTexts(loadFormatter) {
 /**
  * @param {string} currentGuidance
  * @param {boolean} dryRun
+ * @param {ProjectWriter} writer Writes the files when `dryRun` is false.
  * @param {Change[]} changes
  * @param {"append" | "fallback"} mode How to add guidance when AGENTS.md holds none from Calavera.
  * @param {AgentBootstrapGuidanceText} guidanceText
@@ -4382,6 +4484,7 @@ export async function agentBootstrapTexts(loadFormatter) {
 async function handleExistingAgentBootstrapGuidance(
   currentGuidance,
   dryRun,
+  writer,
   changes,
   mode,
   guidanceText,
@@ -4400,7 +4503,7 @@ async function handleExistingAgentBootstrapGuidance(
     });
 
     if (!dryRun && nextGuidance.changed) {
-      await writeFile(AGENT_BOOTSTRAP_GUIDANCE_FILE, nextGuidance.contents);
+      await writer.writeFile(AGENT_BOOTSTRAP_GUIDANCE_FILE, nextGuidance.contents);
     }
     return false;
   }
@@ -4426,7 +4529,7 @@ async function handleExistingAgentBootstrapGuidance(
     });
 
     if (!dryRun) {
-      await writeFile(AGENT_BOOTSTRAP_GUIDANCE_FILE, guidanceText.file);
+      await writer.writeFile(AGENT_BOOTSTRAP_GUIDANCE_FILE, guidanceText.file);
     }
     return false;
   }
@@ -4441,7 +4544,7 @@ async function handleExistingAgentBootstrapGuidance(
     });
 
     if (!dryRun) {
-      await writeFile(AGENT_BOOTSTRAP_GUIDANCE_FILE, nextGuidance.contents);
+      await writer.writeFile(AGENT_BOOTSTRAP_GUIDANCE_FILE, nextGuidance.contents);
     }
     return false;
   }
@@ -4458,6 +4561,7 @@ async function handleExistingAgentBootstrapGuidance(
     AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE,
     guidanceText.fallback,
     dryRun,
+    writer,
     changes,
     "Existing fallback Calavera guidance differs and was left unchanged.",
     "guidance",
@@ -4466,13 +4570,14 @@ async function handleExistingAgentBootstrapGuidance(
 
 /**
  * @param {CliOptions} options
+ * @param {ProjectWriter} writer Writes the files unless `options.dryRun` is set.
  * @param {"append" | "fallback"} mode How to add guidance when AGENTS.md holds none from Calavera.
  * @param {Change[]} changes
  * @param {AgentBootstrapGuidanceText} guidanceText
  * @returns {Promise<boolean>} Whether AGENTS.calavera.md holds the current guidance, which then
  *   waits for a manual merge into AGENTS.md.
  */
-async function writeAgentBootstrapGuidance(options, mode, changes, guidanceText) {
+async function writeAgentBootstrapGuidance(options, writer, mode, changes, guidanceText) {
   const guidance = guidanceText.file;
 
   if (!(await fileExists(AGENT_BOOTSTRAP_GUIDANCE_FILE))) {
@@ -4480,13 +4585,14 @@ async function writeAgentBootstrapGuidance(options, mode, changes, guidanceText)
       AGENT_BOOTSTRAP_GUIDANCE_FILE,
       guidance,
       options.dryRun,
+      writer,
       changes,
       "Existing agent guidance differs and was left unchanged.",
     );
     return false;
   }
 
-  const currentGuidance = await readFile(AGENT_BOOTSTRAP_GUIDANCE_FILE, "utf8");
+  const currentGuidance = await readBootstrapText(AGENT_BOOTSTRAP_GUIDANCE_FILE);
 
   if (currentGuidance === guidance) {
     changes.push({
@@ -4500,6 +4606,7 @@ async function writeAgentBootstrapGuidance(options, mode, changes, guidanceText)
   return handleExistingAgentBootstrapGuidance(
     currentGuidance,
     options.dryRun,
+    writer,
     changes,
     mode,
     guidanceText,
@@ -4539,17 +4646,31 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // before anything is written. They are the base skill's folder, which the copy writes into; the
   // folder of the manual MCP setup notes, which every harness falls back to when its MCP config
   // cannot be written; and the folder of the state file. AGENTS.md, its fallback, and
-  // .coderabbit.yaml are in the project folder itself. The folder of the MCP config is checked here
-  // when --mcp-harness names the harness, and again once a prompt has picked it (#1238).
+  // .coderabbit.yaml are in the project folder itself. The folder of the MCP config is checked
+  // below, with the config itself, when --mcp-harness names the harness, and again once a prompt
+  // has picked it (#1238).
   await refuseLinkedArtifactFolders([
     ...resolveAiArtifacts(AGENT_BOOTSTRAP_SKILL_RECIPE, skillSources).flatMap(
       aiArtifactOutputPaths,
     ),
     dirname(AGENT_BOOTSTRAP_MCP_FILE),
     dirname(STATE_FILE),
-    ...agentBootstrapMcpConfigFolders(bootstrapOptions.mcpHarness),
   ]);
   await assertBootstrapDirectoryAvailable(dirname(STATE_FILE));
+  // #1239 (owner decision of 2026-11-30): each file the bootstrap writes outside the skill folder
+  // may be a link that is followed while it leads to a file inside the project, such as AGENTS.md
+  // linked to CLAUDE.md, but a link that leads outside the project stops every run, a dry run as
+  // well, before anything is written. The skill folder is removed and copied again, so a link
+  // inside it is refused once the plan below shows that the copy runs. The state file is always
+  // written. The manual MCP setup notes and the harness's MCP config are checked whether or not
+  // this run changes them, because whether the notes are written is known only once the MCP config
+  // has been written, and the config's writers decide what they change only as they write. The
+  // other files are checked once their plans below show that this run writes them, so a link to a
+  // file that is only read, such as AGENTS.md linked to a monorepo's root guidance, keeps working.
+  // These first checks come before the prompts, so a run that cannot go ahead asks nothing; all of
+  // them run again before the first write, with the checks that need the whole plan.
+  await refuseFileLinksOutsideProject([AGENT_BOOTSTRAP_MCP_FILE, STATE_FILE]);
+  await refuseLinkedAgentBootstrapMcpConfig(bootstrapOptions.mcpHarness);
 
   // #669: the Markdown Calavera writes is formatted by the project's formatter before anything is
   // written, so a Vite+ project's vp check accepts it, and a project whose formatter cannot load
@@ -4583,6 +4704,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
       ? { ...change, type: "skip", reason: "Already up to date." }
       : change,
   );
+  await refuseFileLinksOutsideProject(writtenPaths(changes, [CODE_RABBIT_CONFIG_PATH]));
   // #838: formatted in the dry run as well, and before agent-init writes any file, so a project
   // whose formatter cannot format the state is left unchanged.
   const stateText = await formatStateText(
@@ -4593,15 +4715,32 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // through exitIfCancel's process.exit(0), and a file written before it would stay unrecorded.
   const guidanceMode = await resolveAgentBootstrapGuidanceMode(bootstrapOptions, ask);
   const mcpHarness = await resolveAgentBootstrapMcpHarness(bootstrapOptions, ask);
-  // #1238: a harness picked at the prompt is known only now, so its MCP config folder is checked
-  // here, still before the first write. For a harness named by --mcp-harness, this repeats the
-  // check above.
-  await refuseLinkedArtifactFolders(agentBootstrapMcpConfigFolders(mcpHarness));
+  // #1238, #1239: a harness picked at the prompt is known only now, so its MCP config and the
+  // config's folder are checked here, still before the first write. For a harness named by
+  // --mcp-harness, this repeats the check above.
+  await refuseLinkedAgentBootstrapMcpConfig(mcpHarness);
+  // Review of #1432: every write of this run goes through `writer`, which checks its target again
+  // just before it writes, so no order of the run's own writes can lead one out of the project.
+  const writer = containedProjectWriter();
+  // #1239: the guidance mode decides whether AGENTS.md or its fallback is written, so the guidance
+  // is planned here, without writing, and the files it would write are checked before the first
+  // write. A person at a terminal may therefore be asked the guidance mode for a run that is then
+  // refused, because the answer decides whether the run writes through the link.
+  /** @type {Change[]} */
+  const guidancePlan = [];
+  await writeAgentBootstrapGuidance(
+    { ...bootstrapOptions, dryRun: true },
+    writer,
+    guidanceMode,
+    guidancePlan,
+    guidanceText,
+  );
+  await refuseAgentBootstrapRunOrderLinks(changes, guidancePlan, mcpHarness);
 
   if (!bootstrapOptions.dryRun) {
     await buildAiApplyResult(
       AGENT_BOOTSTRAP_SKILL_RECIPE,
-      { dryRun: false },
+      { dryRun: false, writer },
       previousState,
       skillSources,
     );
@@ -4609,6 +4748,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
 
   const fallbackGuidanceAwaitsMerge = await writeAgentBootstrapGuidance(
     bootstrapOptions,
+    writer,
     guidanceMode,
     changes,
     guidanceText,
@@ -4619,6 +4759,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
     bootstrapOptions.dryRun,
     changes,
     loadFormatter,
+    writer,
   );
 
   if (mcp.action === "manual") {
@@ -4626,6 +4767,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
       AGENT_BOOTSTRAP_MCP_FILE,
       mcpInstructions,
       bootstrapOptions.dryRun,
+      writer,
       changes,
       "Existing Calavera MCP setup notes differ and were left unchanged.",
       "mcp",
@@ -4635,7 +4777,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // #957: the state file is listed like the skill files: once when the bootstrap writes or changes
   // it, and not at all when it already holds this text. A change in layout alone is an update too.
   const currentStateText = (await fileExists(STATE_FILE))
-    ? await readFile(STATE_FILE, "utf8")
+    ? await readBootstrapText(STATE_FILE)
     : undefined;
   if (currentStateText === undefined) {
     changes.push({ type: "write", path: STATE_FILE });
@@ -4653,8 +4795,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // is also reported as a skip; only a fallback kept as a local edit gets no note.
 
   if (!bootstrapOptions.dryRun) {
-    await mkdir(".calavera", { recursive: true });
-    await writeFile(STATE_FILE, stateText);
+    await writer.writeFile(STATE_FILE, stateText);
   }
 
   return {

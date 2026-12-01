@@ -1,6 +1,5 @@
 // @ts-check
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 
 import { parse as parseJsonc } from "jsonc-parser";
@@ -19,6 +18,7 @@ import { isPlainObject } from "./guards.js";
  * @typedef {"claude-code" | "codex" | "cursor" | "opencode" | "skip"} McpHarness
  * @typedef {"write" | "update" | "skip"} McpConfigAction
  * @typedef {{ type: string, path: string, reason?: string }} McpConfigChange
+ * @typedef {import("./project-writer.js").ProjectWriter} ProjectWriter
  */
 
 /**
@@ -73,9 +73,10 @@ async function readProjectJsonConfigIfPresent(path) {
  * @param {boolean} dryRun
  * @param {McpConfigChange[]} changes
  * @param {LoadFormatter} loadFormatter
+ * @param {ProjectWriter} writer
  * @returns {Promise<McpConfigAction>}
  */
-async function writeNewProjectJsonConfig(path, config, dryRun, changes, loadFormatter) {
+async function writeNewProjectJsonConfig(path, config, dryRun, changes, loadFormatter, writer) {
   const targetPath = normalizeConfigPath(path);
   const contents = await formatGeneratedText(
     targetPath,
@@ -85,11 +86,7 @@ async function writeNewProjectJsonConfig(path, config, dryRun, changes, loadForm
   changes.push({ type: "write", path: targetPath });
 
   if (!dryRun) {
-    const directory = dirname(targetPath).trim();
-    if (directory !== ".") {
-      await mkdir(directory, { recursive: true });
-    }
-    await writeFile(targetPath, contents);
+    await writer.writeFile(targetPath, contents);
   }
 
   return "write";
@@ -126,6 +123,7 @@ async function editedProjectJsonText(path, contents, edits, loadFormatter) {
  * @param {boolean} dryRun
  * @param {McpConfigChange[]} changes
  * @param {LoadFormatter} loadFormatter
+ * @param {ProjectWriter} writer
  * @param {string} [updateReason] The reason of an `update` change.
  * @returns {Promise<McpConfigAction>}
  */
@@ -136,6 +134,7 @@ async function updateProjectJsonConfig(
   dryRun,
   changes,
   loadFormatter,
+  writer,
   updateReason = "Add or update Calavera MCP server.",
 ) {
   const targetPath = normalizeConfigPath(path);
@@ -153,7 +152,7 @@ async function updateProjectJsonConfig(
   changes.push({ type: "update", path: targetPath, reason: updateReason });
 
   if (!dryRun) {
-    await writeFile(targetPath, nextContents);
+    await writer.writeFile(targetPath, nextContents);
   }
 
   return "update";
@@ -359,6 +358,7 @@ function repeatedKeyChange(path, currentContents) {
  * @param {boolean} dryRun
  * @param {McpConfigChange[]} changes
  * @param {LoadFormatter} loadFormatter
+ * @param {ProjectWriter} writer Writes the file when `dryRun` is false.
  * @returns {Promise<McpConfigAction>}
  */
 export async function writeMcpServersJsonConfig(
@@ -368,6 +368,7 @@ export async function writeMcpServersJsonConfig(
   dryRun,
   changes,
   loadFormatter,
+  writer,
 ) {
   const targetPath = normalizeConfigPath(path);
   const { currentConfig, currentContents } = await readProjectJsonConfigIfPresent(targetPath);
@@ -405,6 +406,7 @@ export async function writeMcpServersJsonConfig(
       dryRun,
       changes,
       loadFormatter,
+      writer,
     );
   }
 
@@ -417,6 +419,7 @@ export async function writeMcpServersJsonConfig(
     dryRun,
     changes,
     loadFormatter,
+    writer,
   );
 }
 
@@ -562,9 +565,10 @@ function isCalaveraEntrySetIn(nextContents, config, launchCommand) {
  * @param {unknown[]} entries The entries a Calavera release wrote, from `calaveraMcpEntries`.
  * @param {boolean} dryRun
  * @param {McpConfigChange[]} changes
+ * @param {ProjectWriter} writer Writes the file when `dryRun` is false.
  * @returns {Promise<McpConfigAction>}
  */
-export async function writeCodexMcpConfig(path, launchCommand, entries, dryRun, changes) {
+export async function writeCodexMcpConfig(path, launchCommand, entries, dryRun, changes, writer) {
   const targetPath = normalizeConfigPath(path);
   const block = createCodexMcpTomlBlock(launchCommand);
 
@@ -572,11 +576,7 @@ export async function writeCodexMcpConfig(path, launchCommand, entries, dryRun, 
     changes.push({ type: "write", path: targetPath });
 
     if (!dryRun) {
-      const directory = dirname(targetPath).trim();
-      if (directory !== ".") {
-        await mkdir(directory, { recursive: true });
-      }
-      await writeFile(targetPath, block);
+      await writer.writeFile(targetPath, block);
     }
 
     return "write";
@@ -659,7 +659,10 @@ export async function writeCodexMcpConfig(path, launchCommand, entries, dryRun, 
   changes.push({ type: "update", path: targetPath, reason: "Add or update Calavera MCP server." });
 
   if (!dryRun) {
-    await writeFile(targetPath, nextContents.endsWith("\n") ? nextContents : `${nextContents}\n`);
+    await writer.writeFile(
+      targetPath,
+      nextContents.endsWith("\n") ? nextContents : `${nextContents}\n`,
+    );
   }
 
   return "update";
@@ -937,6 +940,7 @@ function parseOpenCodeJsonc(text) {
  * @param {boolean} dryRun
  * @param {McpConfigChange[]} changes
  * @param {LoadFormatter} loadFormatter
+ * @param {ProjectWriter} writer Writes the file when `dryRun` is false.
  * @returns {Promise<McpConfigAction>}
  */
 export async function writeOpenCodeMcpConfig(
@@ -946,6 +950,7 @@ export async function writeOpenCodeMcpConfig(
   dryRun,
   changes,
   loadFormatter,
+  writer,
 ) {
   const targetPath = normalizeConfigPath(path);
   if (!(await fileExists(targetPath))) {
@@ -955,6 +960,7 @@ export async function writeOpenCodeMcpConfig(
       dryRun,
       changes,
       loadFormatter,
+      writer,
     );
   }
 
@@ -1063,6 +1069,7 @@ export async function writeOpenCodeMcpConfig(
     dryRun,
     changes,
     loadFormatter,
+    writer,
     moved ? openCodeMoveReason(dryRun) : undefined,
   );
 }
