@@ -755,18 +755,19 @@ export async function lockedArtifactSources(recipe, dryRun = false, services = {
 
 /**
  * Why a dry run could not copy the artifact cache it resolves through. The dry run cannot tell what
- * apply would do then, so it stops, and `code` and `cause` keep the file-system error (#1336).
+ * apply would do then, so it stops, and `code` and `cause` keep the file-system error (#1336). The
+ * message names the path the error names, a file or folder, never text from the configuration.
  */
 export class CacheCopyError extends Error {
   /** @param {unknown} cause A Node.js file-system error, which always carries a code. */
   constructor(cause) {
-    const { code } = /** @type {NodeJS.ErrnoException} */ (cause);
+    const { code, path } = /** @type {NodeJS.ErrnoException} */ (cause);
     const remedy =
       code === "ENOSPC"
         ? "Free space in the system's temporary folder"
         : "Fix what the error code names";
     super(
-      `Calavera could not copy the artifact cache ${CACHE_PATH} into the system's temporary folder (${code}). A dry run resolves through this copy so that it never changes the cache. ${remedy}, then run the dry run again.`,
+      `Calavera could not copy the artifact cache ${CACHE_PATH} into the system's temporary folder (${code}${typeof path === "string" ? ` at ${path}` : ""}). A dry run resolves through this copy so that it never changes the cache. ${remedy}, then run the dry run again.`,
       { cause },
     );
     this.name = "CacheCopyError";
@@ -775,18 +776,38 @@ export class CacheCopyError extends Error {
 }
 
 /**
+ * The identity of a file-system entry, which is the same for every path that leads to it. The
+ * numbers are bigints, because an inode number can exceed what a JavaScript number holds exactly.
+ *
+ * @param {import("node:fs").BigIntStats} stats
+ */
+const identityOf = (stats) => `${stats.dev}:${stats.ino}`;
+
+/**
  * Copies the artifact cache `source` into `destination`, which must not exist, for a dry run to
  * resolve through, so the lookup never changes the project's cache or the folder a link in it
- * points to (#1336). Links are followed, so the copy holds files, not links that lead outside it.
+ * points to (#1336). Links are followed, so the copy holds files, not links that lead outside it,
+ * and it keeps the modes of what it copies, so a lookup that cannot write to the real cache cannot
+ * write to the copy either.
  *
- * The copy holds exactly what a lookup through the real cache, as apply makes it, could read, so
- * the dry run decides as apply does. npm reads only the cache entries of the package it looks up,
- * so an entry it cannot read elsewhere in the cache never stops apply. The copy therefore leaves
- * out a link that leads nowhere or into a loop, anything that is neither a file nor a folder, such
- * as a FIFO, any file or folder the process cannot read, and a folder that a link leads back into
- * while the copy is inside it, which ends a loop of folder links instead of copying it forever.
- * What is left can fail only for a reason outside the cache's contents, such as a full disk, or a
- * cache that another program changes during the copy.
+ * The copy leaves out what a lookup through the real cache, as apply makes it, never reads, so
+ * that the dry run decides as apply does. npm reads only the cache entries of the package it looks
+ * up, so an entry it cannot read elsewhere in the cache never stops apply, but it would stop the
+ * copy. The copy therefore leaves out:
+ *
+ * - a link that leads nowhere or into a loop of links;
+ * - anything that is neither a file nor a folder, such as a FIFO or a socket;
+ * - a file the process cannot read, and a folder it cannot list or enter;
+ * - a folder that a link leads back into while the copy is inside it, which ends a loop of folder
+ *   links;
+ * - the copy itself, which a link to a folder that holds the system's temporary folder reaches.
+ *
+ * What is left fails only for a reason such as a full disk, or a cache that another program changes
+ * during the copy. Three cases still differ from apply. A folder the process can enter but not list
+ * is left out, although npm opens the files inside it by name. The copy belongs to the current
+ * user, so a lookup can write to the copy of a cache folder that another user owns. And when the
+ * system's temporary folder is inside the cache itself, Node.js refuses the copy
+ * (ERR_FS_CP_EINVAL), so the dry run stops.
  *
  * @param {string} source An absolute path.
  * @param {string} destination
@@ -798,6 +819,9 @@ async function copyCacheForDryRun(source, destination) {
   // the path to an entry is already here.
   /** @type {Map<string, string>} */
   const entered = new Map();
+  // `cp` makes `destination` after the filter accepts `source`, so it is read on a later call.
+  /** @type {string | undefined} */
+  let destinationIdentity;
   try {
     await cp(source, destination, {
       recursive: true,
@@ -805,7 +829,7 @@ async function copyCacheForDryRun(source, destination) {
       filter: async (path) => {
         let stats;
         try {
-          stats = await stat(path);
+          stats = await stat(path, { bigint: true });
           await access(
             path,
             stats.isDirectory() ? constants.R_OK | constants.X_OK : constants.R_OK,
@@ -815,7 +839,12 @@ async function copyCacheForDryRun(source, destination) {
           return false;
         }
         if (!stats.isDirectory()) return stats.isFile();
-        const identity = `${stats.dev}:${stats.ino}`;
+        const identity = identityOf(stats);
+        destinationIdentity ??= await stat(destination, { bigint: true }).then(
+          identityOf,
+          () => undefined,
+        );
+        if (identity === destinationIdentity) return false;
         for (let parent = dirname(path); entered.has(parent); parent = dirname(parent)) {
           if (entered.get(parent) === identity) return false;
         }

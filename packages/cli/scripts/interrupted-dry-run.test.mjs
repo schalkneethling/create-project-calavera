@@ -2,7 +2,7 @@
 // it created, by their exact paths, and leaves every other folder in the system's temporary
 // folder alone, including another run's folder with the same prefix.
 import assert from "node:assert/strict";
-import { mkdir, mkdtempDisposable, readdir, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtempDisposable, readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -95,6 +95,8 @@ test(
       [, exitSignal] = await run.exited();
     } finally {
       run.stop();
+      // The child made a folder in the project's cache read-only.
+      await chmod(join(project, ".calavera/cache/npm/read-only"), 0o755).catch(() => {});
     }
 
     assert.equal(exitSignal, "SIGINT");

@@ -15,6 +15,7 @@ import fsPromises, {
   cp,
   lstat,
   mkdir,
+  mkdtemp,
   mkdtempDisposable,
   readFile,
   readdir,
@@ -122,9 +123,9 @@ for (const { link, inCopy, inTarget } of CASES) {
       const lookups = [];
       await applyRecipeObject(recipe, dryRunOptions, {
         ...stub,
-        // Stands in for any write the registry makes to the cache it is given, such as an npm
-        // cache entry. The real offline lookup writes none today, so only a resolver that writes
-        // shows where a write would land.
+        // Stands in for the writes npm's offline lookup makes to the cache it is given: cacache
+        // rewrites the index bucket of the entry it reads. This resolver writes a new file, so a
+        // write through the link changes what the snapshots compare.
         resolve: async (request) => {
           const folder = join(request.cache, inCopy);
           lookups.push({
@@ -146,11 +147,12 @@ for (const { link, inCopy, inTarget } of CASES) {
 }
 
 // Entries of the cache that a lookup through the real cache never reads, because npm reads only
-// the index and content entries of the package it looks up. The dry run's copy leaves each out, so
-// it decides as apply does, which never reads them. A link loop ends the copy instead of hanging it.
-// `make` adds the entry to `folder`, the cache folder, and returns how to undo a permission change
-// so the temporary folders can be removed.
-const UNREAD_ENTRIES = [
+// the index and content entries of the package it looks up, and that would stop a copy of the
+// whole cache. The dry run's copy leaves each out, so it decides as apply does, which never reads
+// them. The last two are entries the copy keeps but must still remove afterward, or must not copy
+// into itself. `make` adds the entry to `folder`, the cache folder, and returns how to undo what it
+// changed outside the cache, or a permission change, so the temporary folders can be removed.
+const CACHE_ENTRIES = [
   {
     entry: "a link that leads nowhere",
     make: async (/** @type {string} */ folder) => {
@@ -164,7 +166,7 @@ const UNREAD_ENTRIES = [
     },
   },
   {
-    // Two links, so a copy that follows them doubles at each level and never ends.
+    // Without the loop check, the copy follows the links until the path is too deep (ELOOP).
     entry: "two links back to the cache folder",
     make: async (/** @type {string} */ folder) => {
       await symlink(folder, join(folder, "loop-a"), "dir");
@@ -174,6 +176,8 @@ const UNREAD_ENTRIES = [
   },
   {
     entry: "a FIFO",
+    // mkfifo does not exist on Windows.
+    skip: process.platform === "win32",
     make: async (/** @type {string} */ folder) => {
       execFileSync("mkfifo", [join(folder, "pipe")]);
     },
@@ -193,6 +197,34 @@ const UNREAD_ENTRIES = [
       await writeFile(join(folder, "unreadable", "file"), "secret\n");
       await chmod(join(folder, "unreadable"), 0o000);
       return () => chmod(join(folder, "unreadable"), 0o755);
+    },
+  },
+  {
+    // The copy keeps the folder's mode, so removing the copy needs the folder made writable.
+    entry: "a folder nobody can write to",
+    make: async (/** @type {string} */ folder) => {
+      await mkdir(join(folder, "read-only"));
+      await writeFile(join(folder, "read-only", "file"), "kept\n");
+      await chmod(join(folder, "read-only"), 0o555);
+      return () => chmod(join(folder, "read-only"), 0o755);
+    },
+  },
+  {
+    // A link inside the cache leads to a folder that holds the system's temporary folder, so a copy
+    // that follows it reaches its own destination. Node.js refuses a destination inside the cache
+    // itself (ERR_FS_CP_EINVAL), so the temporary folder is outside it.
+    entry: "a link to a folder that holds the system's temporary folder",
+    make: async (/** @type {string} */ folder) => {
+      const holder = await mkdtemp(join(tmpdir(), "calavera-temporary-holder-"));
+      await mkdir(join(holder, "system-temporary"));
+      await symlink(holder, join(folder, "to-temporary"), "dir");
+      const original = process.env.TMPDIR;
+      process.env.TMPDIR = join(holder, "system-temporary");
+      return async () => {
+        if (original === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = original;
+        await rm(holder, { recursive: true, force: true });
+      };
     },
   },
 ];
@@ -230,18 +262,19 @@ async function prepareCache({ linked, outside, make }) {
   return await make(folder);
 }
 
-for (const { entry, skip, make } of UNREAD_ENTRIES) {
+for (const { entry, skip, make } of CACHE_ENTRIES) {
   for (const linked of [false, true]) {
     const cache = linked ? "a linked cache" : "a cache";
     test(
       `apply --dry-run and apply both rebuild a locked package from ${cache} that holds ${entry}`,
       { skip, timeout: 60_000 },
-      async () => {
+      async (t) => {
         await inProject(async ({ outside }) => {
           await installArtifact();
           const undo = await prepareCache({ linked, outside, make });
           try {
             await rm(".calavera/packages", { recursive: true });
+            const folders = recordTemporaryFolders(t, "calavera-locked-artifact-");
             const stub = stubRegistry(new Map());
             /** @type {string[]} */
             const cached = [];
@@ -263,6 +296,7 @@ for (const { entry, skip, make } of UNREAD_ENTRIES) {
 
             assert.deepEqual({ dryRun, applied }, { dryRun: "done", applied: "done" });
             assert.deepEqual(cached, ["cached\n", "cached\n"]);
+            await assertRemoved(folders, 2);
           } finally {
             await undo?.();
           }
@@ -273,7 +307,7 @@ for (const { entry, skip, make } of UNREAD_ENTRIES) {
     test(
       `apply --dry-run lists the same .calavera/.staging decision as apply for ${cache} that holds ${entry}`,
       { skip, timeout: 60_000 },
-      async () => {
+      async (t) => {
         await inProject(async ({ outside }) => {
           await installArtifact();
           await mkdir(STAGING_ROOT, { recursive: true });
@@ -281,11 +315,17 @@ for (const { entry, skip, make } of UNREAD_ENTRIES) {
           const undo = await prepareCache({ linked, outside, make });
           try {
             const registry = stubRegistry(new Map());
+            const folders = recordTemporaryFolders(t, "calavera-staging-check-");
 
             const dryRun = await applyRecipeObject(recipe, dryRunOptions, registry);
             const applied = await applyRecipeObject(recipe, applyOptions, registry);
 
             assert.deepEqual(dryRun.stagingLeftovers, applied.stagingLeftovers);
+            assert.deepEqual(
+              [dryRun.temporaryFolderLeftovers, applied.temporaryFolderLeftovers],
+              [[], []],
+            );
+            await assertRemoved(folders, 2);
             assert.deepEqual(
               applied.stagingLeftovers.map(({ path, action }) => ({ path, action })),
               [{ path: `${STAGING_ROOT}/${ID}`, action: "remove" }],
@@ -301,18 +341,19 @@ for (const { entry, skip, make } of UNREAD_ENTRIES) {
 
 /**
  * Makes `cp` fail with `code` from the `failFrom`th copy of the project's artifact cache on, as a
- * full disk would, until the test ends.
+ * full disk would, until the test ends. The error names `path`, when given, as Node.js errors do.
  *
  * @param {import("node:test").TestContext} t
  * @param {string} code
  * @param {number} [failFrom]
+ * @param {string} [path]
  */
-function failCacheCopy(t, code, failFrom = 1) {
+function failCacheCopy(t, code, failFrom = 1, path = undefined) {
   const original = fsPromises.cp;
   let copies = 0;
   t.mock.method(fsPromises, "cp", async (/** @type {string} */ source, ...rest) => {
     if (source === resolve(CACHE_PATH) && ++copies >= failFrom) {
-      throw Object.assign(new Error(`${code}: copy failed`), { code });
+      throw Object.assign(new Error(`${code}: copy failed`), { code, path });
     }
     return original(source, ...rest);
   });
@@ -339,11 +380,28 @@ function recordTemporaryFolders(t, prefix) {
     return folder;
   });
   syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
   return folders;
 }
 
 /**
- * @param {string} code
+ * Checks that `count` temporary folders were made and that each is gone.
+ *
+ * @param {string[]} folders
+ * @param {number} count
+ */
+async function assertRemoved(folders, count) {
+  assert.equal(folders.length, count);
+  for (const folder of folders) {
+    await assert.rejects(lstat(folder), { code: "ENOENT" }, `${folder} was left behind`);
+  }
+}
+
+/**
+ * @param {string} code The code, and the path the error names, if any, as the message shows them.
  * @param {string} remedy
  */
 function cacheCopyError(code, remedy) {
@@ -354,8 +412,9 @@ function cacheCopyError(code, remedy) {
       error.message,
       `Calavera could not copy the artifact cache ${CACHE_PATH} into the system's temporary folder (${code}). A dry run resolves through this copy so that it never changes the cache. ${remedy}, then run the dry run again.`,
     );
-    assert.equal(/** @type {{ code?: unknown }} */ (error).code, code);
-    assert.equal(/** @type {{ code?: unknown }} */ (error.cause).code, code);
+    const [errorCode] = code.split(" ");
+    assert.equal(/** @type {{ code?: unknown }} */ (error).code, errorCode);
+    assert.equal(/** @type {{ code?: unknown }} */ (error.cause).code, errorCode);
     return true;
   };
 }
@@ -395,11 +454,11 @@ test("apply --dry-run stops with the cause when it cannot copy the cache to chec
     const registry = stubRegistry(new Map());
     const folders = recordTemporaryFolders(t, "calavera-");
     // The first copy rebuilds the locked package; the second is the staging folder's check.
-    failCacheCopy(t, "EMFILE", 2);
+    failCacheCopy(t, "EMFILE", 2, "/cache/index-v5/bucket");
 
     await assert.rejects(
       applyRecipeObject(recipe, dryRunOptions, registry),
-      cacheCopyError("EMFILE", "Fix what the error code names"),
+      cacheCopyError("EMFILE at /cache/index-v5/bucket", "Fix what the error code names"),
     );
 
     assert.deepEqual(
@@ -462,10 +521,29 @@ function runCli(cwd, args, registry) {
   );
 }
 
+/**
+ * Maps every file below `directory` to its inode number. cacache replaces an index bucket by
+ * renaming a new file over it, which gives the same bytes and mode a new inode, so only the inode
+ * shows that the lookup wrote it.
+ *
+ * @param {string} directory
+ * @returns {Promise<Record<string, bigint>>}
+ */
+async function inodes(directory) {
+  /** @type {Record<string, bigint>} */
+  const entries = {};
+  for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    entries[path] = (await lstat(path, { bigint: true })).ino;
+  }
+  return entries;
+}
+
 // The real CLI and npm's cache: no earlier check refuses a linked cache, and the real offline lookup
-// rebuilds the package from the copy of the link target's files. The real lookup writes nothing to
-// its cache today, so this test passes with the copy that keeps the link too; the tests above, whose
-// lookup writes, are the ones that fail when the copy keeps the link.
+// rebuilds the package from the copy of the link target's files. That lookup rewrites the index
+// bucket it reads, with the same bytes, so a copy that keeps the link lets it replace the bucket in
+// the link target, which the inode numbers show.
 test("apply --dry-run through the CLI rebuilds a locked package offline from a copy of a linked npm cache and leaves the link target byte-identical", async () => {
   await using tarballs = await mkdtempDisposable(join(tmpdir(), "calavera-linked-cache-pack-"));
   const packed = await packArtifact(tarballs.path);
@@ -485,6 +563,7 @@ test("apply --dry-run through the CLI rebuilds a locked package offline from a c
       await linkCacheAndRemovePackages(CACHE_PATH, outside);
       const projectBefore = await snapshotDirectory(project);
       const outsideBefore = await snapshotDirectory(outside);
+      const inodesBefore = await inodes(outside);
       const requestsBefore = registry.requests.length;
 
       const dryRun = await runCli(
@@ -498,6 +577,11 @@ test("apply --dry-run through the CLI rebuilds a locked package offline from a c
       // The rebuild ran offline, from the files of the linked cache.
       assert.deepEqual(registry.requests.slice(requestsBefore), []);
       assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
+      assert.deepEqual(
+        await inodes(outside),
+        inodesBefore,
+        "the lookup rewrote a file in the link target",
+      );
       assert.deepEqual(await snapshotDirectory(project), projectBefore);
     });
   } finally {

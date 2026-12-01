@@ -1,6 +1,6 @@
 // @ts-check
-import { rmSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmodSync, readdirSync, rmSync } from "node:fs";
+import { chmod, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -141,7 +141,13 @@ function removeLiveFoldersOnExit() {
     try {
       rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
     } catch {
-      // The process is ending, so nothing could report the failure.
+      // A read-only folder inside it makes the removal fail, with EACCES or ENOTEMPTY.
+      try {
+        makeFoldersRemovableSync(folder);
+        rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+      } catch {
+        // The process is ending, so nothing could report the failure.
+      }
     }
   }
 }
@@ -165,9 +171,47 @@ export async function createTemporaryFolder(prefix) {
 }
 
 /**
- * Removes `folder` and everything in it, if it is there. A folder that `createTemporaryFolder`
- * made is no longer removed when the process exits once this succeeds; when this fails, it still
- * is.
+ * Lets the owner read, write, and enter `folder` and every folder inside it, without following
+ * links, so that the folder can be removed. A copy keeps the modes of what it copies, so a dry
+ * run's copy of an artifact cache with read-only folders is read-only too (#1336). Only folders
+ * need it, because removing a file needs write permission on its folder, not on the file. A folder
+ * that is gone is skipped, because the removal that failed can still finish removing others after
+ * it rejects.
+ *
+ * @param {string} folder
+ * @returns {Promise<void>}
+ */
+async function makeFoldersRemovable(folder) {
+  let entries;
+  try {
+    await chmod(folder, 0o700);
+    entries = await readdir(folder, { withFileTypes: true });
+  } catch (error) {
+    if (/** @type {{ code?: unknown }} */ (error)?.code === "ENOENT") return;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) await makeFoldersRemovable(join(folder, entry.name));
+  }
+}
+
+/**
+ * `makeFoldersRemovable` for the exit callback, which must finish before the process ends.
+ *
+ * @param {string} folder
+ */
+function makeFoldersRemovableSync(folder) {
+  chmodSync(folder, 0o700);
+  // rmSync has finished when it throws, so nothing else removes entries during this walk.
+  for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    if (entry.isDirectory()) makeFoldersRemovableSync(join(folder, entry.name));
+  }
+}
+
+/**
+ * Removes `folder` and everything in it, if it is there, including read-only folders inside it. A
+ * folder that `createTemporaryFolder` made is no longer removed when the process exits once this
+ * succeeds; when this fails, it still is.
  *
  * @param {string} folder
  * @returns {Promise<void>}
@@ -175,8 +219,15 @@ export async function createTemporaryFolder(prefix) {
 export async function removeTemporaryFolder(folder) {
   try {
     await rm(folder, { recursive: true, force: true });
-  } catch (error) {
-    throw new TemporaryFolderError(folder, error);
+  } catch {
+    // A read-only folder inside it makes the removal fail, with EACCES or ENOTEMPTY, so the folders
+    // are made writable and the removal runs once more.
+    try {
+      await makeFoldersRemovable(folder);
+      await rm(folder, { recursive: true, force: true });
+    } catch (retryError) {
+      throw new TemporaryFolderError(folder, retryError);
+    }
   }
   if (liveTemporaryFolders.delete(folder) && liveTemporaryFolders.size === 0) {
     removeExitCallback?.();

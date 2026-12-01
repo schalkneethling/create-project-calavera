@@ -3409,6 +3409,8 @@ async function planAndApplyRecipe(recipeInput, options, artifactServices, leftov
   }).catch(async (error) => {
     throw await errorAfterCleanups(error, [artifactPlan.dispose]);
   });
+  // A temporary folder the plan could not remove is reported with the others (#1033).
+  leftoverFailures.push(...stagingPlan.cleanupFailures);
   let stagingLeftovers = stagingPlan.items;
   // #838: the state is formatted after the last planning step and before apply writes any project
   // file or artifact output. Two writes come earlier: the auto-install transaction, which formats
