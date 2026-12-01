@@ -580,6 +580,22 @@ test("a lint:html that releases 2.3.0 to 4.1.0 wrote is Calavera's when the stat
   });
 });
 
+test("the proven lint:html value counts only under lint:html, so another script that holds it stays the person's", async () => {
+  const recipe = buildRecipe("minimal", ["html-validate", "knip"], "npm");
+  await inProject(
+    { recipe, scripts: { "lint:html": earlierLintHtml, knip: earlierLintHtml } },
+    async () => {
+      await writeState({ ...state410(), integrations: ["html-validate", "knip"] });
+      const dryRun = await dryRunJSON();
+
+      assert.deepEqual(dryRun.keptScripts, [
+        { script: "knip", value: earlierLintHtml, calaveraValue: "knip" },
+      ]);
+      assert.ok(dryRun.scriptChanges.some(({ script }) => script === "lint:html"));
+    },
+  );
+});
+
 const failedFacts = [
   {
     name: "the state shows no earlier apply",
