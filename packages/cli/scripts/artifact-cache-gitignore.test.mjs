@@ -38,6 +38,8 @@ const cacheLines = [
   ".calavera/artifact-transaction.lock.*.tmp",
   ".calavera/artifact-transaction.lock.*.takeover",
 ];
+/** The block's lines as the text output quotes them. */
+const quotedCacheLines = cacheLines.map((line) => JSON.stringify(line)).join(", ");
 const cacheBlock = `# calavera:artifact-cache:start\n${cacheLines.join("\n")}\n# calavera:artifact-cache:end\n`;
 const cacheChange = (/** @type {string} */ type) => ({
   path: ".gitignore",
@@ -94,7 +96,7 @@ test("the dry run plans the cache block and says why, and writes nothing", async
     assert.deepEqual(dryRun.ignoreChanges, [cacheChange("update")]);
     const [pointer, ...others] = cachePointers(dryRun);
     assert.deepEqual(others, []);
-    assert.match(pointer ?? "", /does not belong in Git/);
+    assert.match(pointer ?? "", /neither belongs in Git/);
     assert.match(
       pointer ?? "",
       /Commit \.calavera\/artifacts\.lock\.json and \.calavera\/packages\//,
@@ -212,10 +214,12 @@ test("the block leaves with the cache, and the dry run says why", async () => {
       encoding: "utf8",
     });
     assert.equal(run.status, 0, `${run.stdout}${run.stderr}`);
-    assert.match(
+    // #617: the block's line sits under the line for the file, so the path is named once.
+    assert.ok(
+      `${run.stdout}${run.stderr}`.includes(
+        `\n  Would update .gitignore\n    Would remove the artifact-cache block, because the recipe selects no artifacts and .calavera/cache/ does not exist: ${quotedCacheLines}\n`,
+      ),
       `${run.stdout}${run.stderr}`,
-      // #617: the block's line sits under the line for the file, so the path is named once.
-      /^ {2}Would update \.gitignore\n {4}Would remove the artifact-cache block, because the recipe selects no artifacts and \.calavera\/cache\/ does not exist: "\.calavera\/cache\/"$/m,
     );
 
     const removing = await applyRecipeObject(recipeWith([]), { ...applyOptions, dryRun: true });
@@ -499,12 +503,12 @@ test("the text output of an artifacts command shows the cache block it adds and 
       planned,
       /Would add the artifact-cache block to \.gitignore: "\.calavera\/cache\/"/,
     );
-    assert.match(planned, /does not belong in Git/);
+    assert.match(planned, /neither belongs in Git/);
     assert.equal(await readFile(".gitignore", "utf8"), "node_modules/\n");
 
     const installed = run([]);
     assert.doesNotMatch(installed, /Would add/);
-    assert.match(installed, /does not belong in Git/);
+    assert.match(installed, /neither belongs in Git/);
     assert.equal(await readFile(".gitignore", "utf8"), `node_modules/\n${cacheBlock}`);
   });
 });
@@ -533,9 +537,11 @@ test("the text output of artifacts install --dry-run shows a replaced cache bloc
     });
 
     assert.equal(ran.status, 0, `${ran.stdout}${ran.stderr}`);
-    assert.match(
+    assert.ok(
+      ran.stdout.includes(
+        `\nWould replace the artifact-cache block in .gitignore: ".calavera/cache/npm/" with ${quotedCacheLines}\n`,
+      ),
       ran.stdout,
-      /^Would replace the artifact-cache block in \.gitignore: "\.calavera\/cache\/npm\/" with "\.calavera\/cache\/"$/m,
     );
     assert.equal(await readFile(".gitignore", "utf8"), `node_modules/\n${oldBlock}`);
   });
