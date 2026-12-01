@@ -42,7 +42,7 @@ const SCHEMA_VERSION = 1;
  *
  * @param {string} name
  */
-function isTemporaryPlanName(name) {
+export function isTemporaryPlanName(name) {
   return (
     name.length >= `${PLAN_NAME}..tmp`.length &&
     name.startsWith(`${PLAN_NAME}.`) &&
