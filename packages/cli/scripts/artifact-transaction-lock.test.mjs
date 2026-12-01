@@ -18,7 +18,7 @@ import fsPromises, {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { readlinkSync } from "node:fs";
+import { readFileSync, readlinkSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1502,7 +1502,72 @@ test("a call that a locked call leaves to run after the lock is released takes t
   });
 });
 
-test("taking over an ended lock leaves a running command's lock in place when a write fails", async (t) => {
+test("a call that a failed locked call leaves to run after the release takes the lock itself", async () => {
+  await inProject(async () => {
+    /** @type {() => void} */
+    let markReleased = () => {};
+    const released = new Promise((resolve) => {
+      markReleased = () => resolve(undefined);
+    });
+    /** @type {Promise<boolean> | undefined} */
+    let later;
+    const failure = new Error("the command failed");
+
+    await assert.rejects(
+      withArtifactTransactionLock(async () => {
+        later = (async () => {
+          await released;
+          return withArtifactTransactionLock(async () => exists(LOCK));
+        })();
+        throw failure;
+      }),
+      failure,
+    );
+    markReleased();
+
+    assert.equal(await later, true);
+    assert.equal(await exists(LOCK), false);
+  });
+});
+
+for (const [step, name, suffix] of /** @type {const} */ ([
+  ["writing its claim", "writeFile", ".takeover"],
+  ["reading the lock", "readFile", LOCK],
+])) {
+  test(`taking over an ended lock stops with the error that ${step} fails with`, async (t) => {
+    await inProject(async () => {
+      await mkdir(".calavera");
+      const ended = lockText(endedProcessId());
+      await writeFile(LOCK, ended);
+      replaceFsMethod(t, name, async (original, ...args) => {
+        if (String(args[0]).endsWith(suffix)) {
+          throw Object.assign(new Error(`EACCES, ${name}`), { code: "EACCES" });
+        }
+        return /** @type {(...args: any[]) => Promise<unknown>} */ (original)(...args);
+      });
+
+      await assert.rejects(takeOverEndedLock(join(process.cwd(), LOCK), { text: ended }), {
+        code: "EACCES",
+      });
+
+      // Read synchronously, past the replaced readFile.
+      assert.equal(readFileSync(LOCK, "utf8"), ended);
+    });
+  });
+}
+
+test("taking over an ended lock whose folder is already gone takes nothing over", async () => {
+  await inProject(async (project) => {
+    assert.equal(
+      await takeOverEndedLock(join(project, LOCK), { text: lockText(endedProcessId()) }),
+      false,
+    );
+
+    assert.equal(await exists(".calavera"), false);
+  });
+});
+
+test("taking over an ended lock leaves a running command's lock in place when writing a temporary file fails", async (t) => {
   // Merge-gate review of #611: the takeover moved the lock aside, and removed it when putting it
   // back failed, for example with ENOSPC, so a running command lost its lock.
   await inProject(async () => {
