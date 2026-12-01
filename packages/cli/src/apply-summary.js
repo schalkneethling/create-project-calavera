@@ -54,6 +54,12 @@ const FINDINGS_IN_PROJECT_GROUP = new Set([
   "vite-plus-detection-unknown",
 ]);
 
+// Inspection findings a completed apply prints too (ADR-0025, Decisions 6 and 9).
+const FINDINGS_IN_APPLY_SUMMARY = new Set([
+  "project-owned-package-script",
+  "mcp-server-pin-earlier",
+]);
+
 /**
  * @typedef {object} ApplySummaryOptions
  * @property {boolean} [noInstall] The command ran with --no-install. A dry run still plans the
@@ -113,8 +119,9 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
   }
 
   // A completed apply has nothing left to say about the project itself: the dry run showed it.
-  // The one exception is a script apply kept as the person's, which ADR-0025, Decision 6 names
-  // once in the dry run and once in the summary, with the command that hands it back.
+  // The exceptions are a script apply kept as the person's, which ADR-0025, Decision 6 names
+  // once in the dry run and once in the summary, with the command that hands it back, and an MCP
+  // configuration pinned to an earlier release, which would undo that (Decision 9).
   pushGroup(lines, "Project", dryRun ? projectLines(result) : completedApplyFindingLines(result));
   pushGroup(lines, "Integrations", integrationLines(result, noInstall));
   const files = fileLines(result);
@@ -161,14 +168,15 @@ function projectLines(result) {
 /**
  * The inspection findings a completed apply prints, although the dry run already showed them: the
  * line that names each script apply kept as the person's, with the command that hands it back
- * (ADR-0025, Decision 6). The apply summary and `init --apply` both print them.
+ * (ADR-0025, Decision 6), and the warning that the MCP configuration pins an earlier release
+ * (Decision 9). The apply summary and `init --apply` both print them.
  *
  * @param {ApplyResult} result
  * @returns {SummaryLine[]}
  */
 export function completedApplyFindingLines(result) {
   return findingLines(
-    result.projectInspection.findings.filter(({ kind }) => kind === "project-owned-package-script"),
+    result.projectInspection.findings.filter(({ kind }) => FINDINGS_IN_APPLY_SUMMARY.has(kind)),
   );
 }
 

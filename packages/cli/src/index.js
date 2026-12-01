@@ -229,6 +229,7 @@ import {
   projectOwnedScriptFinding,
   unknownHandBackFinding,
 } from "./package-script-ownership.js";
+import { earlierMcpPinMessage, earlierMcpPins } from "./mcp-pin.js";
 import {
   HTML_VALIDATE_WRAPPER_PATH,
   integrationConfigFiles,
@@ -2756,6 +2757,24 @@ async function planPackageScripts({
 }
 
 /**
+ * A warning for each project MCP configuration that pins the Calavera MCP server to a release
+ * earlier than this one, whose `apply_recipe` replaces the scripts this release keeps as the
+ * person's (ADR-0025, Decision 9).
+ *
+ * @param {unknown} recipe The recipe, whose package manager runs the `--init` command.
+ * @returns {Promise<ProjectInspectionFinding[]>}
+ */
+async function earlierMcpPinFindings(recipe) {
+  const initCommand = calaveraCommand(recipe, CONFIG_FILE, [], ["--init"]);
+  return (await earlierMcpPins(packageJson.version)).map((pin) => ({
+    severity: "warning",
+    kind: "mcp-server-pin-earlier",
+    path: pin.path,
+    message: earlierMcpPinMessage(pin, packageJson.version, initCommand),
+  }));
+}
+
+/**
  * Stops a run that hands back a script the plan does not write, before anything is written, so the
  * dry run never shows a plan apply would refuse (ADR-0025, Decision 5).
  *
@@ -2931,6 +2950,7 @@ export async function inspectProject(recipe, options = {}) {
         })()
       : undefined);
   findings.push(...(packageScriptPlan?.findings ?? []));
+  findings.push(...(await earlierMcpPinFindings(recipe)));
 
   // Inspection is read-only and does not resolve inputs, so a recipe that does not record
   // defaultBranch yet (#844) cannot plan the repository-controls files; say so instead of stopping.
@@ -7035,6 +7055,12 @@ export async function doctor(options, services = {}) {
       if (!pending) return stop(error);
       recipeIssues.push({ level: "error", message: errorText(error), check: "recipe" });
     }
+  }
+
+  // ADR-0025, Decision 9: an MCP configuration pinned to an earlier release, whose apply_recipe
+  // would replace the scripts this release keeps as the person's.
+  for (const { message } of await earlierMcpPinFindings(recipe)) {
+    issues.push({ level: "warning", check: "project", message });
   }
 
   let phase;
