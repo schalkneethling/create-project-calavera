@@ -32,7 +32,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { startRegistry } from "../../../scripts/rehearsal-registry.mjs";
-import { CACHE_PATH } from "../src/artifact-lifecycle.js";
+import { CACHE_PATH, CacheCopyError } from "../src/artifact-lifecycle.js";
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
@@ -422,6 +422,21 @@ function cacheCopyError(code, path, remedy) {
     return true;
   };
 }
+
+// A failed mkdir names only the folder it made, as `path`, and some errors name no path at all.
+test("CacheCopyError names the path the error names, and leaves the path out when there is none", () => {
+  const ending = "A dry run resolves through this copy so that it never changes the cache.";
+  assert.equal(
+    new CacheCopyError(
+      Object.assign(new Error("full"), { code: "ENOSPC", path: "/temporary/cache" }),
+    ).message,
+    `Calavera could not copy the artifact cache ${CACHE_PATH} into the system's temporary folder (ENOSPC at /temporary/cache). ${ending} Free space in the system's temporary folder, then run the dry run again.`,
+  );
+  assert.equal(
+    new CacheCopyError(Object.assign(new Error("busy"), { code: "EBUSY" })).message,
+    `Calavera could not copy the artifact cache ${CACHE_PATH} into the system's temporary folder (EBUSY). ${ending} Fix what the error code names, then run the dry run again.`,
+  );
+});
 
 test("apply --dry-run stops with the cause when it cannot copy the cache to rebuild a locked package, and changes nothing", async (t) => {
   await inProject(async ({ project }) => {
