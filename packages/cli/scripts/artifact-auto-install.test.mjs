@@ -29,7 +29,11 @@ import { callMcpTool, createMcpServer } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { TemporaryFolderError } from "../src/utils/cleanup.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory as snapshot } from "./project-snapshot.mjs";
+import {
+  assertOnlyApplyPlanWritten,
+  expectedApplyPlan,
+  snapshotDirectory as snapshot,
+} from "./project-snapshot.mjs";
 import { vitePlusFixtureRelease, writeVitePlusFormatter } from "./vite-plus-fixtures.mjs";
 
 const artifactPackagesRoot = fileURLToPath(new URL("../../artifacts/", import.meta.url));
@@ -410,7 +414,16 @@ test("dry_run_apply and apply_recipe auto-install unlocked artifacts the same wa
     assert.deepEqual(idsAndVersions(preview.result.autoInstalledArtifacts), [
       { id: "skill-project-goal", version: "0.1.0" },
     ]);
-    assert.deepEqual(await snapshot(), before);
+    // ADR-0024, Decision 8: the apply plan, with the recipe's hash, no lock, and the version the dry
+    // run resolved, is the dry run's only write.
+    await assertOnlyApplyPlanWritten(
+      before,
+      await snapshot(),
+      expectedApplyPlan({
+        recipe: preview.result.recipe,
+        artifacts: preview.result.autoInstalledArtifacts,
+      }),
+    );
 
     const applied = await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry);
     assert.deepEqual(idsAndVersions(applied.result.autoInstalledArtifacts), [
@@ -490,6 +503,8 @@ test("dry_run_apply through the MCP server resolves artifacts from the registry 
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
     const recipe = recipeWith(["skill-project-goal"]);
     const before = await snapshot();
+    /** @type {{ recipe: unknown, autoInstalledArtifacts: { id: string, version: string, tag: string, integrity: string }[] } | undefined} */
+    let dryRunResult;
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const server = createMcpServer(registry);
@@ -504,9 +519,10 @@ test("dry_run_apply through the MCP server resolves artifacts from the registry 
 
       assert.equal(response.isError, undefined, JSON.stringify(response.content));
       const preview =
-        /** @type {{ result: { autoInstalledArtifacts: { id: string, version: string }[] } }} */ (
+        /** @type {{ result: { recipe: unknown, autoInstalledArtifacts: { id: string, version: string, tag: string, integrity: string }[] } }} */ (
           response.structuredContent
         );
+      dryRunResult = preview.result;
       assert.deepEqual(idsAndVersions(preview.result.autoInstalledArtifacts), [
         { id: "skill-project-goal", version: "0.1.0" },
       ]);
@@ -515,7 +531,16 @@ test("dry_run_apply through the MCP server resolves artifacts from the registry 
       await client.close();
       await server.close();
     }
-    assert.deepEqual(await snapshot(), before);
+    // ADR-0024, Decision 8: the apply plan is the dry run's only write.
+    assert.ok(dryRunResult);
+    await assertOnlyApplyPlanWritten(
+      before,
+      await snapshot(),
+      expectedApplyPlan({
+        recipe: dryRunResult.recipe,
+        artifacts: dryRunResult.autoInstalledArtifacts,
+      }),
+    );
   });
 });
 

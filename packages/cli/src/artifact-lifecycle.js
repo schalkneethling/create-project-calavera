@@ -502,10 +502,12 @@ export async function pendingRollbackFiles() {
  * @param {boolean} dryRun
  * @param {ArtifactServices} [services]
  * @param {(sources: Map<string, string>) => Promise<unknown>} [preflight] Checks the complete set of sources before the install commits.
- * @param {{ entries?: ArtifactLockEntry[], dryRunCommand?: string }} [approval] `entries` are the
- *   artifacts a dry run reported; an unlocked selection listed there installs at exactly that
- *   version and tag, with that integrity, instead of resolving its tag again. `dryRunCommand` is
- *   the dry run a refusal of an approved version tells the person to run again.
+ * @param {{ entries?: ArtifactLockEntry[], dryRunCommand?: string, afterCommit?: () => Promise<void> }} [approval]
+ *   `entries` are the artifacts a dry run reported; an unlocked selection listed there installs at
+ *   exactly that version and tag, with that integrity, instead of resolving its tag again.
+ *   `dryRunCommand` is the dry run a refusal of an approved version tells the person to run again.
+ *   `afterCommit` runs right after the install's artifact transaction commits, before anything
+ *   else, so apply can delete the plan it installed from (ADR-0024, Decision 4).
  * @returns {Promise<{ sources: Map<string, string>, installed: ArtifactLockEntry[], changes: AiChange[], restore: () => Promise<void>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
  */
 export async function prepareArtifactSources(
@@ -562,6 +564,7 @@ export async function prepareArtifactSources(
       {
         byId: new Map((approval.entries ?? []).map((entry) => [entry.id, entry])),
         dryRunCommand: approval.dryRunCommand,
+        afterCommit: approval.afterCommit,
       },
       artifactFormatterLoader(services),
     );
@@ -604,8 +607,9 @@ export async function prepareArtifactSources(
  * @param {boolean} dryRun
  * @param {ArtifactRegistry} registry
  * @param {((sources: Map<string, string>) => Promise<unknown>) | undefined} preflight
- * @param {{ byId: Map<string, ArtifactLockEntry>, dryRunCommand?: string }} approval Selections to
- *   install at an approved version, and the dry run a refusal of one of them names.
+ * @param {{ byId: Map<string, ArtifactLockEntry>, dryRunCommand?: string, afterCommit?: () => Promise<void> }} approval
+ *   Selections to install at an approved version, the dry run a refusal of one of them names, and
+ *   what runs right after the install commits.
  * @param {() => Promise<ProjectFormatter>} loadFormatter Formats the state and lock the install writes.
  */
 async function installUnlockedArtifacts(
@@ -653,6 +657,7 @@ async function installUnlockedArtifacts(
       unlocked,
       {
         approvedById: approval.byId,
+        afterCommit: approval.afterCommit,
         advanceIds: new Set(),
         dryRun,
         keptEntries: lock.artifacts,
@@ -1923,8 +1928,9 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
  *
  * @param {{ ai?: unknown }} recipe
  * @param {ArtifactSelection[]} selections
- * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
- *   `loadFormatter` formats the state and the lock the transaction commits (#838).
+ * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, afterCommit?: () => Promise<void>, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
+ *   `loadFormatter` formats the state and the lock the transaction commits (#838). `afterCommit`
+ *   runs right after the commit, before anything else, and only apply's install passes it.
  * @param {ArtifactRegistry} registry
  * @returns {Promise<{ entries: ArtifactLockEntry[], changes: AiChange[], sourcePaths: Map<string, string>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
  */
@@ -2073,6 +2079,9 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
       commitStarted = true;
       await commitArtifactTransaction(stagingRoot, operations);
       commitStarted = false;
+      // ADR-0024, Decision 4: apply deletes its plan here, so no later step can fail between the
+      // commit and the deletion. It reports a plan it cannot delete instead of throwing.
+      await plan.afterCommit?.();
     }
     return {
       entries: nextEntries,

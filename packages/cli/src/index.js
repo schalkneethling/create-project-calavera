@@ -42,12 +42,25 @@ import {
   artifactCacheIgnoreLines,
   artifactCachePointers,
   artifactRegistry,
+  LOCK_PATH,
+  normalizePackageSelections,
+  pendingRollbackFiles,
   pendingTransactionRemedy,
   prepareArtifactSources,
+  readLock,
+  recoverArtifactTransaction,
   refuseLinkedArtifactFolders,
   runArtifactCommand,
   withArtifactTransactionLock,
 } from "./artifact-lifecycle.js";
+import {
+  deleteApplyPlan,
+  lockHash,
+  plannedArtifacts,
+  readPlanOnDisk,
+  recipeHash,
+  writeApplyPlan,
+} from "./apply-plan.js";
 import { doctorReportLines, phaseIssues } from "./doctor-report.js";
 import { unrecordedFileEntries } from "./phase-lines.js";
 import { deriveProjectPhase } from "./project-phase.js";
@@ -292,7 +305,8 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {InitPrompts} [initPrompts] Replaces the terminal prompts that `init` itself asks, so tests can answer them in-process (#1092). The input and test runner prompts that apply also asks are not part of it.
  * @property {import("./manifest-decision.js").AskForManifestChoice} [askForManifestChoice] Replaces the terminal prompt for the manifest choice, so tests can answer it (#430). It is used only where apply could prompt, and never in a dry run.
  * @property {ArtifactLockEntry[]} [approvedArtifacts] Artifacts a dry run reported it would lock; apply installs them at exactly those versions, and refuses one the registry serves with another integrity (#1364).
- * @property {string} [approvalDryRun] The dry-run command that a refusal of an approved artifact version tells the person to run again.
+ * @property {string} [approvalDryRun] The dry-run command that a refusal of an approved artifact version, or of the apply plan, tells the person to run again.
+ * @property {boolean} [applyPlan] Turns the apply plan on (ADR-0024): a dry run of a recipe that selects an artifact writes `.calavera/apply-plan.json`, and an apply reads, checks, installs from, and deletes it. Only `apply`, `update`, `dry_run_apply`, and `apply_recipe` pass it, and the apply-at-ancestor branch passes it on.
  * @property {PackageManager} [packageManager]
  * @property {"append" | "fallback"} [agentsMd]
  * @property {McpHarness} [mcpHarness]
@@ -404,6 +418,9 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {TemporaryFolderLeftover[]} temporaryFolderLeftovers Each temporary folder the command could not remove once it no longer needed it (#1033), with the error's code and the remedy. The command still finishes.
  * @property {Recipe} recipe The recipe apply used, with every artifact input filled in. After a dry run, pass this recipe to apply, so the values cannot change between approval and apply.
  * @property {ManifestDecision} [manifestDecision] Present when the directory has no package.json of its own but a manifest above it was found (#430): the choices, and `choice` once the person made one. Without a choice, or with abandon, nothing is planned and `changes` is empty.
+ * @property {string} [planPath] The absolute path of the apply plan a dry run wrote (ADR-0024), which records the artifact versions the next apply installs; present only when the dry run wrote one.
+ * @property {string} [consumedPlanPath] The absolute path of the apply plan this apply installed from and deleted (ADR-0024).
+ * @property {string} [removedPlanPath] The absolute path of an apply plan this apply deleted without installing from it, because its recipe selects no artifact (ADR-0024).
  *
  * @typedef {import("./ai/artifact-inputs.js").ResolvedInput} ResolvedInput
  * @typedef {import("./integration-inputs.js").ResolvedIntegrationInput} ResolvedIntegrationInput
@@ -2783,23 +2800,36 @@ export async function inspectProject(recipe, options = {}) {
 export async function applyRecipe(options) {
   const configPath = resolve(options.config);
 
+  // ADR-0024, Decision 2: apply and update both read and write the apply plan, and a refusal of
+  // it names the dry run of the command the person ran, with the recipe path they gave.
+  /** @param {Recipe} recipe */
+  const approvalDryRun = (recipe) =>
+    calaveraCommand(recipe, options.config, [options.command ?? "apply"], ["--dry-run"]);
+
   if (
     (options.command === "apply" || options.command === "update") &&
     !(await isInWorkingDirectory(configPath))
   ) {
     const recipeCopy = await planRecipeCopy(configPath, options.command);
-    return applyRecipeObject(
-      recipeFromJSON(parseJSON(recipeCopy.bytes.toString("utf8"), configPath), configPath),
-      {
-        ...options,
-        config: CONFIG_FILE,
-        recipeCopy,
-      },
+    const recipe = recipeFromJSON(
+      parseJSON(recipeCopy.bytes.toString("utf8"), configPath),
+      configPath,
     );
+    return applyRecipeObject(recipe, {
+      ...options,
+      config: CONFIG_FILE,
+      recipeCopy,
+      applyPlan: true,
+      approvalDryRun: approvalDryRun(recipe),
+    });
   }
 
   const recipe = await readRecipe(configPath);
-  return applyRecipeObject(recipe, options);
+  return applyRecipeObject(recipe, {
+    ...options,
+    applyPlan: true,
+    approvalDryRun: approvalDryRun(recipe),
+  });
 }
 
 /**
@@ -3097,11 +3127,40 @@ export async function applyRecipeObject(recipeInput, options = {}, artifactServi
   // on after such a failure, so a later step that fails names them with its own error.
   /** @type {unknown[]} */
   const leftoverFailures = [];
+  /** @type {{ files?: string[] }} */
+  const rollback = {};
   try {
-    return await planAndApplyRecipe(recipeInput, options, artifactServices, leftoverFailures);
+    return await planAndApplyRecipe(
+      recipeInput,
+      options,
+      artifactServices,
+      leftoverFailures,
+      rollback,
+    );
   } catch (error) {
-    throw errorWithLeftovers(error, leftoverFailures);
+    const reported = rollback.files ? errorAfterRollback(error, rollback.files) : error;
+    throw errorWithLeftovers(reported, leftoverFailures);
   }
+}
+
+/**
+ * ADR-0024, Decision 3: apply rolls back an interrupted artifact transaction before its refusals,
+ * so a refusal that follows can no longer say that Calavera wrote nothing. The error says first
+ * that apply rolled back the transaction and which files that restored, and the refusal's own
+ * "stopped before writing anything" becomes "anything else". How a rollback is reported in the
+ * result belongs to #612. The refusal's cause stays the error's cause, for diagnostics.
+ *
+ * @param {unknown} error
+ * @param {string[]} files The project paths the rollback restored.
+ */
+function errorAfterRollback(error, files) {
+  const message = (error instanceof Error ? error.message : String(error))
+    .replaceAll("stopped before writing anything", "then stopped before writing anything else")
+    .replaceAll("stop before writing anything", "stop before writing anything else");
+  return new Error(
+    `Apply first rolled back an interrupted artifact transaction${files.length > 0 ? `, which restored ${files.join(", ")}` : ""}. ${message}`,
+    { cause: error instanceof Error ? error.cause : undefined },
+  );
 }
 
 /**
@@ -3110,9 +3169,17 @@ export async function applyRecipeObject(recipeInput, options = {}, artifactServi
  * @param {ArtifactServices} artifactServices
  * @param {unknown[]} leftoverFailures Receives each failure to remove a temporary folder after the
  *   last planning step.
+ * @param {{ files?: string[] }} rollback Receives the files apply restored when it rolled back an
+ *   interrupted artifact transaction.
  * @returns {Promise<ApplyResult>}
  */
-async function planAndApplyRecipe(recipeInput, options, artifactServices, leftoverFailures) {
+async function planAndApplyRecipe(
+  recipeInput,
+  options,
+  artifactServices,
+  leftoverFailures,
+  rollback,
+) {
   // Read before validation, which drops a recorded default runner from the recipe (#890).
   const recordedStrykerOptions = recipeInput?.integrationOptions?.[STRYKER_ID];
   const recordsTestRunner =
@@ -3149,6 +3216,7 @@ async function planAndApplyRecipe(recipeInput, options, artifactServices, leftov
       manifestOutcome.decision,
       artifactServices,
       leftoverFailures,
+      rollback,
     );
   // #611: a real run holds the artifact transaction lock from its first check to its last write,
   // so another Calavera command can neither roll back nor interleave with its artifact step. The
@@ -3167,6 +3235,8 @@ async function planAndApplyRecipe(recipeInput, options, artifactServices, leftov
  * @param {ManifestDecision | undefined} manifestDecision
  * @param {ArtifactServices} artifactServices
  * @param {unknown[]} leftoverFailures
+ * @param {{ files?: string[] }} rollback Receives the files apply restored when it rolled back an
+ *   interrupted artifact transaction.
  * @returns {Promise<ApplyResult>}
  */
 async function applyRecipeHere(
@@ -3176,7 +3246,17 @@ async function applyRecipeHere(
   manifestDecision,
   artifactServices,
   leftoverFailures,
+  rollback,
 ) {
+  // ADR-0024, Decision 3: an interrupted artifact transaction is rolled back here, for every
+  // recipe, before every refusal below, before the state is read, because the rollback restores
+  // the state, and before the plan check, because it restores the lock the plan records. A dry run
+  // still refuses a pending transaction instead, when it prepares the artifact sources.
+  if (!applyOptions.dryRun) {
+    const restored = await pendingRollbackFiles();
+    await recoverArtifactTransaction();
+    if (restored !== null) rollback.files = restored;
+  }
   // A recipe that cannot apply in this directory stops before anyone is asked for an input value.
   // These checks read only the selections and the package manager, which inputs do not change.
   const integrations = resolveRecipeIntegrations(recipeInput);
@@ -3269,6 +3349,12 @@ async function applyRecipeHere(
       ].join("\n"),
     );
   }
+  // ADR-0024, Decision 3: the plan is read and checked once the recipe has every input, and before
+  // apply writes anything, the package.json that create-here creates included. Only a recipe that
+  // selects an artifact uses a plan; any other apply reads it only to delete it at the end.
+  const plan = applyOptions.applyPlan
+    ? await readApplyPlanForRecipe(recipe, applyOptions)
+    : undefined;
   // Only a project Calavera already applied to can have a config or scripts
   // that are unchanged; on a first apply the whole plan is new. Other commands
   // write the state file too, so its profile, not its existence, shows an
@@ -3476,7 +3562,11 @@ async function applyRecipeHere(
       await buildAiApplyResult(recipe, { dryRun: true }, previousState, sources);
       await planWiring(sources);
     },
-    { entries: applyOptions.approvedArtifacts, dryRunCommand: applyOptions.approvalDryRun },
+    {
+      entries: plan?.approved ?? applyOptions.approvedArtifacts,
+      dryRunCommand: applyOptions.approvalDryRun,
+      afterCommit: plan?.consume,
+    },
   );
   // Planned again from the sources apply installs from, and still before any skill is written.
   const wiringPlan = await planWiring(artifactPlan.sources).catch(async (error) => {
@@ -3861,6 +3951,15 @@ async function applyRecipeHere(
     }
   }
 
+  // ADR-0024, Decisions 2 and 4: a dry run writes the plan last, so a result never reports a plan
+  // that was not written. An apply whose transaction did not delete the plan deletes it after its
+  // last write. Neither runs when apply stopped earlier, which keeps an earlier plan.
+  /** @type {PlanReport} */
+  const planReport = plan
+    ? applyOptions.dryRun
+      ? await plan.write(autoInstalledArtifacts, loadFormatter)
+      : await plan.finish()
+    : {};
   /** @type {ApplyResult} */
   const result = {
     command: "apply",
@@ -3900,11 +3999,113 @@ async function applyRecipeHere(
     wiringWarnings,
     ignoreChanges,
     stagingLeftovers,
-    temporaryFolderLeftovers: leftoverFolders,
+    temporaryFolderLeftovers: [...leftoverFolders, ...(planReport.leftovers ?? [])],
     recipe,
     ...(manifestDecision ? { manifestDecision } : {}),
+    ...(planReport.planPath === undefined ? {} : { planPath: planReport.planPath }),
+    ...(planReport.consumedPlanPath === undefined
+      ? {}
+      : { consumedPlanPath: planReport.consumedPlanPath }),
+    ...(planReport.removedPlanPath === undefined
+      ? {}
+      : { removedPlanPath: planReport.removedPlanPath }),
   };
   return result;
+}
+
+/**
+ * ADR-0024: reads the apply plan in the project apply applies to, and, for an apply whose recipe
+ * selects an artifact, checks it against `recipe` and the artifact lock, and returns the planned
+ * artifacts to install. The returned functions finish the plan's lifecycle: `consume` runs right
+ * after the install's artifact transaction commits, `finish` after apply's last write when no
+ * transaction ran it, and `write`, in a dry run, writes the plan for this recipe. A recipe that
+ * selects no artifact never stops on a plan: its apply deletes one at the end, and its dry run
+ * writes none.
+ *
+ * @typedef {{ planPath?: string, consumedPlanPath?: string, removedPlanPath?: string, leftovers?: TemporaryFolderLeftover[] }} PlanReport
+ *   What the plan's lifecycle did in this run, for the result.
+ *
+ * @param {Recipe} recipe The recipe with every input filled in, as the result reports it.
+ * @param {{ dryRun: boolean, approvalDryRun?: string }} applyOptions
+ */
+async function readApplyPlanForRecipe(recipe, applyOptions) {
+  const selectsArtifact = normalizePackageSelections(recipe.ai).length > 0;
+  const expected = {
+    recipeHash: recipeHash(recipe),
+    // The digest of the lock as this run read it.
+    lockHash: await lockHash(LOCK_PATH),
+  };
+  /** @type {PlanReport | undefined} */
+  let consumed;
+
+  if (applyOptions.dryRun) {
+    return {
+      approved: undefined,
+      consume: undefined,
+      /** @returns {Promise<PlanReport>} */
+      finish: async () => ({}),
+      /**
+       * @param {ArtifactLockEntry[]} artifacts The dry run's auto-installed artifacts.
+       * @param {() => Promise<import("./utils/project-formatter.js").ProjectFormatter>} loadFormatter
+       * @returns {Promise<PlanReport>}
+       */
+      write: async (artifacts, loadFormatter) => {
+        if (!selectsArtifact) return {};
+        const { path, leftovers } = await writeApplyPlan(
+          {
+            schemaVersion: 1,
+            ...expected,
+            artifacts: artifacts.map(({ id, version, tag, integrity }) => ({
+              id,
+              version,
+              tag,
+              integrity,
+            })),
+          },
+          loadFormatter,
+        );
+        return { planPath: path, leftovers };
+      },
+    };
+  }
+
+  const onDisk = await readPlanOnDisk();
+  const approved = selectsArtifact
+    ? plannedArtifacts(onDisk, {
+        ...expected,
+        unlockedIds: await unlockedSelectionIds(recipe),
+        dryRunCommand: applyOptions.approvalDryRun ?? "the dry run",
+      })
+    : undefined;
+  /** @returns {Promise<PlanReport>} */
+  const remove = async () => {
+    const { removedPath, leftovers } = await deleteApplyPlan(onDisk);
+    // A plan apply installed from is consumed; one an apply without artifacts deletes is removed.
+    const field = selectsArtifact ? "consumedPlanPath" : "removedPlanPath";
+    return { ...(removedPath === undefined ? {} : { [field]: removedPath }), leftovers };
+  };
+  return {
+    approved: /** @type {ArtifactLockEntry[] | undefined} */ (approved),
+    consume: async () => {
+      consumed = await remove();
+    },
+    finish: async () => consumed ?? (await remove()),
+    /** @returns {Promise<PlanReport>} */
+    write: async () => ({}),
+  };
+}
+
+/**
+ * The IDs of the artifacts `recipe` selects that have no lock entry, in the recipe's order, which
+ * are the artifacts a dry run plans to install.
+ *
+ * @param {Recipe} recipe
+ */
+async function unlockedSelectionIds(recipe) {
+  const lockedIds = new Set((await readLock()).artifacts.map(({ id }) => id));
+  return normalizePackageSelections(recipe.ai)
+    .map(({ id }) => id)
+    .filter((id) => !lockedIds.has(id));
 }
 
 /**

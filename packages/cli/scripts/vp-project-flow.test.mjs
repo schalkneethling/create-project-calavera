@@ -15,6 +15,7 @@ import { textHash } from "../src/utils/hash.js";
 import { writeMcpServersJsonConfig } from "../src/utils/mcp-config.js";
 import { loadProjectFormatter } from "../src/utils/project-formatter.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { assertOnlyApplyPlanWritten, expectedApplyPlan } from "./project-snapshot.mjs";
 import { isRemovedToolchainId } from "./removed-toolchain-ids.mjs";
 import {
   copyReleaseFixture,
@@ -341,7 +342,23 @@ async function runFlow({ directory, integrations, quality, guard }, root) {
       scripts.filter((name) => vpScripts.includes(name)),
       [],
     );
-    assert.deepEqual(await snapshotTree(root), before, "the dry run changed a file");
+    // ADR-0024, Decision 8: with the guard, the recipe selects an artifact, so the dry run writes
+    // the apply plan, and that plan, with the recipe's hash and no lock, is its only write.
+    // Without the guard it selects none, so the dry run still writes nothing.
+    if (guard) {
+      await assertOnlyApplyPlanWritten(
+        before,
+        await snapshotTree(root),
+        expectedApplyPlan({
+          recipe: dryRun.result.recipe,
+          artifacts: dryRun.result.autoInstalledArtifacts,
+        }),
+        root,
+        directory,
+      );
+    } else {
+      assert.deepEqual(await snapshotTree(root), before, "the dry run changed a file");
+    }
 
     const applied = await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry());
     assert.equal(applied.result.dryRun, false);

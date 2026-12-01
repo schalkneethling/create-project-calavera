@@ -9,6 +9,8 @@
 // artifacts, with every artifact's hook groups under it (#1145). The `--json` and MCP results
 // keep their shape and text; where a note there repeats what the summary already names, the
 // summary prints a shorter form of it.
+import { relative } from "node:path";
+
 import { summaryWiringWarning } from "./ai/artifact-wiring.js";
 import { aiArtifactOutputPaths, resolveAiArtifacts } from "./ai/artifacts.js";
 import {
@@ -63,6 +65,15 @@ const FINDINGS_IN_PROJECT_GROUP = new Set([
 export const APPLY_DRY_RUN_HEADLINE = "Calavera apply dry run complete. No files were changed.";
 
 /**
+ * The headline of an apply dry run that wrote the apply plan, its one write (ADR-0024, Decision 7).
+ *
+ * @param {string} planPath The plan's absolute path.
+ */
+function planHeadline(planPath) {
+  return `Calavera apply dry run complete. Calavera wrote only ${relative(process.cwd(), planPath)}, which the next apply uses to install the artifact versions shown.`;
+}
+
+/**
  * The lines `apply --dry-run` and `apply` print for `result`, in order. The caller prints a line
  * with the logger method its level names.
  *
@@ -73,7 +84,7 @@ export const APPLY_DRY_RUN_HEADLINE = "Calavera apply dry run complete. No files
 export function applySummaryLines(result, options = {}) {
   return [
     result.dryRun
-      ? info(APPLY_DRY_RUN_HEADLINE)
+      ? info(result.planPath === undefined ? APPLY_DRY_RUN_HEADLINE : planHeadline(result.planPath))
       : { level: "success", text: "Calavera apply complete." },
     ...applySummaryBody(result, options),
   ];
@@ -113,6 +124,14 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
   pushGroup(lines, "Notes", [
     ...result.pointers.map((pointer) => info(`${ITEM}${summaryPointer(pointer, files.listed)}`)),
     ...result.inputWarnings.map((warning) => warn(`${ITEM}${warning}`)),
+    // ADR-0024, Decision 7: the plan apply deleted, which is not one of the recipe's changes.
+    ...[result.consumedPlanPath, result.removedPlanPath]
+      .filter((path) => path !== undefined)
+      .map((path) =>
+        info(
+          `${ITEM}Removed ${relative(process.cwd(), path)}, the plan ${result.consumedPlanPath === undefined ? "an earlier" : "the"} dry run wrote.`,
+        ),
+      ),
     // #1033: a temporary folder the command could not remove; it finished all the same.
     ...result.temporaryFolderLeftovers.map((leftover) =>
       warn(`${ITEM}${temporaryFolderLeftoverLine(leftover)}`),
