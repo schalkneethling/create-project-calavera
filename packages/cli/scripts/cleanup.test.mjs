@@ -14,6 +14,7 @@ import {
   cleanupFailures,
   errorAfterCleanups,
   errorWithLeftovers,
+  makeFoldersRemovable,
   removeTemporaryFolder,
   runCleanups,
   temporaryFolderLeftoverLine,
@@ -120,15 +121,17 @@ test("removeTemporaryFolder removes the folder and everything in it, and accepts
 
 // #1336: a dry run's copy of an artifact cache keeps the modes of its folders, so it can hold
 // folders nobody can write to.
-test("removeTemporaryFolder removes a folder that holds folders nobody can write to", async () => {
-  await using parent = await mkdtempDisposable(join(tmpdir(), "calavera-remove-read-only-"));
+test("makeFoldersRemovable lets a folder that holds folders nobody can write to be removed, and accepts a missing folder", async () => {
+  await using parent = await mkdtempDisposable(join(tmpdir(), "calavera-removable-"));
   const folder = join(parent.path, "temporary");
   await fsPromises.mkdir(join(folder, "read-only", "nested"), { recursive: true });
   await writeFile(join(folder, "read-only", "nested", "file.txt"), "text\n");
   await fsPromises.chmod(join(folder, "read-only", "nested"), 0o555);
   await fsPromises.chmod(join(folder, "read-only"), 0o555);
 
+  await makeFoldersRemovable(folder);
   await removeTemporaryFolder(folder);
+  await makeFoldersRemovable(folder);
 
   await assert.rejects(stat(folder), { code: "ENOENT" });
 });

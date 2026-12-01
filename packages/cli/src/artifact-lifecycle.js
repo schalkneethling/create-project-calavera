@@ -52,6 +52,7 @@ import {
   createTemporaryFolder,
   errorAfterCleanups,
   errorWithLeftovers,
+  makeFoldersRemovable,
   removeTemporaryFolder,
   runCleanups,
   temporaryFolderLeftovers,
@@ -871,22 +872,30 @@ async function copyCacheForDryRun(source, destination) {
 export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registry) {
   const stage = join(temporaryRoot, "package");
   const cache = dryRun ? join(temporaryRoot, "cache") : resolve(CACHE_PATH);
-  if (dryRun && (await fileExists(CACHE_PATH))) {
-    await copyCacheForDryRun(resolve(CACHE_PATH), cache);
+  try {
+    if (dryRun && (await fileExists(CACHE_PATH))) {
+      await copyCacheForDryRun(resolve(CACHE_PATH), cache);
+    }
+    await mkdir(stage, { recursive: true });
+    const resolution = await registry.resolve({
+      id: entry.id,
+      tag: entry.tag,
+      version: entry.version,
+      cache,
+      offline: true,
+    });
+    const extracted = await registry.extract(resolution, stage, packageJson.version);
+    if (extracted.payloadHash !== entry.payloadHash) {
+      throw new Error(`Locked payload hash mismatch for ${entry.id}.`);
+    }
+    return { stage, extracted };
+  } finally {
+    // The copy keeps the modes of the cache's folders, so a read-only folder would stop the
+    // caller's removal of `temporaryRoot`. Nothing reads the copy after the lookup, so its folders
+    // are made writable now, before any removal starts (#1336). When that fails, the removal
+    // reports the folder it leaves, so the failure never replaces the lookup's outcome.
+    if (dryRun) await makeFoldersRemovable(cache).catch(() => {});
   }
-  await mkdir(stage, { recursive: true });
-  const resolution = await registry.resolve({
-    id: entry.id,
-    tag: entry.tag,
-    version: entry.version,
-    cache,
-    offline: true,
-  });
-  const extracted = await registry.extract(resolution, stage, packageJson.version);
-  if (extracted.payloadHash !== entry.payloadHash) {
-    throw new Error(`Locked payload hash mismatch for ${entry.id}.`);
-  }
-  return { stage, extracted };
 }
 
 /**

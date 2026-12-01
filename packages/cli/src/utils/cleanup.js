@@ -141,7 +141,8 @@ function removeLiveFoldersOnExit() {
     try {
       rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
     } catch {
-      // A read-only folder inside it makes the removal fail, with EACCES or ENOTEMPTY.
+      // A read-only folder inside it makes the removal fail, with EACCES or ENOTEMPTY. rmSync has
+      // stopped when it throws, so nothing else removes entries during the walk.
       try {
         makeFoldersRemovableSync(folder);
         rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
@@ -174,14 +175,16 @@ export async function createTemporaryFolder(prefix) {
  * Lets the owner read, write, and enter `folder` and every folder inside it, without following
  * links, so that the folder can be removed. A copy keeps the modes of what it copies, so a dry
  * run's copy of an artifact cache with read-only folders is read-only too (#1336). Only folders
- * need it, because removing a file needs write permission on its folder, not on the file. A folder
- * that is gone is skipped, because the removal that failed can still finish removing others after
- * it rejects.
+ * need it, because removing a file needs write permission on its folder, not on the file. Nothing
+ * happens when `folder` is not there.
+ *
+ * Call it before the removal starts, never after a removal fails: `rm` rejects at its first error
+ * while it still removes other entries, so a walk after the failure races those removals.
  *
  * @param {string} folder
  * @returns {Promise<void>}
  */
-async function makeFoldersRemovable(folder) {
+export async function makeFoldersRemovable(folder) {
   let entries;
   try {
     await chmod(folder, 0o700);
@@ -196,22 +199,23 @@ async function makeFoldersRemovable(folder) {
 }
 
 /**
- * `makeFoldersRemovable` for the exit callback, which must finish before the process ends.
+ * `makeFoldersRemovable` for the exit callback, which must finish before the process ends. An
+ * interrupt can come while a dry run still reads its copy of the cache, before the copy's folders
+ * are made writable.
  *
  * @param {string} folder
  */
 function makeFoldersRemovableSync(folder) {
   chmodSync(folder, 0o700);
-  // rmSync has finished when it throws, so nothing else removes entries during this walk.
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
     if (entry.isDirectory()) makeFoldersRemovableSync(join(folder, entry.name));
   }
 }
 
 /**
- * Removes `folder` and everything in it, if it is there, including read-only folders inside it. A
- * folder that `createTemporaryFolder` made is no longer removed when the process exits once this
- * succeeds; when this fails, it still is.
+ * Removes `folder` and everything in it, if it is there. A folder that `createTemporaryFolder`
+ * made is no longer removed when the process exits once this succeeds; when this fails, it still
+ * is.
  *
  * @param {string} folder
  * @returns {Promise<void>}
@@ -219,15 +223,8 @@ function makeFoldersRemovableSync(folder) {
 export async function removeTemporaryFolder(folder) {
   try {
     await rm(folder, { recursive: true, force: true });
-  } catch {
-    // A read-only folder inside it makes the removal fail, with EACCES or ENOTEMPTY, so the folders
-    // are made writable and the removal runs once more.
-    try {
-      await makeFoldersRemovable(folder);
-      await rm(folder, { recursive: true, force: true });
-    } catch (retryError) {
-      throw new TemporaryFolderError(folder, retryError);
-    }
+  } catch (error) {
+    throw new TemporaryFolderError(folder, error);
   }
   if (liveTemporaryFolders.delete(folder) && liveTemporaryFolders.size === 0) {
     removeExitCallback?.();
