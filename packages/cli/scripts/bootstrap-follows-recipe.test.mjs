@@ -432,6 +432,23 @@ test("--init --config with the project's own calavera.config.json prints the ste
   ]);
 });
 
+test("--init --config with the project's own recipe named through a linked folder still prints the steps for a project with a recipe", async () => {
+  await using fixture = await project();
+  await using links = await createTemporaryFixture("bootstrap-recipe-links", {});
+  await writeFile(join(fixture.root, "calavera.config.json"), json(noAi));
+  await symlink(fixture.root, join(links.root, "project"));
+
+  const { commands } = await bootstrapAndRunNextSteps(
+    fixture.root,
+    join(links.root, "project", "calavera.config.json"),
+  );
+
+  assert.deepEqual(commands, [
+    "npm create project-calavera apply -- --dry-run",
+    "npm create project-calavera apply",
+  ]);
+});
+
 test("--init --config with another path inside the project passes that path to apply", async () => {
   await using fixture = await project();
   await mkdir(join(fixture.root, "recipes"));
@@ -592,4 +609,174 @@ test("the help states the bootstrap's rule on the agent-init, --init, and --conf
     help,
     /^ {23}With --init, agent-init, or bootstrap: install the Calavera skill\n {23}only when this recipe selects skill-calavera$/m,
   );
+});
+
+/**
+ * Runs `agentBootstrap` in-process in `root`, so mutation testing sees the code it runs. The tests
+ * above run the real CLI in a child process, which Stryker's coverage cannot attribute.
+ *
+ * @param {string} root
+ * @param {Record<string, unknown>} options
+ */
+async function bootstrapInProcess(root, options) {
+  const previousDirectory = process.cwd();
+  process.chdir(root);
+  try {
+    return await agentBootstrap({ json: true, mcpHarness: "skip", ...options });
+  } finally {
+    process.chdir(previousDirectory);
+  }
+}
+
+test("in-process: a recipe that leaves the skill out gets one skip with the reason, and no state or .coderabbit.yaml change", async () => {
+  await using fixture = await project();
+  await writeFile(join(fixture.root, "team.json"), json(leavesSkillOut));
+  // A state from an earlier bootstrap whose text is out of date: a run that installs the skill
+  // would update it, and this run leaves it alone.
+  await mkdir(join(fixture.root, ".calavera"));
+  await writeFile(join(fixture.root, STATE), '{"version":1,"aiArtifacts":[]}');
+
+  for (const dryRun of [true, false]) {
+    const result = await bootstrapInProcess(fixture.root, {
+      config: "team.json",
+      configGiven: true,
+      dryRun,
+    });
+
+    assert.deepEqual(
+      result.changes.filter(({ path }) => [BASE_SKILL, STATE, CODERABBIT].includes(path)),
+      [{ type: "skip", path: BASE_SKILL, reason: "team.json does not select skill-calavera." }],
+    );
+    assert.deepEqual(result.nextSteps, [
+      `Your recipe is at ${join(fixture.root, "team.json")}. Calavera has not applied it.`,
+      "  Preview it, then apply it after you approve the preview:",
+      "    npm create project-calavera apply -- --dry-run --config team.json",
+      "    npm create project-calavera apply -- --config team.json",
+    ]);
+  }
+  assert.equal(await readFile(join(fixture.root, STATE), "utf8"), '{"version":1,"aiArtifacts":[]}');
+  assert.equal(await exists(join(fixture.root, BASE_SKILL)), false);
+  assert.equal(await exists(join(fixture.root, CODERABBIT)), false);
+});
+
+test("in-process: a recipe that selects the skill, and no --config at all, install it and update an out-of-date state", async () => {
+  for (const options of [{ config: "team.json", configGiven: true }, { configGiven: false }]) {
+    await using fixture = await project();
+    await writeFile(join(fixture.root, "team.json"), json(selectsById));
+    await mkdir(join(fixture.root, ".calavera"));
+    await writeFile(join(fixture.root, STATE), '{"version":1,"aiArtifacts":[]}');
+
+    const result = await bootstrapInProcess(fixture.root, options);
+
+    assert.deepEqual(
+      result.changes.filter(({ path }) => path === STATE),
+      [{ type: "update", path: STATE, reason: "Brought up to date." }],
+    );
+    assert.ok(result.changes.some(({ path, type }) => path === BASE_SKILL && type === "write"));
+    assert.equal(
+      result.changes.some(({ reason }) => /does not select/.test(reason ?? "")),
+      false,
+    );
+    assert.ok(await exists(join(fixture.root, BASE_SKILL, "SKILL.md")));
+  }
+});
+
+test("in-process: the next steps follow each row of ADR-0026's Decision 4 table", async () => {
+  await using outside = await createTemporaryFixture("bootstrap-recipe-outside", {
+    "recipe.json": json(noAi),
+  });
+  const source = join(outside.root, "recipe.json");
+  const steps = async (
+    /** @type {Record<string, string>} */ files,
+    /** @type {string} */ config,
+    /** @type {(root: string) => Promise<unknown>} */ prepare = async () => {},
+  ) => {
+    await using fixture = await project(files);
+    await prepare(fixture.root);
+    const { nextSteps } = await bootstrapInProcess(fixture.root, {
+      config,
+      configGiven: true,
+      dryRun: true,
+    });
+    return { root: fixture.root, nextSteps };
+  };
+  const packageJSON = { "package.json": json({ name: "rows" }) };
+  const heading = `Your recipe is at ${source}. Calavera has not applied it.`;
+
+  const own = await steps(
+    { ...packageJSON, "calavera.config.json": json(noAi) },
+    "calavera.config.json",
+  );
+  assert.equal(
+    own.nextSteps[0],
+    `Your project has a recipe at ${join(own.root, "calavera.config.json")}. Calavera has not applied it.`,
+  );
+
+  const copyable = await steps(packageJSON, source);
+  assert.deepEqual(copyable.nextSteps, [
+    heading,
+    `  Preview it, then apply it after you approve the preview. apply copies it into ${join(copyable.root, "calavera.config.json")}:`,
+    `    npm create project-calavera apply -- --dry-run --config ${source}`,
+    `    npm create project-calavera apply -- --config ${source}`,
+  ]);
+
+  const differs = await steps({ ...packageJSON, "calavera.config.json": "{}\n" }, source);
+  const target = join(differs.root, "calavera.config.json");
+  assert.deepEqual(differs.nextSteps, [
+    heading,
+    `  Applying it with --config would stop: ${target} already exists and differs from ${source}, given with --config, and apply never replaces a project's recipe.`,
+    `  To apply ${source}, replace ${target} with it. To keep the project's recipe, leave ${target} as it is. Either way, preview and apply without --config:`,
+    "    npm create project-calavera apply -- --dry-run",
+    "    npm create project-calavera apply",
+  ]);
+
+  const linked = await steps(packageJSON, source, (root) =>
+    symlink(source, join(root, "calavera.config.json")),
+  );
+  const linkedTarget = join(linked.root, "calavera.config.json");
+  assert.deepEqual(linked.nextSteps, [
+    heading,
+    `  Applying it with --config would stop: ${linkedTarget} is a symbolic link, not a regular file, so apply cannot copy ${source} there without writing somewhere else.`,
+    `  Replace ${linkedTarget} with the recipe file itself, or remove it, then preview and apply ${source} with --config.`,
+  ]);
+
+  const folder = await steps(packageJSON, source, (root) =>
+    mkdir(join(root, "calavera.config.json")),
+  );
+  assert.match(folder.nextSteps[1], /is a directory or other entry, not a regular file/);
+
+  const noRoot = await steps({ "README.md": "# No package.json\n" }, source);
+  assert.deepEqual(noRoot.nextSteps, [
+    heading,
+    `  Applying it with --config would stop: ${noRoot.root} has no package.json, so it is not a project root. apply --config copies a recipe from outside the project into the project root, which is the current directory and must contain a package.json.`,
+    `  Change to the project folder that contains package.json, then preview and apply ${source} with --config from there.`,
+  ]);
+});
+
+test("in-process: --init and the aliases name themselves and the remedy in a recipe refusal", async () => {
+  await using fixture = await project();
+  for (const [options, name] of [
+    [{ init: true, command: "agent-init" }, "--init"],
+    [{ command: "agent-init" }, "agent-init"],
+    [{ command: "bootstrap" }, "bootstrap"],
+  ]) {
+    await assert.rejects(
+      bootstrapInProcess(fixture.root, { ...options, config: "missing.json", configGiven: true }),
+      (/** @type {Error} */ error) => {
+        assert.ok(
+          error.message.startsWith(
+            `${name} refused: the recipe given with --config, ${join(fixture.root, "missing.json")}, could not be read: `,
+          ),
+          error.message,
+        );
+        assert.ok(
+          error.message.endsWith(
+            `. Fix the recipe, or run ${name} without --config. No files were changed.`,
+          ),
+          error.message,
+        );
+        return true;
+      },
+    );
+  }
 });

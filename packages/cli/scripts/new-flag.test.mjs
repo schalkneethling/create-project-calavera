@@ -27,6 +27,7 @@ import {
   json,
   libraryManifest,
   vitePlusConfig,
+  writeVitePlusFormatter,
 } from "./vite-plus-fixtures.mjs";
 
 // These tests match the CLI's error output without the debug switch from #663, also when a
@@ -1709,6 +1710,117 @@ test("--new --config names --config calavera.config.json in the remedy when the 
     ),
     result.stderr,
   );
+});
+
+/**
+ * Runs `newProject` in-process in the workspace's `work` folder, with a runner that scaffolds a
+ * Vite+ project into `work/my-lib` as the stub does, so mutation testing sees the code it runs.
+ *
+ * @param {{ work: string }} workspace
+ * @param {string[]} args
+ */
+async function newProjectInProcess(workspace, args) {
+  const previousCwd = process.cwd();
+  process.chdir(workspace.work);
+  try {
+    return await newProject(parseArgs(args), {
+      env: {},
+      spawnRunner: async () => {
+        const target = join(workspace.work, "my-lib");
+        await mkdir(target, { recursive: true });
+        await writeFile(join(target, "package.json"), json(libraryManifest));
+        await writeFile(join(target, "vite.config.ts"), vitePlusConfig);
+        await writeVitePlusFormatter(target);
+        return { exitCode: 0, signal: null };
+      },
+    });
+  } finally {
+    process.chdir(previousCwd);
+  }
+}
+
+test("in-process: --new --config names the skill outcome in the confirmation and follows the recipe (ADR-0026)", async () => {
+  for (const [source, installs] of [
+    [leavesSkillOutSource, false],
+    [selectsSkillSource, true],
+  ]) {
+    await using workspace = await createTemporaryWorkspace(`in-process-${installs}`);
+    await writeFile(join(workspace.work, "recipe.json"), source);
+
+    const preview = await newProjectInProcess(workspace, [
+      "--dry-run",
+      "--config",
+      "recipe.json",
+      "--new",
+      "vite",
+    ]);
+    assert.equal(
+      preview.confirmation.at(-1),
+      installs
+        ? "- The bootstrap installs the Calavera skill, because the recipe selects skill-calavera."
+        : "- The bootstrap does not install the Calavera skill, because the recipe does not select skill-calavera.",
+    );
+
+    const result = await newProjectInProcess(workspace, [
+      "--yes",
+      "--config",
+      "recipe.json",
+      "--new",
+      "vite:library",
+    ]);
+    const skip = {
+      type: "skip",
+      path: ".agents/skills/calavera",
+      reason: "calavera.config.json does not select skill-calavera.",
+    };
+    assert.equal(
+      result.bootstrap.changes.some(
+        (/** @type {{ type: string, path: string, reason?: string }} */ change) =>
+          JSON.stringify(change) === JSON.stringify(skip),
+      ),
+      !installs,
+    );
+    assert.equal(
+      await exists(join(workspace.work, "my-lib", ".agents/skills/calavera/SKILL.md")),
+      installs,
+    );
+  }
+});
+
+test("in-process: --new without --config adds no skill line to the confirmation (ADR-0026)", async () => {
+  await using workspace = await createTemporaryWorkspace("in-process-no-config");
+  const preview = await newProjectInProcess(workspace, ["--dry-run", "--new", "vite"]);
+  assert.equal(
+    preview.confirmation.at(-1),
+    "- After a successful scaffold, Calavera runs the --init agent bootstrap in the new directory.",
+  );
+});
+
+test("in-process: the --new failure remedy passes --config calavera.config.json only with a recipe (ADR-0026)", async () => {
+  for (const withRecipe of [true, false]) {
+    await using workspace = await createTemporaryWorkspace(`in-process-remedy-${withRecipe}`);
+    await writeFile(join(workspace.work, "recipe.json"), leavesSkillOutSource);
+    await mkdir(join(workspace.work, "my-lib"));
+    await writeFile(join(workspace.work, "my-lib", ".calavera"), "not a folder\n");
+
+    await assert.rejects(
+      newProjectInProcess(workspace, [
+        "--yes",
+        ...(withRecipe ? ["--config", "recipe.json"] : []),
+        "--new",
+        "vite:library",
+      ]),
+      (/** @type {Error} */ error) => {
+        assert.ok(
+          error.message.endsWith(
+            `Run the bootstrap in that directory: cd ${join(workspace.work, "my-lib")} && npm create project-calavera -- --init${withRecipe ? " --config calavera.config.json" : ""}`,
+          ),
+          error.message,
+        );
+        return true;
+      },
+    );
+  }
 });
 
 test("--new prints the bootstrap summary in labeled groups, with the prompt as its own block (#601)", async () => {

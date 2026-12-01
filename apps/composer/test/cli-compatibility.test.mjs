@@ -260,6 +260,17 @@ test("filterArtifactsForCli keeps the bootstrap rule notes only for a CLI that f
   }
 });
 
+test("filterArtifactsForCli removes only notes it can find at the end of the description", () => {
+  const skill = listAiArtifactOptions().find(({ id }) => id === "skill-calavera");
+  assert.ok(skill);
+  const edited = { ...skill, description: "Written elsewhere." };
+
+  assert.deepEqual(filterArtifactsForCli([edited], "7.0.1"), [{ ...edited, notes: [] }]);
+  // The raw catalog carries bootstrapRule without notes, and passes through unchanged.
+  const raw = aiArtifactCatalog.find(({ id }) => id === "skill-calavera");
+  assert.deepEqual(filterArtifactsForCli([raw], "7.0.1"), [raw]);
+});
+
 test("published CLI lookup fails closed to the known v2.2 catalog", async () => {
   const compatibility = await loadPublishedCliCompatibility(async () => {
     throw new Error("registry unavailable");

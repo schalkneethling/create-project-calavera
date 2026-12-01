@@ -180,6 +180,8 @@ test("the Calavera skill row describes the bootstrap's rule only from the CLI th
   await expect(hint).toHaveText(
     "With --config, --new and --init install this skill only when the recipe selects it. Without --config, the agent bootstrap installs it.",
   );
+  // Visible without opening the row's details.
+  await expect(hint).toBeVisible();
   await expect(checkbox).toHaveAccessibleDescription(
     /^With --config, --new and --init install this skill only when the recipe selects it\./,
   );

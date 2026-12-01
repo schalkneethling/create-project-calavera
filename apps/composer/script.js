@@ -407,22 +407,28 @@ function artifactRow(artifact) {
     );
   }
 
-  // ADR-0026: notes, such as when the CLI's bootstrap installs the Calavera skill, go in a hint
-  // that the checkbox names in aria-describedby, as an integration's notes do.
-  const hasNotes = artifact.notes.length > 0;
-  if (hasNotes) {
-    details.unshift(
-      element("p", { class: "hint", id: artifactNotesId(artifact.id) }, [artifact.notes.join(" ")]),
-    );
-  }
-
-  return selectableRow({
+  const row = selectableRow({
     name: "aiArtifact",
     id: artifact.id,
     label: artifact.label,
-    describedBy: hasNotes ? artifactNotesId(artifact.id) : undefined,
+    describedBy: artifact.notes.length > 0 ? artifactNotesId(artifact.id) : undefined,
     details,
   });
+
+  // ADR-0026: notes, such as when the CLI's bootstrap installs the Calavera skill, stay visible
+  // under the row's label, outside its closed details, and the checkbox names them in
+  // aria-describedby, as an integration's notes are named.
+  if (artifact.notes.length > 0) {
+    row
+      .querySelector(".row-head")
+      .after(
+        element("p", { class: "hint row-hint", id: artifactNotesId(artifact.id) }, [
+          artifact.notes.join(" "),
+        ]),
+      );
+  }
+
+  return row;
 }
 
 /**

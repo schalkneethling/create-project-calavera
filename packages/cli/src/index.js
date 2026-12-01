@@ -4979,7 +4979,13 @@ async function readBootstrapRecipe(options) {
 async function configRecipeNextSteps({ name, source, bytes }, packageManager) {
   const directory = process.cwd();
 
-  if (source === join(directory, CONFIG_FILE)) {
+  // The folders are compared through links, so another path to the project's own recipe still
+  // counts as it. A link at the file itself is not followed, as isInWorkingDirectory does not.
+  const sourceFolder = await realpath(dirname(source)).catch(() => dirname(source));
+  if (
+    basename(source) === CONFIG_FILE &&
+    sourceFolder === (await realpath(directory).catch(() => directory))
+  ) {
     return recipeNextSteps(directory, packageManager, { changeDirectory: false });
   }
 

@@ -574,6 +574,12 @@ fieldset {
   padding-inline: 2.875rem var(--space-xl);
 }
 
+/* A note that belongs to the row itself, not to its details: aligned with the label. */
+.row-hint {
+  padding-block: 0 var(--space-xs);
+  padding-inline: 2.875rem var(--space-xl);
+}
+
 .facts {
   display: flex;
   flex-direction: column;
