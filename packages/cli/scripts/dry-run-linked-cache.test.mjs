@@ -349,6 +349,7 @@ function recordTemporaryFolders(t, prefix) {
 function cacheCopyError(code, remedy) {
   return (/** @type {unknown} */ error) => {
     assert.ok(error instanceof Error);
+    assert.equal(error.name, "CacheCopyError");
     assert.equal(
       error.message,
       `Calavera could not copy the artifact cache ${CACHE_PATH} into the system's temporary folder (${code}). A dry run resolves through this copy so that it never changes the cache. ${remedy}, then run the dry run again.`,
