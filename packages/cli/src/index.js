@@ -236,6 +236,7 @@ import {
 } from "./utils/fs.js";
 import { isNotEmptyString, isPlainObject } from "./utils/guards.js";
 import { textHash } from "./utils/hash.js";
+import { withoutBom } from "./utils/json-edit.js";
 import { logger } from "./utils/logger.js";
 import { redactSecrets } from "./utils/redact.js";
 import {
@@ -421,6 +422,9 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {{ integrations: unknown[], dependencies: string[], aiArtifacts: unknown[] }} explanation
  * @property {ResolvedInput[]} artifactInputs Each input a selected artifact declares, with the value the recipe records and where it came from. A value from the default was recorded without anyone choosing it.
  * @property {ResolvedIntegrationInput[]} integrationInputs Each integration option Calavera suggests a value for, with the value the recipe records and where it came from.
+ * @property {ExistingRecipe} existingRecipe What the recipe path held before init wrote. init
+ *   leaves an identical recipe alone and replaces a differing one only after the person confirms
+ *   in a terminal (#1247); a dry run reports what the real run would find.
  * @property {ApplyResult} [applyDryRun]
  * @property {ApplyResult} [applyResult]
  *
@@ -5390,10 +5394,13 @@ async function promptForInputValue({ prompt, defaultValue, error }, label) {
  * @param {CliOptions} options
  * @param {string} question The prompt's message.
  * @param {string} remedy The sentence that names the flags that answer the prompt without asking it.
+ * @param {string[]} [refusals] Reasons of the caller's own why the prompt cannot be asked, such as
+ *   a flag that answers other prompts but not this one.
  */
-function assertInitCanAsk(options, question, remedy) {
+function assertInitCanAsk(options, question, remedy, refusals = []) {
   const reasons = [
     ...(options.json ? ["--json was given, so the prompt would corrupt the JSON output"] : []),
+    ...refusals,
     ...cannotPromptReasons(),
   ];
   if (reasons.length > 0) {
@@ -5575,6 +5582,95 @@ async function promptForAiArtifacts(options) {
 const APPLY_NOW_QUESTION = "Apply these Calavera-managed changes now?";
 
 /**
+ * What the recipe path holds before init writes: no file, the text init composed, or other text.
+ *
+ * @typedef {"none" | "identical" | "differs"} ExistingRecipe
+ */
+
+/**
+ * Compares the file at the recipe path with the text init composed. Only a missing file counts as
+ * none, so a recipe init cannot read stops init instead of being replaced unseen. A leading byte
+ * order mark (BOM) and Windows line endings (`\r\n`) do not count as a difference, so a recipe
+ * that Git for Windows checked out with CRLF line endings is left alone, as eject's `sameText`
+ * counts them.
+ *
+ * @param {string} path The resolved recipe path.
+ * @param {string} config The recipe path as the person gave it.
+ * @param {string} configText
+ * @returns {Promise<{ state: ExistingRecipe, text?: string }>} The state, and the text init
+ *   compared when there is a file.
+ */
+async function existingRecipeState(path, config, configText) {
+  let existing;
+  try {
+    existing = await readFile(path, "utf8");
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") {
+      return { state: "none" };
+    }
+    throw new Error(
+      `init could not read ${config} to compare it with the recipe it composed: ${
+        error instanceof Error ? error.message : String(error)
+      }. Calavera stopped before writing anything.`,
+      { cause: error },
+    );
+  }
+  const normalized = (/** @type {string} */ text) => withoutBom(text).replaceAll("\r\n", "\n");
+  return {
+    state: normalized(existing) === normalized(configText) ? "identical" : "differs",
+    text: existing,
+  };
+}
+
+/**
+ * Writes init's recipe. Where init found no file, the write refuses one that appeared since, as
+ * --new and apply's recipe copy do, so a recipe nobody compared is never replaced.
+ *
+ * @param {string} config The recipe path as the person gave it.
+ * @param {string} configText
+ * @param {ExistingRecipe} existingRecipe
+ */
+async function writeRecipeFile(config, configText, existingRecipe) {
+  try {
+    await writeFile(config, configText, existingRecipe === "none" ? { flag: "wx" } : {});
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EEXIST") throw error;
+    throw new Error(
+      `${config} appeared while init ran. init wrote nothing. Run init again to compare the recipe as it is now.`,
+      { cause: error },
+    );
+  }
+}
+
+/**
+ * #1247: C8 preserves local edits, so init replaces a recipe that differs from the one it composed
+ * only after the person confirms in a terminal. A run that cannot ask stops before it writes, and
+ * --yes does not answer this question, as --new never replaces a recipe. Declining keeps the file
+ * and ends init without writing or applying anything.
+ *
+ * @param {CliOptions} options
+ */
+async function confirmRecipeReplacement(options) {
+  const question = `${options.config} differs from the recipe init composed. Replace it and discard what it holds now?`;
+  assertInitCanAsk(
+    options,
+    question,
+    `Move or remove ${options.config}, or pass --config with another path.`,
+    options.assumeYes ? ["--yes does not approve replacing a recipe"] : [],
+  );
+  const replace = await (options.initPrompts ?? terminalInitPrompts).confirm({
+    message: question,
+    initialValue: false,
+  });
+  if (replace !== true) {
+    cancel(
+      `Kept ${options.config}. init wrote nothing. To keep both recipes, run init again with --config and another path.`,
+    );
+    process.exit(0);
+  }
+}
+
+/**
  * @param {CliOptions} options
  * @returns {Promise<InitResult>}
  */
@@ -5664,9 +5760,28 @@ export async function initRecipe(options) {
   // never leads init's write outside the project. It runs in the dry run as well, as in apply, and
   // before init --apply reaches apply, so nothing is written. Init stopped before it wrote the
   // recipe, so each remedy tells the person to run init again, not apply.
-  await assertRecipeWriteTarget(resolve(options.config), process.cwd(), "init");
-  if (!options.dryRun) {
-    await writeFile(options.config, configText);
+  const recipePath = resolve(options.config);
+  await assertRecipeWriteTarget(recipePath, process.cwd(), "init");
+  // #1247: an identical recipe is left alone, and a differing one is replaced only with the
+  // person's confirmation. The dry run asks nothing; its summary says init would replace the file.
+  const { state: existingRecipe, text: comparedText } = await existingRecipeState(
+    recipePath,
+    options.config,
+    configText,
+  );
+  if (existingRecipe === "differs" && !options.dryRun) {
+    await confirmRecipeReplacement(options);
+    // The prompt can wait while the person edits the file. The answer approved replacing the text
+    // init compared, so a newer edit stops init instead of being discarded.
+    const { text: currentText } = await existingRecipeState(recipePath, options.config, configText);
+    if (currentText !== comparedText) {
+      throw new Error(
+        `${options.config} changed while init waited for an answer. init wrote nothing. Run init again to compare the recipe as it is now.`,
+      );
+    }
+  }
+  if (existingRecipe !== "identical" && !options.dryRun) {
+    await writeRecipeFile(options.config, configText, existingRecipe);
   }
 
   if (!options.json) {
@@ -5690,7 +5805,7 @@ export async function initRecipe(options) {
     });
 
     if (!options.json) {
-      printSummaryLines(initApplyDryRunLines(applyDryRun, options));
+      printSummaryLines(initApplyDryRunLines(applyDryRun, { ...options, existingRecipe }));
     }
 
     const shouldApply =
@@ -5719,7 +5834,7 @@ export async function initRecipe(options) {
     outro(
       applyResult
         ? "Calavera recipe composed and applied."
-        : `Calavera recipe ${options.dryRun ? "previewed" : "written"}.`,
+        : `Calavera recipe ${initRecipeOutcome(options.dryRun, existingRecipe)}.`,
     );
   }
 
@@ -5732,9 +5847,23 @@ export async function initRecipe(options) {
     explanation,
     artifactInputs,
     integrationInputs,
+    existingRecipe,
     applyDryRun,
     applyResult,
   };
+}
+
+/**
+ * The word init's outro uses for what happened to the recipe file.
+ *
+ * @param {boolean} dryRun
+ * @param {ExistingRecipe} existingRecipe
+ */
+function initRecipeOutcome(dryRun, existingRecipe) {
+  if (dryRun) {
+    return "previewed";
+  }
+  return existingRecipe === "identical" ? "unchanged" : "written";
 }
 
 /**
@@ -6910,7 +7039,8 @@ Options:
   --mcp-harness <host> claude-code, codex, cursor, opencode, or skip
   --json               Print JSON output
   --yes                Use defaults and skip prompts; with eject, remove only the
-                       items that match Calavera's records exactly
+                       items that match Calavera's records exactly; init --yes
+                       never replaces a calavera.config.json that differs
   --no-install         Write files without installing dependencies during apply
   --reown-managed-file <path>
                        Replace an edited, tracked managed file's contents with

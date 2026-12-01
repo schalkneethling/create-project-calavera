@@ -383,11 +383,15 @@ test("init --apply says in the dry run headline whether it has written the recip
     pointers: [],
     inputWarnings: [],
   });
-  const headline = (/** @type {boolean} */ dryRun) =>
+  const headline = (
+    /** @type {boolean} */ dryRun,
+    /** @type {"none" | "identical" | "differs"} */ existingRecipe = "none",
+  ) =>
     initApplyDryRunLines(applyDryRun, {
       config: "calavera.config.json",
       dryRun,
       noInstall: false,
+      existingRecipe,
     })[0];
 
   assert.deepEqual(headline(true), {
@@ -398,6 +402,14 @@ test("init --apply says in the dry run headline whether it has written the recip
     level: "info",
     text: "Calavera apply dry run complete. Apply has not changed any files yet; init wrote only calavera.config.json.",
   });
+  // #1247: init replaces a differing recipe only after the person confirms, so it has written the
+  // recipe, but it leaves an identical one alone.
+  assert.deepEqual(headline(false, "differs"), headline(false));
+  assert.deepEqual(headline(false, "identical"), {
+    level: "info",
+    text: "Calavera apply dry run complete. Apply has not changed any files yet, and init left calavera.config.json unchanged.",
+  });
+  assert.deepEqual(headline(true, "identical"), headline(true));
 });
 
 test("with --no-install, the apply dry run and init --apply say the packages will not be installed (#1022)", async () => {
