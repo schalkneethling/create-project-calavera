@@ -81,6 +81,12 @@ const GUIDANCE = [
     releases: ["6.1.0", "6.2.0", "6.2.1", "7.0.0", "7.0.1"],
     sha256: ["c0c6c875f0eb05cbf1dfbce2793a317900407966a65eaf8838e1af4f87d67e00"],
   },
+  {
+    // ADR-0024 (#613): the guidance says that a dry run writes only `.calavera/apply-plan.json`,
+    // and to run `dry_run_apply` again when `apply_recipe` stops on it.
+    releases: ["7.1.0"],
+    sha256: ["59efb4a8630fe9d2277ede3566eba3c32b198ad1abc24121024b4bc4f82d9c37"],
+  },
 ];
 
 const MCP = [
@@ -185,6 +191,18 @@ const MCP = [
       "79fd3d0af94948cb3e174ab1de0823c713955fe7f3bd3b86546212361f2bf030",
       "1ae4c2aa7317c0a811b4733cff4ac221f84a10975460af58abc1fabe762e724e",
       "6cb7f881dd030d62d31109721dbf165777ef626992cecf9fd0d3634815ee0d50",
+    ],
+  },
+  {
+    // ADR-0024 (#613): the setup notes say that a dry run writes only `.calavera/apply-plan.json`,
+    // and to run `dry_run_apply` again when `apply_recipe` stops on it.
+    releases: ["7.1.0"],
+    pinned: true,
+    sha256: [
+      "45279c41d57833228e778448f4def4914c68109984cbcebb26395789f89d88d8",
+      "ff871dc8888f8c957ae5a38dd676c6bad9ae379ba2ce5acac6a76737b2386c0a",
+      "b3f15b74f39bab139d1f6891952ef379001713bd9d9e0c6151eb201460c43ee6",
+      "fa0f2db4340a9fcbf10f1f01b9d09fe55aadc5624cd3119cbd6b2bf4113e9963",
     ],
   },
 ];

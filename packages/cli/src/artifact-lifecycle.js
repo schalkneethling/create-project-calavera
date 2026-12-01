@@ -40,6 +40,7 @@ import {
   resolveAiArtifacts,
 } from "./ai/artifacts.js";
 import { assertFirstSelection, assertNoLegacyEntryNeedsWiring } from "./ai/recipe-items.js";
+import { APPLY_PLAN_PATH, APPLY_PLAN_TEMPORARY_PATTERN } from "./apply-plan.js";
 import { GITIGNORE_PATH, planGitignoreBlocks } from "./ignore-lines.js";
 import { formatterFailure } from "./phase-managed-files.js";
 import { phaseLine, phaseNotes, unrecordedFileEntries } from "./phase-lines.js";
@@ -112,7 +113,8 @@ export const ARTIFACT_CACHE_REASON =
 export const ARTIFACT_CACHE_POINTER = `${ARTIFACT_CACHE_IGNORED} in .gitignore, ${ARTIFACT_CACHE_REASON}`;
 
 /**
- * The `.gitignore` block that keeps the artifact cache out of Git. It is planned while the recipe
+ * The `.gitignore` block that keeps the artifact cache, and the apply plan a dry run writes with
+ * its temporary files (ADR-0024), out of Git. It is planned while the recipe
  * selects an artifact package, because apply and the `artifacts` commands then resolve packages
  * through the cache, while the command resolves packages for another reason, such as
  * `artifacts status --check-updates` checking lock entries the recipe no longer selects, and while
@@ -127,11 +129,18 @@ export async function artifactCacheIgnoreLines(recipe, { resolvesPackages = fals
     resolvesPackages ||
     normalizePackageSelections(recipe.ai).length > 0 ||
     (await fileExists(CACHE_ROOT));
+  // ADR-0024, Decision 5: the apply plan a dry run writes, and the temporary files it writes it
+  // through, stay out of Git with the cache.
   return needed
     ? [
         {
           integration: ARTIFACT_CACHE_BLOCK,
-          lines: [`${CACHE_ROOT}/`, ...TRANSACTION_LOCK_IGNORE_LINES],
+          lines: [
+            `${CACHE_ROOT}/`,
+            ...TRANSACTION_LOCK_IGNORE_LINES,
+            APPLY_PLAN_PATH,
+            APPLY_PLAN_TEMPORARY_PATTERN,
+          ],
         },
       ]
     : [];

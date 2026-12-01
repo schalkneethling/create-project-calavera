@@ -312,10 +312,10 @@ test("a formatter that fails on the plan stops the write before .calavera is cre
   });
 });
 
-test("reading the plan reports what is at its path without following a link, and stops on any other failure", async () => {
+test("reading the plan reports what is at its path without following a link, and finds none when .calavera is a file", async () => {
   await inProject(async () => {
     await writeFile(".calavera", "a file where the folder belongs");
-    await assert.rejects(() => readPlanOnDisk(), /ENOTDIR/);
+    assert.deepEqual(await readPlanOnDisk(), { kind: "missing" });
   });
   await inProject(async () => {
     assert.deepEqual(await readPlanOnDisk(), { kind: "missing" });

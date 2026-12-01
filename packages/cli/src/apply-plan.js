@@ -29,6 +29,12 @@ const PLAN_NAME = "apply-plan.json";
 const SCHEMA_VERSION = 1;
 
 /**
+ * The `.gitignore` pattern of the temporary files a dry run writes the plan through, which an
+ * interrupted dry run can leave behind (ADR-0024, Decisions 2 and 5).
+ */
+export const APPLY_PLAN_TEMPORARY_PATTERN = `${APPLY_PLAN_PATH}.*.tmp`;
+
+/**
  * @typedef {{ id: string, version: string, tag: string, integrity: string }} PlannedArtifact
  * @typedef {{ schemaVersion: 1, recipeHash: string, lockHash: string | null, artifacts: PlannedArtifact[] }} ApplyPlan
  * @typedef {{ kind: "missing" } | { kind: "file", bytes: Buffer } | { kind: "link", target: string } | { kind: "other" }} PlanOnDisk
@@ -239,7 +245,9 @@ export async function readPlanOnDisk() {
   try {
     stats = await lstat(APPLY_PLAN_PATH);
   } catch (error) {
-    if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return { kind: "missing" };
+    // ENOTDIR: `.calavera` is a file, so no plan can be there.
+    const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+    if (code === "ENOENT" || code === "ENOTDIR") return { kind: "missing" };
     throw error;
   }
   if (stats.isSymbolicLink()) return { kind: "link", target: await readlink(APPLY_PLAN_PATH) };

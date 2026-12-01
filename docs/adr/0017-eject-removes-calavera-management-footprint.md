@@ -109,6 +109,8 @@ For a whole file, "remove" means delete it. For the `AGENTS.md` section, the `.g
 
 A footprint item that is already gone counts as removed, which covers a base skill that `clean` already removed (#1007). `eject` removes `.calavera/` and `.agents/calavera/` when it has emptied them. Inside `.calavera/`, it also removes each `.calavera/packages/<id>/` folder and `.calavera/packages/` itself, and `.calavera/.staging/`, when removing the package folders has left them empty, because those folders exist only to hold Calavera's package copies and `.calavera/` could not otherwise become empty. It keeps either folder when it still holds a file `eject` does not name, and lists those files, because it removes only what it can name in the dry run. Every other folder or file that `eject` leaves empty, such as a `.gitignore` that held only the cache block, stays in place, as ADR-0015 and ADR-0016 leave an emptied hook script, settings file, or `.gitignore`.
 
+> **Note (2026-12-02, #613):** ADR-0024, Decision 4, adds `.calavera/apply-plan.json`, the plan a dry run wrote and no apply used, and each leftover temporary plan file that matches `.calavera/apply-plan.json.*.tmp`, to the footprint. They are removed like `.calavera/cache/`, with no edit check, so `eject` can still empty and remove `.calavera/`. A symbolic link at the plan's path is removed itself, without an interactive approval, and what it leads to stays.
+
 `eject` looks for each item directly, not only through the state file. The guidance and MCP entries have no record, and a project whose state file the person already deleted still holds the rest of the footprint.
 
 ### 3. What `eject` keeps

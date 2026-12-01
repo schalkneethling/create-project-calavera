@@ -32,11 +32,14 @@ import { snapshotDirectory } from "./project-snapshot.mjs";
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const applyOptions = { json: true, noInstall: true, assumeYes: true };
 // #611: the block also keeps a transaction lock that a command left, and its files, out of Git.
+// ADR-0024, Decision 5: it also keeps the apply plan and its temporary files out of Git.
 const cacheLines = [
   ".calavera/cache/",
   ".calavera/artifact-transaction.lock",
   ".calavera/artifact-transaction.lock.*.tmp",
   ".calavera/artifact-transaction.lock.*.takeover",
+  ".calavera/apply-plan.json",
+  ".calavera/apply-plan.json.*.tmp",
 ];
 /** The block's lines as the text output quotes them. */
 const quotedCacheLines = cacheLines.map((line) => JSON.stringify(line)).join(", ");

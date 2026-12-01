@@ -8,6 +8,7 @@ import {
   readdir,
   realpath,
   rm,
+  rmdir,
   stat,
   unlink,
   writeFile,
@@ -56,6 +57,7 @@ import {
 import {
   APPLY_PLAN_PATH,
   deleteApplyPlan,
+  isTemporaryPlanName,
   lockHash,
   plannedArtifacts,
   readPlanOnDisk,
@@ -72,7 +74,7 @@ import {
   ignoreChangeLine,
   VP_RUNNER_NOTE_PREFIX,
 } from "./apply-summary.js";
-import { cleanHeadline, cleanSummaryLines } from "./clean-summary.js";
+import { cleanHeadline, cleanPlanLine, cleanSummaryLines } from "./clean-summary.js";
 import {
   assertEjectConfig,
   executeEject,
@@ -438,6 +440,8 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {Change[]} changes
  * @property {WiringChange[]} wiringChanges Each hook block and settings group clean removes because the recipe no longer selects the artifact that wired it, so the dry run shows the exact text.
  * @property {string} message
+ * @property {string} [removedPlanPath] The absolute path of the apply plan an earlier dry run left, which clean removed or, in a dry run, would remove (ADR-0024). It is not an entry in `changes`.
+ * @property {TemporaryFolderLeftover[]} [temporaryFolderLeftovers] The apply plan, or a temporary plan file, that clean could not remove, with the error's code and the remedy. Clean still finished (ADR-0024).
  *
  * @typedef {import("./doctor-report.js").DoctorIssue} DoctorIssue
  *
@@ -3240,7 +3244,9 @@ async function planAndApplyRecipe(
   // #611: a real run holds the artifact transaction lock from its first check to its last write,
   // so another Calavera command can neither roll back nor interleave with its artifact step. The
   // lock is taken here, after the manifest choice, because apply-at-ancestor applies, and takes
-  // the lock, in another directory. A dry run writes nothing, so it does not take the lock.
+  // the lock, in another directory. A dry run writes no artifact, lock, or state, so it does not
+  // take the lock. Its one write, the apply plan (ADR-0024), is renamed into place in one step, and
+  // an apply that runs meanwhile deletes the plan only while it holds the bytes the apply read.
   return applyOptions.dryRun ? applyHere() : withArtifactTransactionLock(applyHere);
 }
 
@@ -6894,13 +6900,81 @@ export function planCleanManagedFiles(
 }
 
 /**
+ * Cleans the stale managed items, and then removes the apply plan an earlier dry run left, with
+ * leftover temporary plan files, whatever the plan holds and whether or not the state exists
+ * (ADR-0024, Decision 4). A cancelled clean keeps the plan, and `clean --dry-run` only reports it.
+ *
  * @param {CliOptions} options
  * @returns {Promise<CleanResult>}
  */
 async function clean(options) {
   // #1258: clean rewrites the state file, so a linked `.calavera` stops every run, a dry run as
-  // well, before clean reads the state through the link.
+  // well, before clean reads the state through the link or removes the plan there.
   await refuseLinkedArtifactFolders([dirname(STATE_FILE)]);
+  /** @type {{ cancelled?: boolean }} */
+  const outcome = {};
+  const result = await cleanManagedItems(options, outcome);
+  if (outcome.cancelled) return result;
+
+  const onDisk = await readPlanOnDisk();
+  // A file or a link is the plan, which clean removes; anything else at its path stays.
+  const removable = onDisk.kind === "file" || onDisk.kind === "link";
+  /** @type {string | undefined} */
+  let removedPlanPath;
+  /** @type {TemporaryFolderLeftover[]} */
+  let leftovers = [];
+  if (options.dryRun) {
+    if (removable) removedPlanPath = resolve(APPLY_PLAN_PATH);
+  } else {
+    const hadTemporaryFiles = await hasTemporaryPlanFiles();
+    const removal = await deleteApplyPlan(onDisk);
+    // ADR-0024, Decision 4: like apply, clean reports what it cannot remove and still finishes,
+    // because it has already removed the stale items and written the state by now.
+    leftovers = removal.leftovers;
+    removedPlanPath = removal.removedPath;
+    // A first dry run can have created `.calavera/` only to hold the plan (#606). rmdir removes
+    // only an empty folder, so nothing else is ever removed.
+    if (removedPlanPath !== undefined || hadTemporaryFiles) {
+      await rmdir(dirname(STATE_FILE)).catch((/** @type {NodeJS.ErrnoException} */ error) => {
+        // A folder that still holds something, or is already gone, stays as it is.
+        if (error.code !== "ENOTEMPTY" && error.code !== "EEXIST" && error.code !== "ENOENT") {
+          throw error;
+        }
+      });
+    }
+  }
+  const withLeftovers =
+    leftovers.length > 0 ? { ...result, temporaryFolderLeftovers: leftovers } : result;
+  if (removedPlanPath === undefined) return withLeftovers;
+
+  const line = cleanPlanLine(options.dryRun);
+  return {
+    ...withLeftovers,
+    removedPlanPath,
+    message:
+      result.message === NO_STATE_MESSAGE
+        ? `No Calavera state found. ${line}`
+        : `${result.message} ${line}`,
+  };
+}
+
+/** Whether `.calavera/` holds a file whose name matches the temporary plan file pattern. */
+async function hasTemporaryPlanFiles() {
+  try {
+    return (await readdir(dirname(STATE_FILE))).some(isTemporaryPlanName);
+  } catch {
+    return false;
+  }
+}
+
+const NO_STATE_MESSAGE = "No Calavera state found. Nothing to clean.";
+
+/**
+ * @param {CliOptions} options
+ * @param {{ cancelled?: boolean }} outcome Set to cancelled when the person declines.
+ * @returns {Promise<CleanResult>}
+ */
+async function cleanManagedItems(options, outcome) {
   const hasState = await fileExists(STATE_FILE);
 
   if (!hasState) {
@@ -6908,7 +6982,7 @@ async function clean(options) {
       command: "clean",
       changes: [],
       wiringChanges: [],
-      message: "No Calavera state found. Nothing to clean.",
+      message: NO_STATE_MESSAGE,
     };
   }
 
@@ -7097,6 +7171,7 @@ async function clean(options) {
     });
 
     if (!shouldClean || isCancel(shouldClean)) {
+      outcome.cancelled = true;
       return {
         command: "clean",
         changes: [],
@@ -7669,7 +7744,9 @@ Options:
                        (with --config, only when the recipe selects skill-calavera)
   --new [args]         Scaffold a new project with vp create, then run --init there
                        Every token after --new goes to vp create unchanged
-  --dry-run            Preview writes without changing files
+  --dry-run            Preview writes. For apply and update, a recipe that selects
+                       an artifact writes only .calavera/apply-plan.json, which the
+                       next apply uses; any other dry run changes no files
   --apply              Preview and optionally apply after composing a recipe
   --config <path>      Recipe path, defaults to calavera.config.json
                        Before --new: copy this recipe into the new project

@@ -410,7 +410,8 @@ async function runFlow({ directory, integrations, quality, guard }, root) {
       );
       assert.equal(
         after.get(gitignorePath)?.toString("utf8"),
-        `${templateGitignore}# calavera:artifact-cache:start\n.calavera/cache/\n.calavera/artifact-transaction.lock\n.calavera/artifact-transaction.lock.*.tmp\n.calavera/artifact-transaction.lock.*.takeover\n# calavera:artifact-cache:end\n`,
+        // ADR-0024, Decision 5: the block also lists the apply plan and its temporary files.
+        `${templateGitignore}# calavera:artifact-cache:start\n.calavera/cache/\n.calavera/artifact-transaction.lock\n.calavera/artifact-transaction.lock.*.tmp\n.calavera/artifact-transaction.lock.*.takeover\n.calavera/apply-plan.json\n.calavera/apply-plan.json.*.tmp\n# calavera:artifact-cache:end\n`,
       );
     }
 
