@@ -283,7 +283,11 @@ test('with only lint:html left out, a first apply keeps the project\'s own quali
 
       assert.equal((await packageScripts()).quality, ownQuality);
       assert.equal(packageChange.removedQualityScript, undefined);
-      assert.equal(JSON.parse(await readFile(".calavera/state.json", "utf8")).qualityScript, null);
+      // ADR-0025, Decision 4: apply creates no entry for a name the plan does not write.
+      assert.equal(
+        JSON.parse(await readFile(".calavera/state.json", "utf8")).packageScripts.quality,
+        undefined,
+      );
 
       // The second apply keeps it too, because the state records that apply wrote no quality.
       const reapplied = await applyRecipeObject(htmlOnlyRecipe, applyOptions);
@@ -345,8 +349,10 @@ test("with only lint:html left out, apply keeps a quality an earlier release wro
   await inProject(
     async () => {
       await applyRecipeObject(htmlOnlyRecipe, applyOptions);
-      // A state file from a release before #230 has no qualityScript record.
+      // A state file from a release before #230 has no qualityScript record, and none of
+      // packageScripts, which replaced it (ADR-0025).
       const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+      delete state.packageScripts;
       delete state.qualityScript;
       await writeFile(".calavera/state.json", `${JSON.stringify(state, null, 2)}\n`);
 

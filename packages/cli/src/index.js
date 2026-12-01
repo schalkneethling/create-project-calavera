@@ -390,7 +390,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @typedef {{ packageManager?: PackageManager, files: string[], findings: ProjectInspectionFinding[], vitePlus: VitePlusDetection }} ProjectInspection
  * @typedef {{ status: VitePlusDetection["status"], signalConflict: boolean, lines: string[] }} VitePlusReport
  * @typedef {{ reownManagedFiles?: string[], managedFilePlans?: { path: string, contents: string }[], packageTestFindings?: ProjectInspectionFinding[] }} ProjectInspectionOptions `managedFilePlans` holds the managed files with the text apply would write, formatted by the project's formatter; without it, inspection compares the unformatted text, so it never runs the formatter. `packageTestFindings` holds the findings apply already planned with the package manager it resolved, so inspection reports them instead of planning them again.
- * @typedef {{ scripts: Record<string, string>, omittedScripts: ScriptOmission[], omittedQualitySteps: QualityStepOmission[], earlierQualityValues: string[] }} ScriptPlan earlierQualityValues are the values a release before #230 wrote for a recipe whose quality the plan now omits, which the dry run names when the project's value matches one and the state file predates the qualityScript record (#230, #937)
+ * @typedef {{ scripts: Record<string, string>, omittedScripts: ScriptOmission[], omittedQualitySteps: QualityStepOmission[], earlierQualityValues: string[] }} ScriptPlan earlierQualityValues are the values a release before #230 wrote for a recipe whose quality the plan now omits, which the dry run names when the project's value matches one and the state file predates the quality record (#230, #937, ADR-0025)
  * @typedef {{ type: string, path: string, action?: "write" | "update" | "scaffold" | "merge", ownership?: "calavera" | "project", from?: string, category?: "ai", aiType?: string, name?: string, reason?: string, skipReasons?: CleanSkipReason[], scripts?: string[], omittedScripts?: ScriptOmission[], removedDefaultTestScript?: boolean, removedQualityScript?: string, renamedScripts?: ScriptRename[], omittedQualitySteps?: QualityStepOmission[], formatting?: string, warning?: string }} Change
  * @typedef {{ script: string, value: string, previous?: unknown, renamedFrom?: string }} ScriptChange A package.json script apply adds, changes from `previous`, or renames from `renamedFrom`, whose value was `previous`.
  * @typedef {{ from: string, to: string }} ScriptRename
@@ -1778,7 +1778,7 @@ function removeDefaultTestScript(packageJSON) {
  * @param {PackageJSON} packageJSON
  * @param {boolean} calaveraWroteQuality
  * @param {ScriptOmission[]} omittedScripts
- * @param {string[]} earlierValues the values a release before #230 wrote for this recipe, when the state file predates the qualityScript record, or none (#230)
+ * @param {string[]} earlierValues the values a release before #230 wrote for this recipe, when the state file predates the quality record, or none (#230, ADR-0025)
  * @returns {string | undefined} the removed value
  */
 function removeStaleQualityScript(
@@ -1984,7 +1984,7 @@ function buildScripts(recipe, integrations, packageManager, vitePlusQuality) {
       // of those with lint, the Stylelint script's name before ADR-0013. They
       // prove nothing about who wrote the project's value, so apply does not
       // remove them for matching; the dry run names a match when the state file
-      // predates the qualityScript record, so the user can remove it.
+      // predates the quality record, so the user can remove it.
       /** @param {string[]} names */
       const withEarlierLintName = (names) =>
         names.map((name) => (name === "lint:styles" ? "lint" : name));
@@ -2034,44 +2034,70 @@ function buildScripts(recipe, integrations, packageManager, vitePlusQuality) {
 }
 
 /**
- * Whether the state shows that Calavera wrote the project's `quality` value
- * (#230): the state records that apply wrote exactly this value. When apply
- * writes no quality, it keeps a record that still equals the project's value
- * and records null otherwise, such as when it keeps the project's own, so a
- * value it kept is never removed later. A state file without the record,
- * from a release before #230 or rewritten by one, shows nothing: those
- * releases did not write quality when the recipe turned it off, and the state
- * does not record the recipe's script flags, so the value may be the
- * project's own.
+ * The `packageScripts` record apply reads (ADR-0025, Decisions 2 and 3). A state file from a
+ * release before ADR-0025 has none, so its `qualityScript` is converted: a string becomes the
+ * `calavera` entry of `quality`, and null, or no record, makes no entry.
  *
  * @param {CalaveraState} state
- * @param {unknown} quality the project's `quality` value
- * @returns {quality is string}
+ * @returns {Record<string, import("./state.js").PackageScriptRecord>}
  */
-function stateShowsCalaveraWroteQuality(state, quality) {
-  return typeof quality === "string" && state.qualityScript === quality;
+function packageScriptRecords(state) {
+  if (state.packageScripts !== undefined) {
+    return state.packageScripts;
+  }
+
+  return typeof state.qualityScript === "string"
+    ? { quality: { owner: "calavera", calaveraValue: state.qualityScript } }
+    : {};
 }
 
 /**
- * The `quality` value the state records after apply (#230, #968): the value
- * the plan writes, or else the project's value if the state already records
- * that Calavera wrote exactly it. That happens only when the recipe does not
- * request quality and so leaves the script alone, because when the plan omits
- * a requested quality, apply has already removed a recorded value. Keeping
- * the record lets a later apply that omits a requested quality still remove
- * the value. Otherwise null, because apply wrote no quality.
+ * Whether the record shows that Calavera wrote the project's `quality` value (#230): its `calavera`
+ * entry holds exactly this value. A state file from a release before #230, or rewritten by one,
+ * has no record and shows nothing: those releases did not write quality when the recipe turned it
+ * off, and the state does not record the recipe's script flags, so the value may be the project's
+ * own.
  *
- * @param {Record<string, string>} scripts the scripts the plan writes
- * @param {CalaveraState} previousState
- * @param {unknown} quality the project's `quality` value after apply
- * @returns {string | null}
+ * @param {Record<string, import("./state.js").PackageScriptRecord>} records
+ * @param {unknown} quality the project's `quality` value
+ * @returns {quality is string}
  */
-function qualityScriptRecord(scripts, previousState, quality) {
-  if (typeof scripts.quality === "string") {
-    return scripts.quality;
-  }
+function recordShowsCalaveraWroteQuality(records, quality) {
+  const record = Object.hasOwn(records, "quality") ? records.quality : undefined;
+  return (
+    typeof quality === "string" && record?.owner === "calavera" && record.calaveraValue === quality
+  );
+}
 
-  return stateShowsCalaveraWroteQuality(previousState, quality) ? quality : null;
+/**
+ * The `packageScripts` record after apply (ADR-0025, Decisions 2 and 4). Each script apply writes
+ * is Calavera's, with the value it wrote. A name the plan does not write gets no new entry, and an
+ * existing one is updated: a `calavera` entry whose value the project still holds is kept, so a
+ * later apply can still remove or update it (#968); one whose value the person changed becomes
+ * the project's; a `project` entry is kept; and an entry for a name the project no longer defines
+ * is dropped.
+ *
+ * @param {Record<string, import("./state.js").PackageScriptRecord>} previous
+ * @param {Record<string, string>} written the scripts apply writes, in plan order
+ * @param {Record<string, unknown>} projectScripts the project's scripts after apply
+ * @returns {Record<string, import("./state.js").PackageScriptRecord>}
+ */
+function nextPackageScriptRecords(previous, written, projectScripts) {
+  /** @type {Record<string, import("./state.js").PackageScriptRecord>} */
+  const next = {};
+  for (const [script, value] of Object.entries(written)) {
+    next[script] = { owner: "calavera", calaveraValue: value };
+  }
+  for (const [script, record] of Object.entries(previous)) {
+    if (Object.hasOwn(next, script) || !Object.hasOwn(projectScripts, script)) {
+      continue;
+    }
+    next[script] =
+      record.owner === "project" || record.calaveraValue === projectScripts[script]
+        ? record
+        : { owner: "project" };
+  }
+  return next;
 }
 
 /**
@@ -3546,11 +3572,18 @@ async function applyRecipeHere(
   // without the record, from an earlier release, leaves a value that matches what such a
   // release wrote for this recipe unproven; the dry run names that match.
   const qualityOmitted = omittedScripts.some(({ script }) => script === "quality");
+  const previousScriptRecords = packageScriptRecords(previousState);
   const removedQualityScript = removeStaleQualityScript(
     packageJSON,
-    qualityOmitted && stateShowsCalaveraWroteQuality(previousState, packageJSON.scripts?.quality),
+    qualityOmitted &&
+      recordShowsCalaveraWroteQuality(previousScriptRecords, packageJSON.scripts?.quality),
     omittedScripts,
-    previouslyApplied && previousState.qualityScript === undefined ? earlierQualityValues : [],
+    // ADR-0025, Decision 3: the #230 note, for a state file with neither record.
+    previouslyApplied &&
+      previousState.packageScripts === undefined &&
+      previousState.qualityScript === undefined
+      ? earlierQualityValues
+      : [],
   );
   const usesVarlock = integrations.some(({ id }) => id === "varlock");
   const varlockFilePlans = usesVarlock
@@ -3742,7 +3775,7 @@ async function applyRecipeHere(
       aiResult.artifacts,
       wiringPlan.records,
       gitignorePlan.records,
-      qualityScriptRecord(scripts, previousState, packageJSON.scripts?.quality),
+      nextPackageScriptRecords(previousScriptRecords, scripts, packageJSON.scripts ?? {}),
     );
     stateText = await formatStateText(withCreatedPackageJSON(nextState, undefined), loadFormatter);
     // #1085: the install that follows can change package.json, so the record that Calavera
@@ -4229,7 +4262,7 @@ async function recordCreatedPackageJSON(state, text, loadFormatter) {
  * @param {AiArtifactState[]} aiArtifacts The selected artifacts as apply installed them. The previous records of every other artifact are kept for clean.
  * @param {import("./ai/artifact-wiring.js").WiringRecord[]} aiWiring The wiring in the project after apply. It replaces the previous records, because apply removes the wiring of every artifact the recipe no longer selects, and a record of removed wiring would describe text the files no longer hold.
  * @param {import("./ignore-lines.js").IgnoreLines[]} gitignoreBlocks The integrations' .gitignore blocks, and the artifact cache block (#841), after apply. They replace the previous records for the same reason as `aiWiring`.
- * @param {string | null} qualityScript The value apply wrote to `quality`, or that an earlier apply wrote and the project still has when the recipe does not request quality, or null otherwise, such as when apply kept the project's own value (#230, #968).
+ * @param {Record<string, import("./state.js").PackageScriptRecord>} packageScripts Who owns each generated script after apply, and Calavera's value for it (ADR-0025, Decision 2). It takes over the job of `qualityScript`, which the state apply writes no longer holds.
  * @returns {CalaveraState}
  */
 function mergeRecipeIntoState(
@@ -4240,8 +4273,11 @@ function mergeRecipeIntoState(
   aiArtifacts,
   aiWiring,
   gitignoreBlocks,
-  qualityScript,
+  packageScripts,
 ) {
+  // ADR-0025, Decision 2: the previous state is spread below, so its qualityScript, which
+  // packageScripts replaces, is removed explicitly.
+  const { qualityScript: _convertedQualityScript, ...previous } = previousState;
   const managedFilesByPath = new Map(
     managedFilesFromState(previousState).map((file) => [file.path, file]),
   );
@@ -4254,7 +4290,7 @@ function mergeRecipeIntoState(
   const preservesToolingRecipe = managedFiles.length === 0 && aiArtifacts.length > 0;
 
   return {
-    ...previousState,
+    ...previous,
     version: 1,
     // An apply that installs only artifacts keeps the profile an earlier apply recorded, and records
     // its own when there is none, because the profile is what shows a later apply that it ran.
@@ -4267,7 +4303,7 @@ function mergeRecipeIntoState(
     aiArtifacts: mergeInstalledAiArtifacts(previousState.aiArtifacts, aiArtifacts),
     aiWiring,
     gitignoreBlocks,
-    qualityScript,
+    packageScripts,
   };
 }
 

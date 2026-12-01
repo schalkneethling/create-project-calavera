@@ -1114,11 +1114,13 @@ workspace root, the test step is `vp run -r test`, which runs each member's
 projects keep a `quality` script without `vp` when it runs two or more of
 Calavera's scripts. With only one, such as `npm run knip`, Calavera does not
 generate `quality`, because it would only repeat that script. Apply records
-the `quality` value it writes in `.calavera/state.json` as `qualityScript`.
-When it writes none, it keeps a record that still equals the project's
-value, and records `null` otherwise. When it does not generate `quality`, it removes the existing
-`quality` if that record holds exactly the same value, because then Calavera
-wrote it. It keeps any other value, including one an earlier release wrote
+each script it writes, `quality` included, in the `packageScripts` record of
+`.calavera/state.json`, with the value it wrote. When it writes no `quality`,
+it keeps a record that still equals the project's value, and records the
+script as your own when you changed it. A state file from 7.0.0 to 7.0.1 holds
+`qualityScript` instead, which apply converts once. When it does not generate
+`quality`, it removes the existing `quality` if that record holds exactly the
+same value, because then Calavera wrote it. It keeps any other value, including one an earlier release wrote
 before this record existed, and the dry run says so; when the state file has
 no record and the value matches what an earlier release wrote for the recipe,
 the dry run names the match, so you can remove it. A recipe that sets
