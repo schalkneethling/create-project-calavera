@@ -996,6 +996,38 @@ test("a package.json script name is not a listing of the package it shares a nam
   );
 });
 
+test("the script-name mask covers the Project group's kept and handed-back script lines (ADR-0025)", () => {
+  // Each line names the script it keeps, and the kept line names it again in the command that
+  // hands it back, while the Integrations group lists the knip package once.
+  const kept =
+    '  Inspection warning: package.json script knip is "knip --production", not Calavera\'s "knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: npm create project-calavera apply -- --reown-package-script knip';
+  const keptWithFlags =
+    "  Inspection warning: package.json script knip is 42, not Calavera's \"knip\", so Calavera keeps it as your own script. To replace it with Calavera's value, run: pnpm dlx create-project-calavera apply --reown-package-script knip --package-manager pnpm --config recipes/web.json";
+  const handedBack =
+    '  Inspection warning: package.json script knip is "knip --production", not Calavera\'s "knip"; apply will replace it with Calavera\'s value, so your value is lost unless you save a copy first.';
+  const listed = ["Integrations:", "  knip"];
+  for (const line of [kept, keptWithFlags, handedBack]) {
+    assert.deepEqual(listingViolations([...listed, "Project:", line].join("\n"), ["knip"]), []);
+  }
+  // Outside the Project group, or in another shape, the name still counts.
+  assert.deepEqual(listingViolations([...listed, "Notes:", kept].join("\n"), ["knip"]), [
+    "knip is printed 3 times",
+  ]);
+  assert.deepEqual(
+    listingViolations([...listed, "Project:", "  Inspection warning: knip is kept"].join("\n"), [
+      "knip",
+    ]),
+    ["knip is printed 2 times"],
+  );
+  // A command that names another script masks neither name.
+  assert.deepEqual(
+    listingViolations([...listed, "Project:", kept.replace(/knip$/, "lint:styles")].join("\n"), [
+      "knip",
+    ]),
+    ["knip is printed 2 times"],
+  );
+});
+
 test("the script-name mask covers only the summary's script lines, not other script prose (#1144)", () => {
   // Every shape scriptLines in apply-summary.js prints, in both tenses, each naming a script that
   // shares its name with a package the Integrations group lists once.

@@ -795,7 +795,12 @@ test("a managed project applied before the rename, with one check, still warns t
   await applyAsBeforeTheRename(fixture.root, stylelintRecipe, { lint: "stylelint src" });
 
   await inDirectory(fixture.root, async () => {
-    const dryRun = await applyRecipeObject(stylelintRecipe, dryRunOptions);
+    // ADR-0025, Decision 11: the person's quality is handed back, so apply writes quality and the
+    // sentence about the generated quality script stays true.
+    const dryRun = await applyRecipeObject(stylelintRecipe, {
+      ...dryRunOptions,
+      reownPackageScripts: ["quality"],
+    });
     const [finding] = dryRun.projectInspection.findings.filter(
       ({ kind }) => kind === "legacy-package-script",
     );
@@ -1059,7 +1064,10 @@ test("a workspace member with a manifest of its own runs vp test --passWithNoTes
 /**
  * Applies `recipe` to a fresh project, then rewrites its scripts as Calavera
  * wrote them before the rename: the Stylelint scripts under `lint` and
- * `lint:fix`, and `quality` running `lint`.
+ * `lint:fix`, and `quality` running `lint`. No release wrote that combination with a script
+ * record, so the state loses `packageScripts` and `qualityScript` and describes one from before
+ * 7.0.0 with a profile (ADR-0025, Decision 11). No earlier `quality` counts as Calavera's, so that
+ * `quality` is the person's.
  *
  * @param {string} root
  * @param {ReturnType<typeof buildRecipe>} recipe
@@ -1083,12 +1091,15 @@ async function applyAsBeforeTheRename(root, recipe, legacy = {}) {
       quality: "npm run lint && npm run knip",
     };
     await writeFile("package.json", `${JSON.stringify(packageJSON, null, 2)}\n`);
+    await asStateBeforeTheQualityRecord();
   });
 }
 
 const renameRecipe = buildRecipe("default", ["stylelint", "knip"], "npm");
 
-test("a project applied before the rename: the dry run shows lint and lint:fix renamed, and apply renames them", async () => {
+// ADR-0025, Decision 11: the person's quality, which runs lint, is kept and named with the reason
+// it fails, and the hand-back writes Calavera's.
+test("a project applied before the rename: the dry run shows lint and lint:fix renamed, apply renames them, and keeps the person's quality, naming that it runs lint (ADR-0025)", async () => {
   await using fixture = await createTemporaryFixture("quality-rename", {
     "package.json": unmanagedManifest,
   });
@@ -1104,8 +1115,17 @@ test("a project applied before the rename: the dry run shows lint and lint:fix r
       { from: "lint:fix", to: "lint:styles:fix" },
     ]);
     assert.deepEqual(
-      dryRun.projectInspection.findings.filter(({ kind }) => kind.endsWith("-package-script")),
-      [],
+      dryRun.projectInspection.findings
+        .filter(({ kind }) => kind.endsWith("-package-script"))
+        .map(({ kind, script, message }) => ({ kind, script, message })),
+      [
+        {
+          kind: "project-owned-package-script",
+          script: "quality",
+          message:
+            'package.json script quality is "npm run lint && npm run knip", not Calavera\'s "npm run lint:styles && npm run knip", so Calavera keeps it as your own script. It runs "lint", which package.json no longer defines after this apply, so quality fails until you replace it. To replace it with Calavera\'s value, run: npm create project-calavera apply -- --reown-package-script quality',
+        },
+      ],
     );
 
     const { stdout } = await execFileAsync(process.execPath, [cliPath, "apply", "--dry-run"]);
@@ -1124,16 +1144,24 @@ test("a project applied before the rename: the dry run shows lint and lint:fix r
     assert.equal(Object.hasOwn(scripts, "lint:fix"), false);
     assert.equal(scripts["lint:styles"], stylelintLint);
     assert.equal(scripts["lint:styles:fix"], stylelintFix);
-    assert.equal(scripts.quality, "npm run lint:styles && npm run knip");
+    assert.equal(scripts.quality, "npm run lint && npm run knip");
     // Each renamed script keeps the position the old name had.
     assert.deepEqual(Object.keys(scripts).slice(0, 2), ["lint:styles", "lint:styles:fix"]);
 
     const secondDryRun = await applyRecipeObject(renameRecipe, dryRunOptions);
     assert.equal(packageChange(secondDryRun.changes).type, "unchanged");
     assert.equal(packageChange(secondDryRun.changes).renamedScripts, undefined);
+
+    await applyRecipeObject(renameRecipe, { ...applyOptions, reownPackageScripts: ["quality"] });
+    assert.equal(
+      JSON.parse(await readFile("package.json", "utf8")).scripts.quality,
+      "npm run lint:styles && npm run knip",
+    );
   });
 });
 
+// ADR-0025, Decision 11: without the hand-back, apply keeps quality, which still runs the person's
+// lint, so neither finding says that lint left quality or that quality fails.
 test("a project applied before the rename whose lint the user changed keeps it and warns that it left quality", async () => {
   await using fixture = await createTemporaryFixture("quality-rename-edited", {
     "package.json": unmanagedManifest,
@@ -1154,8 +1182,16 @@ test("a project applied before the rename whose lint the user changed keeps it a
           severity: "warning",
           path: "package.json",
           message:
-            'package.json defines "lint", the name Calavera used for this recipe\'s Stylelint script before it became "lint:styles". Its value matches no value Calavera wrote for "lint", so Calavera keeps "lint" as your own script and writes "lint:styles" beside it. The generated quality script now runs "lint:styles" instead of "lint", so your "lint" no longer runs as part of quality.',
+            'package.json defines "lint", the name Calavera used for this recipe\'s Stylelint script before it became "lint:styles". Its value matches no value Calavera wrote for "lint", so Calavera keeps "lint" as your own script and writes "lint:styles" beside it.',
         },
+      ],
+    );
+    assert.deepEqual(
+      dryRun.projectInspection.findings
+        .filter(({ kind }) => kind === "project-owned-package-script")
+        .map(({ message }) => message),
+      [
+        'package.json script quality is "npm run lint && npm run knip", not Calavera\'s "npm run lint:styles && npm run knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: npm create project-calavera apply -- --reown-package-script quality',
       ],
     );
 
@@ -1236,7 +1272,9 @@ test("a rename that would overwrite the user's own lint:styles does not happen, 
   await applyAsBeforeTheRename(fixture.root, renameRecipe, { "lint:styles": "stylelint src" });
 
   await inDirectory(fixture.root, async () => {
-    const dryRun = await applyRecipeObject(renameRecipe, dryRunOptions);
+    // ADR-0025, Decision 11: quality is handed back, so the quality clauses stay true.
+    const handBack = { reownPackageScripts: ["quality"] };
+    const dryRun = await applyRecipeObject(renameRecipe, { ...dryRunOptions, ...handBack });
     const change = packageChange(dryRun.changes);
     const findings = dryRun.projectInspection.findings;
 
@@ -1264,21 +1302,50 @@ test("a rename that would overwrite the user's own lint:styles does not happen, 
         },
       ],
     );
+    // The blocked rename keeps reporting lint:styles through legacy-package-script-conflict.
     assert.equal(
       findings.some(
-        ({ kind, message }) =>
-          kind === "existing-package-script" && message.includes('"lint:styles"'),
+        ({ kind, script }) => kind === "project-owned-package-script" && script === "lint:styles",
       ),
       false,
     );
 
-    await applyRecipeObject(renameRecipe, applyOptions);
+    await applyRecipeObject(renameRecipe, { ...applyOptions, ...handBack });
     const { scripts } = JSON.parse(await readFile("package.json", "utf8"));
 
     assert.equal(scripts.lint, stylelintLint);
     assert.equal(scripts["lint:styles"], "stylelint src");
     assert.equal(scripts.quality, "npm run lint:styles && npm run knip");
     assert.equal(scripts["lint:styles:fix"], stylelintFix);
+  });
+});
+
+test("a blocked rename without the hand-back keeps the person's quality, and no message describes the generated quality (ADR-0025)", async () => {
+  await using fixture = await createTemporaryFixture("quality-rename-blocked-kept", {
+    "package.json": unmanagedManifest,
+  });
+  await applyAsBeforeTheRename(fixture.root, renameRecipe, { "lint:styles": "stylelint src" });
+
+  await inDirectory(fixture.root, async () => {
+    const dryRun = await applyRecipeObject(renameRecipe, dryRunOptions);
+    const change = packageChange(dryRun.changes);
+
+    assert.equal(
+      change.omittedScripts.find(({ script }) => script === "lint:styles")?.reason,
+      "package.json defines lint:styles with a value of your own, and lint still has the value Calavera wrote, so Calavera keeps both instead of renaming lint.",
+    );
+    assert.equal(
+      dryRun.projectInspection.findings.find(
+        ({ kind }) => kind === "legacy-package-script-conflict",
+      )?.message,
+      'package.json defines "lint" with a value Calavera wrote, and "lint:styles" with a value of your own. Calavera does not rename "lint" to "lint:styles", because that would overwrite your "lint:styles"; it keeps both scripts as they are. Rename or remove your "lint:styles" and apply again to complete the rename.',
+    );
+
+    await applyRecipeObject(renameRecipe, applyOptions);
+    assert.equal(
+      JSON.parse(await readFile("package.json", "utf8")).scripts.quality,
+      "npm run lint && npm run knip",
+    );
   });
 });
 

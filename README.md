@@ -1137,6 +1137,24 @@ and never overwrites a `lint:styles` of your own. Without that state file,
 `lint` and `lint:fix` are not renamed. See
 [ADR-0013](docs/adr/0013-quality-runs-vite-plus-checks.md).
 
+A script under a name Calavera generates is yours when its value is not one
+Calavera can show it wrote, for example a `knip` you changed to
+`knip --production`, or a `lint:html` that was in `package.json` before the
+first apply. Apply keeps such a script, records it as yours in the
+`packageScripts` record of `.calavera/state.json`, and names it once in the
+dry run and once in the summary, with your value, Calavera's value, and the
+command that hands it back:
+`npm create project-calavera apply -- --reown-package-script knip`. It names
+the script again only when Calavera's value for it changes. A script you
+delete is written again. `--reown-package-script <name>`, or
+`--reown-package-scripts <names>` for a comma-separated list, hands a script
+back, so apply replaces your value with Calavera's; save a copy first if you
+need it. The MCP tools `inspect_project`, `dry_run_apply`, and `apply_recipe`
+take the same list as `reownPackageScripts`. A name the recipe does not write
+stops the dry run and apply before anything is written. The `--json` and MCP
+results list each kept script in `keptScripts`. See
+[ADR-0025](docs/adr/0025-edited-generated-scripts-stay-project-owned.md).
+
 See [`docs/vite-plus-and-delta-mode.md`](docs/vite-plus-and-delta-mode.md) for
 the Vite+ design boundary and delta workflow guidance.
 

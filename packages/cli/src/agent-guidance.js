@@ -224,8 +224,9 @@ Use the tools in this order when they are available:
 \`dry_run_apply\` is the review boundary. Show its inspection findings, omitted
 script explanations, ownership notes, and planned file changes to the user,
 including the command each \`package.json\` script in \`scriptChanges\` will run
-and, for a changed or renamed script, the command it replaces, then wait for
-explicit approval before calling \`apply_recipe\`. When the recipe selects an
+and, for a changed or renamed script, the command it replaces, and each script in
+\`keptScripts\` that Calavera keeps as the user's own, with the command that
+hands it back, then wait for explicit approval before calling \`apply_recipe\`. When the recipe selects an
 artifact, the dry run writes only \`.calavera/apply-plan.json\`, which records the
 artifact versions \`apply_recipe\` installs. When \`apply_recipe\` stops on that
 plan, because the recipe or the artifact lock changed, run \`dry_run_apply\` again

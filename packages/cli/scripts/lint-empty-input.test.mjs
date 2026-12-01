@@ -198,36 +198,96 @@ test("a second apply and dry run keep both settings and report nothing to change
   });
 });
 
-test("a dry run on a project an earlier release applied shows each changed lint script", async () => {
-  const earlierScripts = {
-    "lint:styles": 'stylelint "**/*.{css,scss}"',
-    "lint:styles:fix": 'stylelint "**/*.{css,scss}" --fix',
-    "lint:html": 'html-validate "**/*.html"',
-    quality: "npm run lint:styles && npm run lint:html",
-  };
+const earlierScripts = {
+  "lint:styles": 'stylelint "**/*.{css,scss}"',
+  "lint:styles:fix": 'stylelint "**/*.{css,scss}" --fix',
+  "lint:html": 'html-validate "**/*.html"',
+  quality: "npm run lint:styles && npm run lint:html",
+};
 
+/**
+ * `.calavera/state.json` as 4.1.0 wrote it after applying `recipeFor`: a profile, the integrations,
+ * and records of the html-validate and Stylelint files, but none of `scripts/lint-html.mjs`, which
+ * 5.0.0 added, and none of `aiWiring`, `qualityScript`, and `packageScripts`, which later releases
+ * write (ADR-0025, Decision 3).
+ *
+ * @param {string[]} [extraFiles] More managed-file records, such as one a later release leaves.
+ */
+async function writeStateAs410Left(extraFiles = []) {
+  const files = [".stylelintrc.json", ".htmlvalidate.json", ".htmlvalidateignore", ...extraFiles];
+  await mkdir(".calavera", { recursive: true });
+  await writeFile(
+    ".calavera/state.json",
+    `${JSON.stringify(
+      {
+        version: 1,
+        profile: "default",
+        integrations: ["html-validate", "stylelint", "stylelint-standard"],
+        files,
+        managedFiles: files.map((path) => ({ path, hash: "0".repeat(64) })),
+        aiArtifacts: [],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+}
+
+/** @param {string} script @param {string} value @param {string} calaveraValue */
+const keptLine = (script, value, calaveraValue) =>
+  `Inspection warning: package.json script ${script} is ${JSON.stringify(value)}, not Calavera's ${JSON.stringify(calaveraValue)}, so Calavera keeps it as your own script. To replace it with Calavera's value, run: npm create project-calavera apply -- --reown-package-script ${script}`;
+
+// ADR-0025, Decision 11: the project gains the state file 4.1.0 wrote. lint:html passes the proof
+// of Decision 3, so it changes; the lint:styles scripts hold values a recipe flag gates, which no
+// state proves, so they are kept.
+test("a dry run on a project 4.1.0 applied changes its lint:html and keeps the lint:styles scripts it cannot show it wrote (ADR-0025)", async () => {
   await inProject(
     async () => {
       await writeFile(
         "calavera.config.json",
         `${JSON.stringify(recipeFor({ quality: false }), null, 2)}\n`,
       );
+      await writeStateAs410Left();
       const { stdout } = await execFileAsync(process.execPath, [cliPath, "apply", "--dry-run"]);
       const lines = stdout.split("\n");
 
       for (const expected of [
-        'Would change script lint:styles from "stylelint \\"**/*.{css,scss}\\"" to "stylelint \\"**/*.{css,scss}\\" --allow-empty-input"',
-        'Would change script lint:styles:fix from "stylelint \\"**/*.{css,scss}\\" --fix" to "stylelint \\"**/*.{css,scss}\\" --allow-empty-input --fix"',
+        keptLine("lint:styles", earlierScripts["lint:styles"], lintStyles),
+        keptLine("lint:styles:fix", earlierScripts["lint:styles:fix"], lintStylesFix),
         'Would change script lint:html from "html-validate \\"**/*.html\\"" to "node scripts/lint-html.mjs \\"**/*.html\\""',
-        // quality would now only alias lint:styles (#230). Without a state file
-        // from an earlier apply, Calavera cannot tell that it wrote this value.
-        'Would omit script quality: quality was requested, but it would only run "npm run lint:styles", so Calavera does not generate quality as an alias of that script. package.json keeps its quality script, "npm run lint:styles && npm run lint:html", because Calavera cannot show that it wrote that value.',
+        // quality would now only alias lint:styles (#230). The state predates the quality record,
+        // so the dry run names the match with an earlier release's value.
+        'Would omit script quality: quality was requested, but it would only run "npm run lint:styles", so Calavera does not generate quality as an alias of that script. package.json keeps its quality script, "npm run lint:styles && npm run lint:html", because Calavera cannot show that it wrote that value. It matches a value an earlier release wrote for this recipe, so remove it if you did not write it yourself.',
       ]) {
         assert.ok(
           lines.some((line) => line.endsWith(expected)),
           `missing ${expected}\n${stdout}`,
         );
       }
+      assert.doesNotMatch(stdout, /Would change script lint:styles/);
+    },
+    { name: "earlier-release", scripts: earlierScripts },
+  );
+});
+
+test("a dry run on a project whose state records scripts/lint-html.mjs keeps its lint:html, because a release from 5.0.0 on applied it (ADR-0025)", async () => {
+  await inProject(
+    async () => {
+      await writeFile(
+        "calavera.config.json",
+        `${JSON.stringify(recipeFor({ quality: false }), null, 2)}\n`,
+      );
+      await writeStateAs410Left(["scripts/lint-html.mjs"]);
+      const { stdout } = await execFileAsync(process.execPath, [cliPath, "apply", "--dry-run"]);
+      const lines = stdout.split("\n");
+
+      assert.ok(
+        lines.some((line) =>
+          line.endsWith(keptLine("lint:html", earlierScripts["lint:html"], lintHtml)),
+        ),
+        stdout,
+      );
+      assert.doesNotMatch(stdout, /Would change script lint:html/);
     },
     { name: "earlier-release", scripts: earlierScripts },
   );
@@ -294,10 +354,9 @@ test('with only lint:html left out, a first apply keeps the project\'s own quali
       assert.ok(reapplied.changes.every(({ type }) => type === "unchanged"));
       assert.equal((await packageScripts()).quality, ownQuality);
     },
-    {
-      name: "html-only",
-      scripts: { "lint:html": 'html-validate "**/*.html"', quality: ownQuality },
-    },
+    // ADR-0025, Decision 11: a lint:html of html-validate "**/*.html" would now be kept as the
+    // person's on the first apply, and this test is about quality, so the fixture has none.
+    { name: "html-only", scripts: { quality: ownQuality } },
   );
 });
 
@@ -365,10 +424,8 @@ test("with only lint:html left out, apply keeps a quality an earlier release wro
       await applyRecipeObject(htmlOnlyRecipe, applyOptions);
       assert.equal((await packageScripts()).quality, "npm run lint:html");
     },
-    {
-      name: "html-only-earlier-release",
-      scripts: { "lint:html": 'html-validate "**/*.html"', quality: "npm run lint:html" },
-    },
+    // ADR-0025, Decision 11: as above, the fixture has no lint:html.
+    { name: "html-only-earlier-release", scripts: { quality: "npm run lint:html" } },
   );
 });
 

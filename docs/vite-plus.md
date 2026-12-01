@@ -361,6 +361,13 @@ wrote, such as `npm run knip`, or `npm run lint` from before the Stylelint
 rename, and the dry run names the match:
 `... package.json keeps its quality script, "npm run knip", because Calavera cannot show that it wrote that value. It matches a value an earlier release wrote for this recipe, so remove it if you did not write it yourself.`
 
+When apply generates `quality` but the project's `quality` holds a value
+Calavera cannot show it wrote, such as one you edited, apply keeps it as your
+own and names it once, with the command that hands it back,
+`--reown-package-script quality` (ADR-0025). A kept `quality` does not get the
+steps a later recipe or release adds, and one that still runs `lint`, which the
+Stylelint rename removes, fails until you hand it back.
+
 Playwright and other test suites are not part of `quality`; add them to your
 own scripts.
 
