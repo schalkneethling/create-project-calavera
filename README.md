@@ -1189,8 +1189,13 @@ link and writes the file it leads to, or creates that file when it is missing
 and its folder exists. `--init`, `agent-init`, and `bootstrap` stop before they
 write anything, with or without `--dry-run`, when one of those files is a link
 that leads outside the project, or a link to a missing file outside the project
-that writing would create. They also stop when the link loops or leads into a
-folder that does not exist, because the write would then fail partway through.
+that writing would create. The bootstrap follows each `..` in a link's target
+the way the file system does, so `sub/../AGENTS.md`, where `sub` is a link to a
+folder outside the project, leads outside the project too. They also stop when
+the link loops, leads into a folder that does not exist, or leads to a folder
+instead of a file, because the write would then fail partway through, and when a
+name on the way is not valid UTF-8, because Calavera cannot then check where it
+leads.
 The files are `.agents/calavera/mcp.md`, `.calavera/state.json`, and the chosen
 harness's MCP config (`.mcp.json`, `.codex/config.toml`, `.cursor/mcp.json`, or
 `opencode.json`), which are always checked, and `AGENTS.md`,

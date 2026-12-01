@@ -380,6 +380,90 @@ test("agent-init refuses an AGENTS.md link to a file in a missing folder", async
   });
 });
 
+// A `..` in a target leaves the folder that the file system reached, not the folder that the
+// target's text names: after the folder link `sub`, which leads out of the project, `sub/..` is
+// outside too. Nothing writes into `sub`, so its own link is allowed. Collapsing `sub/..` as text
+// would put these targets inside the project and write the outside files.
+test("agent-init refuses a .calavera/state.json link whose `..` follows a folder link out of the project", async () => {
+  await withProject(async (paths) => {
+    await mkdir(join(paths.outside, "a", "b"), { recursive: true });
+    await symlink(join(paths.outside, "a", "b"), join(paths.project, "sub"));
+    await linkFile(paths.project, ".calavera/state.json", "../sub/../evil-state.json");
+
+    await assertRefused(
+      paths,
+      ["agent-init", "--mcp-harness", "skip"],
+      refusal(".calavera/state.json", `${paths.project}/.calavera/../sub/../evil-state.json`, {
+        destination: join(paths.outside, "a", "evil-state.json"),
+        exists: false,
+      }),
+    );
+  });
+});
+
+test("agent-init --agents-md append refuses an AGENTS.md link whose `..` follows a folder link out of the project", async () => {
+  await withProject(async (paths) => {
+    await mkdir(join(paths.outside, "home", "x"), { recursive: true });
+    await writeFile(join(paths.outside, "home", "victimrc"), "export KEPT=1\n");
+    await symlink(join(paths.outside, "home", "x"), join(paths.project, "sub"));
+    await linkFile(paths.project, "AGENTS.md", "sub/../victimrc");
+
+    await assertRefused(
+      paths,
+      ["agent-init", "--agents-md", "append", "--mcp-harness", "skip"],
+      refusal("AGENTS.md", `${paths.project}/sub/../victimrc`, {
+        destination: join(paths.outside, "home", "victimrc"),
+        exists: true,
+      }),
+    );
+  });
+});
+
+// The same `sub/..` that stays inside the project is followed: the guidance is appended to the
+// file the file system reaches, docs/AGENTS.md, and not reported as a loop through AGENTS.md.
+test("agent-init --agents-md append follows an AGENTS.md link whose `..` follows a folder link inside the project", async () => {
+  await withProject(async ({ project }) => {
+    await mkdir(join(project, "docs", "deep"), { recursive: true });
+    await writeFile(join(project, "docs", "AGENTS.md"), "# Project guidance\n");
+    await symlink("docs/deep", join(project, "sub"));
+    await symlink("sub/../AGENTS.md", join(project, "AGENTS.md"));
+
+    const result = await runCli(project, [
+      "agent-init",
+      "--agents-md",
+      "append",
+      "--mcp-harness",
+      "skip",
+    ]);
+
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(await readlink(join(project, "AGENTS.md")), "sub/../AGENTS.md");
+    const guidance = await readFile(join(project, "docs", "AGENTS.md"), "utf8");
+    assert.ok(guidance.startsWith("# Project guidance\n"), guidance);
+    assert.ok(guidance.includes("<!-- calavera-agent-bootstrap:start -->"), guidance);
+  });
+});
+
+// A link to a folder inside the project is refused before anything is written, because the write
+// to the folder would fail partway through the run, after AGENTS.md had been written.
+for (const dryRun of [false, true]) {
+  const args = ["agent-init", ...(dryRun ? ["--dry-run"] : []), "--mcp-harness", "skip"];
+
+  test(`${args.join(" ")} refuses a .agents/calavera/mcp.md link to a folder inside the project`, async () => {
+    await withProject(async (paths) => {
+      await mkdir(join(paths.project, "docs"));
+      await writeFile(join(paths.project, "docs", "notes.md"), "# Notes\n");
+      await linkFile(paths.project, ".agents/calavera/mcp.md", "../../docs");
+
+      await assertRefused(
+        paths,
+        args,
+        `Calavera does not write through the symbolic link .agents/calavera/mcp.md, because its target ${paths.project}/.agents/calavera/../../docs, which leads to ${join(paths.project, "docs")}, is not a regular file. Replace .agents/calavera/mcp.md with a real file, or point it at a file inside the project, then run the command again.`,
+      );
+    });
+  });
+}
+
 // The common pattern keeps working: AGENTS.md linked to CLAUDE.md is followed, so the guidance is
 // appended to CLAUDE.md and the link stays a link.
 for (const entryPoint of ENTRY_POINTS) {
