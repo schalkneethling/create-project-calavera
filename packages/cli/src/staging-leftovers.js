@@ -209,7 +209,7 @@ async function compareWithLockedPackage(plan, path, entry, temporaryRoot, dryRun
 function isCacheCopyFailure(error) {
   return (
     error instanceof CacheCopyError ||
-    (error instanceof AggregateError && error.cause instanceof CacheCopyError)
+    /** @type {{ cause?: unknown }} */ (error)?.cause instanceof CacheCopyError
   );
 }
 

@@ -472,6 +472,45 @@ test("apply --dry-run stops with the cause when it cannot copy the cache to chec
   });
 });
 
+// When the temporary folder of the check cannot be removed either, the dry run still stops with
+// the copy's failure, and the removal's failure joins it rather than replacing it.
+test("apply --dry-run stops with both failures when it cannot copy the cache to check a .calavera/.staging folder or remove its temporary folder", async (t) => {
+  await inProject(async () => {
+    await installArtifact();
+    await mkdir(CACHE_PATH, { recursive: true });
+    await mkdir(STAGING_ROOT, { recursive: true });
+    await cp(`.calavera/packages/${ID}/0.1.0`, `${STAGING_ROOT}/${ID}`, { recursive: true });
+    const folders = recordTemporaryFolders(t, "calavera-staging-check-");
+    failCacheCopy(t, "ENOSPC");
+    const originalRm = fsPromises.rm;
+    t.mock.method(fsPromises, "rm", async (/** @type {string} */ path, ...rest) => {
+      if (folders.includes(path)) throw Object.assign(new Error("EBUSY: busy"), { code: "EBUSY" });
+      return originalRm(path, ...rest);
+    });
+    syncBuiltinESMExports();
+
+    try {
+      await assert.rejects(
+        applyRecipeObject(recipe, dryRunOptions, stubRegistry(new Map())),
+        (/** @type {unknown} */ error) => {
+          assert.ok(error instanceof AggregateError);
+          assert.equal(/** @type {Error} */ (error.cause).name, "CacheCopyError");
+          assert.deepEqual(
+            error.errors.map((/** @type {{ code?: unknown }} */ failure) => failure.code),
+            ["ENOSPC", "EBUSY"],
+          );
+          return true;
+        },
+      );
+    } finally {
+      await Promise.all(
+        folders.map((folder) => originalRm(folder, { recursive: true, force: true })),
+      );
+    }
+    assert.equal(folders.length, 1);
+  });
+});
+
 /** Packs the workspace package of `ID` into `destination`, as the registry would serve it. */
 async function packArtifact(/** @type {string} */ destination) {
   const packageRoot = fileURLToPath(new URL(`../../artifacts/${ID}/`, import.meta.url));
