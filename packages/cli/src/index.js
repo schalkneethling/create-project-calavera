@@ -3399,13 +3399,18 @@ async function planAndApplyRecipe(recipeInput, options, artifactServices, leftov
   // lists what apply removes. In a real run, prepareArtifactSources above has already committed
   // the auto-install and written its entries to the lock, which the dry run has not, so the plan
   // leaves out the ids the run installs: both decide against the lock as it was before the run.
-  // Planned before apply writes any project file or artifact output, and it never throws: a
-  // folder it cannot read is reported and kept.
+  // Planned before apply writes any project file or artifact output, and it never stops apply: a
+  // folder it cannot read is reported and kept. A dry run that cannot copy the artifact cache to
+  // compare a folder stops, because it cannot tell what apply would do (#1336).
   const stagingPlan = await planStagingLeftovers({
     dryRun: applyOptions.dryRun,
     services: artifactServices,
     installedIds: new Set(artifactPlan.installed.map(({ id }) => id)),
+  }).catch(async (error) => {
+    throw await errorAfterCleanups(error, [artifactPlan.dispose]);
   });
+  // A temporary folder the plan could not remove is reported with the others (#1033).
+  leftoverFailures.push(...stagingPlan.cleanupFailures);
   let stagingLeftovers = stagingPlan.items;
   // #838: the state is formatted after the last planning step and before apply writes any project
   // file or artifact output. Two writes come earlier: the auto-install transaction, which formats

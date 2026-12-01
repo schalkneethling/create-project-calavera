@@ -1,6 +1,6 @@
 // @ts-check
-import { rmSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmodSync, readdirSync, rmSync } from "node:fs";
+import { chmod, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -141,7 +141,14 @@ function removeLiveFoldersOnExit() {
     try {
       rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
     } catch {
-      // The process is ending, so nothing could report the failure.
+      // A read-only folder inside it makes the removal fail, with EACCES or ENOTEMPTY. rmSync has
+      // stopped when it throws, so nothing else removes entries during the walk.
+      try {
+        makeFoldersRemovableSync(folder);
+        rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+      } catch {
+        // The process is ending, so nothing could report the failure.
+      }
     }
   }
 }
@@ -162,6 +169,54 @@ export async function createTemporaryFolder(prefix) {
   liveTemporaryFolders.add(folder);
   removeExitCallback ??= onExit(removeLiveFoldersOnExit);
   return folder;
+}
+
+/**
+ * Lets the owner read, write, and enter `folder` and every folder inside it, without following
+ * links, so that the folder can be removed. A copy keeps the modes of what it copies, so a dry
+ * run's copy of an artifact cache with read-only folders is read-only too (#1336). Only folders
+ * need it, because removing a file needs write permission on its folder, not on the file. Nothing
+ * happens when `folder` is not there.
+ *
+ * Call it before the removal starts, never after a removal fails: `rm` rejects at its first error
+ * while it still removes other entries, so a walk after the failure races those removals.
+ *
+ * @param {string} folder
+ * @returns {Promise<void>}
+ */
+export async function makeFoldersRemovable(folder) {
+  let entries;
+  try {
+    await chmod(folder, 0o700);
+    entries = await readdir(folder, { withFileTypes: true });
+  } catch (error) {
+    if (/** @type {{ code?: unknown }} */ (error)?.code === "ENOENT") return;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) await makeFoldersRemovable(join(folder, entry.name));
+  }
+}
+
+/**
+ * `makeFoldersRemovable` for the exit callback, which must finish before the process ends. An
+ * interrupt can come while a dry run still reads its copy of the cache, before the copy's folders
+ * are made writable.
+ *
+ * @param {string} folder
+ */
+function makeFoldersRemovableSync(folder) {
+  let entries;
+  try {
+    chmodSync(folder, 0o700);
+    entries = readdirSync(folder, { withFileTypes: true });
+  } catch (error) {
+    if (/** @type {{ code?: unknown }} */ (error)?.code === "ENOENT") return;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) makeFoldersRemovableSync(join(folder, entry.name));
+  }
 }
 
 /**

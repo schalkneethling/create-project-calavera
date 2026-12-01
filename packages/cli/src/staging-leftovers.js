@@ -6,11 +6,21 @@
 // same folder for the package folders it removes, and removes the whole folder as transient
 // (ADR-0017, Decision 7, and Amendment 4).
 import { createHash } from "node:crypto";
-import { lstat, mkdtemp, readFile, readdir, rm, rmdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { lstat, readFile, readdir, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 
-import { artifactRegistry, readLock, rebuildLockedPackage } from "./artifact-lifecycle.js";
+import {
+  CacheCopyError,
+  artifactRegistry,
+  readLock,
+  rebuildLockedPackage,
+} from "./artifact-lifecycle.js";
+import {
+  cleanupFailures,
+  createTemporaryFolder,
+  errorWithLeftovers,
+  removeTemporaryFolder,
+} from "./utils/cleanup.js";
 
 const CALAVERA_ROOT = ".calavera";
 export const STAGING_ROOT = `${CALAVERA_ROOT}/.staging`;
@@ -24,9 +34,11 @@ const REMEDY = "Remove it yourself if you no longer need it.";
  * entry apply keeps, what the person can do.
  *
  * @typedef {{ path: string, action: "remove" | "keep", package?: string, reason: string }} StagingLeftover
- * @typedef {{ items: StagingLeftover[], expected: Map<string, Map<string, string>> }} StagingLeftoverPlan
+ * @typedef {{ items: StagingLeftover[], expected: Map<string, Map<string, string>>, cleanupFailures: unknown[] }} StagingLeftoverPlan
  *   `expected` maps the path of each entry apply removes to the contents it must still hold just
- *   before the removal, as `contentsOf` reads them.
+ *   before the removal, as `contentsOf` reads them. `cleanupFailures` holds each failure to remove a
+ *   temporary folder the plan rebuilt a package in, which the command reports as a leftover folder
+ *   (#1033), not as an item.
  */
 
 /**
@@ -35,8 +47,11 @@ const REMEDY = "Remove it yourself if you no longer need it.";
  * folder, named after an artifact the lock records, and holding exactly the files and folders of
  * that locked package as Calavera rebuilds it from the artifact cache, which checks the payload
  * against the lock's `payloadHash`. Nothing in the project is written; a dry run rebuilds through
- * a copy of the cache. It never throws: an entry it cannot read is kept and reported with the
- * error's code, so a cleanup step never stops apply.
+ * a copy of the cache. It never stops apply: an entry it cannot read is kept and reported with the
+ * error's code. Only a dry run that cannot copy the cache throws, with a `CacheCopyError`, because
+ * it then cannot tell whether apply, which rebuilds through the cache itself, removes the entry
+ * (#1336). When the plan could not remove some of its temporary folders, the error is an
+ * AggregateError, from `errorWithLeftovers`, whose cause is the `CacheCopyError`.
  *
  * @param {{ dryRun: boolean, services?: import("./artifact-lifecycle.js").ArtifactServices, installedIds?: Set<string> }} options
  *   `installedIds` are the artifacts the same apply run installs and locks before this plan. Their
@@ -46,7 +61,7 @@ const REMEDY = "Remove it yourself if you no longer need it.";
  */
 export async function planStagingLeftovers({ dryRun, services = {}, installedIds = new Set() }) {
   /** @type {StagingLeftoverPlan} */
-  const plan = { items: [], expected: new Map() };
+  const plan = { items: [], expected: new Map(), cleanupFailures: [] };
   let names;
   /** @type {Map<string, import("./artifact-lifecycle.js").ArtifactLockEntry>} */
   let lockedById;
@@ -87,6 +102,8 @@ export async function planStagingLeftovers({ dryRun, services = {}, installedIds
     try {
       await planEntry(plan, path, lockedById.get(name), dryRun, registry);
     } catch (error) {
+      // The plan is not returned then, so the folders earlier entries left go with the error.
+      if (error instanceof CacheCopyError) throw errorWithLeftovers(error, plan.cleanupFailures);
       plan.items.push(keep(path, `Calavera could not read it${codeOf(error)}.`));
     }
   }
@@ -118,43 +135,68 @@ async function planEntry(plan, path, entry, dryRun, registry) {
     );
     return;
   }
-  const lockedPackage = `${entry.package}@${entry.version}`;
-  const temporaryRoot = await mkdtemp(join(tmpdir(), "calavera-staging-check-"));
+  // A folder createTemporaryFolder makes is removed even when the process is interrupted (#1081),
+  // and in a dry run it holds a copy of the artifact cache, which may hold files from outside the
+  // project.
+  const temporaryRoot = await createTemporaryFolder("calavera-staging-check-");
+  const removeTemporaryRoot = () => removeTemporaryFolder(temporaryRoot);
   try {
-    let rebuilt;
-    try {
-      rebuilt = await contentsOf(
-        (await rebuildLockedPackage(entry, temporaryRoot, dryRun, registry)).stage,
-      );
-    } catch (error) {
-      plan.items.push(
-        keep(
-          path,
-          `Calavera could not rebuild ${lockedPackage}, which the lock records, from the artifact cache to compare it with${codeOf(error)}.`,
-        ),
-      );
-      return;
-    }
-    const difference = firstDifference(await contentsOf(path), rebuilt);
-    if (difference !== undefined) {
-      plan.items.push(
-        keep(
-          path,
-          `Its contents differ from ${lockedPackage}, which the lock records, starting at ${path}/${difference}.`,
-        ),
-      );
-      return;
-    }
-    plan.items.push({
-      path,
-      action: "remove",
-      package: lockedPackage,
-      reason: `A copy of ${lockedPackage}, which the lock records, that an earlier release of Calavera left after restoring the package.`,
-    });
-    plan.expected.set(path, rebuilt);
-  } finally {
-    await rm(temporaryRoot, { recursive: true, force: true });
+    await compareWithLockedPackage(plan, path, entry, temporaryRoot, dryRun, registry);
+  } catch (error) {
+    // A failed removal never replaces the failure; the caller reports both.
+    plan.cleanupFailures.push(...(await cleanupFailures([removeTemporaryRoot])));
+    throw error;
   }
+  // A failed removal leaves the item as planned; the command reports the folder it left.
+  plan.cleanupFailures.push(...(await cleanupFailures([removeTemporaryRoot])));
+}
+
+/**
+ * Rebuilds the locked package `entry` names in `temporaryRoot` and adds the item for the entry of
+ * `.calavera/.staging/` at `path` to `plan`: remove when it holds exactly that package, keep
+ * otherwise. Throws only a `CacheCopyError`, or an error reading `path`.
+ *
+ * @param {StagingLeftoverPlan} plan
+ * @param {string} path
+ * @param {import("./artifact-lifecycle.js").ArtifactLockEntry} entry
+ * @param {string} temporaryRoot
+ * @param {boolean} dryRun
+ * @param {import("./artifact-lifecycle.js").ArtifactRegistry} registry
+ */
+async function compareWithLockedPackage(plan, path, entry, temporaryRoot, dryRun, registry) {
+  const lockedPackage = `${entry.package}@${entry.version}`;
+  let rebuilt;
+  try {
+    rebuilt = await contentsOf(
+      (await rebuildLockedPackage(entry, temporaryRoot, dryRun, registry)).stage,
+    );
+  } catch (error) {
+    if (error instanceof CacheCopyError) throw error;
+    plan.items.push(
+      keep(
+        path,
+        `Calavera could not rebuild ${lockedPackage}, which the lock records, from the artifact cache to compare it with${codeOf(error)}.`,
+      ),
+    );
+    return;
+  }
+  const difference = firstDifference(await contentsOf(path), rebuilt);
+  if (difference !== undefined) {
+    plan.items.push(
+      keep(
+        path,
+        `Its contents differ from ${lockedPackage}, which the lock records, starting at ${path}/${difference}.`,
+      ),
+    );
+    return;
+  }
+  plan.items.push({
+    path,
+    action: "remove",
+    package: lockedPackage,
+    reason: `A copy of ${lockedPackage}, which the lock records, that an earlier release of Calavera left after restoring the package.`,
+  });
+  plan.expected.set(path, rebuilt);
 }
 
 /**

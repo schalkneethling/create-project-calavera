@@ -1,6 +1,8 @@
 // @ts-check
 import { createHash } from "node:crypto";
 import {
+  access,
+  constants,
   cp,
   lstat,
   mkdir,
@@ -11,6 +13,7 @@ import {
   rename,
   rm,
   rmdir,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import nodePath, { dirname, join, relative, resolve, sep } from "node:path";
@@ -49,6 +52,7 @@ import {
   createTemporaryFolder,
   errorAfterCleanups,
   errorWithLeftovers,
+  makeFoldersRemovable,
   removeTemporaryFolder,
   runCleanups,
   temporaryFolderLeftovers,
@@ -751,10 +755,145 @@ export async function lockedArtifactSources(recipe, dryRun = false, services = {
 }
 
 /**
+ * Why a dry run could not copy the artifact cache it resolves through. The dry run cannot tell what
+ * apply would do then, so it stops, and `code` and `cause` keep the file-system error (#1336). The
+ * message names the file or folder the error names, never text from the configuration: for a full
+ * disk the copy it was writing, which is in the system's temporary folder, and otherwise the entry
+ * it was reading.
+ */
+export class CacheCopyError extends Error {
+  /** @param {unknown} cause A Node.js file-system error, which always carries a code. */
+  constructor(cause) {
+    const { code, path, dest } = /** @type {NodeJS.ErrnoException & { dest?: unknown }} */ (cause);
+    const named = code === "ENOSPC" && typeof dest === "string" ? dest : path;
+    const remedy =
+      code === "ENOSPC"
+        ? "Free space in the system's temporary folder"
+        : "Fix what the error code names";
+    super(
+      `Calavera could not copy the artifact cache ${CACHE_PATH} into the system's temporary folder (${code}${typeof named === "string" ? ` at ${named}` : ""}). A dry run resolves through this copy so that it never changes the cache. ${remedy}, then run the dry run again.`,
+      { cause },
+    );
+    this.name = "CacheCopyError";
+    this.code = code;
+  }
+}
+
+/**
+ * The error codes for which the dry run's cache copy leaves an entry out: a link that leads nowhere
+ * or into a loop, and an entry the process cannot reach or read. A lookup through the real cache
+ * could not read such an entry either.
+ */
+const CACHE_COPY_LEFT_OUT = new Set([
+  "ENOENT",
+  "ELOOP",
+  "EACCES",
+  "EPERM",
+  "ENAMETOOLONG",
+  "ENOTDIR",
+]);
+
+/**
+ * Whether the dry run's cache copy leaves out the entry whose `stat` or `access` threw `error`.
+ *
+ * @param {unknown} error
+ */
+export function cacheCopyLeavesOut(error) {
+  return CACHE_COPY_LEFT_OUT.has(String(/** @type {NodeJS.ErrnoException} */ (error)?.code));
+}
+
+/**
+ * The identity of a file-system entry, which is the same for every path that leads to it. The
+ * numbers are bigints, because an inode number can exceed what a JavaScript number holds exactly.
+ *
+ * @param {import("node:fs").BigIntStats} stats
+ */
+const identityOf = (stats) => `${stats.dev}:${stats.ino}`;
+
+/**
+ * Copies the artifact cache `source` into `destination`, which must not exist, for a dry run to
+ * resolve through, so the lookup never changes the project's cache or the folder a link in it
+ * points to (#1336). Links are followed, so the copy holds files, not links that lead outside it,
+ * and it keeps the modes of what it copies, so a lookup that cannot write to the real cache cannot
+ * write to the copy either.
+ *
+ * The copy leaves out what a lookup through the real cache, as apply makes it, never reads, so
+ * that the dry run decides as apply does. npm reads only the cache entries of the package it looks
+ * up, so an entry it cannot read elsewhere in the cache never stops apply, but it would stop the
+ * copy. The copy therefore leaves out:
+ *
+ * - a link that leads nowhere or into a loop of links;
+ * - anything that is neither a file nor a folder, such as a FIFO or a socket;
+ * - a file the process cannot read, and a folder it cannot list or enter;
+ * - a folder that a link leads back into while the copy is inside it, which ends a loop of folder
+ *   links;
+ * - the copy itself, which a link to a folder that holds the system's temporary folder reaches.
+ *
+ * What is left fails only for a reason such as a full disk, too many open files, or a cache that
+ * another program changes during the copy. Four cases still differ from apply. A folder link on the
+ * lookup's own path that leads back to one of its ancestors, such as `index-v5 -> .`, is left out
+ * as a loop, although npm reads through it. A folder the process can enter but not list
+ * is left out, although npm opens the files inside it by name. The copy belongs to the current
+ * user, so a lookup can write to the copy of a cache folder that another user owns. And when the
+ * system's temporary folder is inside the cache itself, Node.js refuses the copy
+ * (ERR_FS_CP_EINVAL), so the dry run stops.
+ *
+ * @param {string} source An absolute path.
+ * @param {string} destination
+ * @returns {Promise<void>}
+ */
+async function copyCacheForDryRun(source, destination) {
+  // Each folder the copy has entered, by the path it reached it through, mapped to the folder's
+  // identity. `cp` asks the filter about a folder before anything inside it, so every folder on
+  // the path to an entry is already here.
+  /** @type {Map<string, string>} */
+  const entered = new Map();
+  // `cp` makes `destination` after the filter accepts `source`, so it is read on a later call.
+  /** @type {string | undefined} */
+  let destinationIdentity;
+  try {
+    await cp(source, destination, {
+      recursive: true,
+      dereference: true,
+      filter: async (path) => {
+        let stats;
+        try {
+          stats = await stat(path, { bigint: true });
+          await access(
+            path,
+            stats.isDirectory() ? constants.R_OK | constants.X_OK : constants.R_OK,
+          );
+        } catch (error) {
+          // A link that leads nowhere or into a loop, or an entry the process cannot read, is left
+          // out. Any other error stops the copy, so a passing problem such as too many open files
+          // is reported with its own code instead of as a package missing from the cache.
+          if (cacheCopyLeavesOut(error)) return false;
+          throw error;
+        }
+        if (!stats.isDirectory()) return stats.isFile();
+        const identity = identityOf(stats);
+        destinationIdentity ??= await stat(destination, { bigint: true }).then(
+          identityOf,
+          () => undefined,
+        );
+        if (identity === destinationIdentity) return false;
+        for (let parent = dirname(path); entered.has(parent); parent = dirname(parent)) {
+          if (entered.get(parent) === identity) return false;
+        }
+        entered.set(path, identity);
+        return true;
+      },
+    });
+  } catch (error) {
+    throw new CacheCopyError(error);
+  }
+}
+
+/**
  * Rebuilds the package `entry` locks, offline from the project's artifact cache, into
  * `temporaryRoot/package`, and checks its payload against the entry's `payloadHash`. A dry run
- * resolves through a copy of the cache in `temporaryRoot`, so it leaves the project's cache
- * unchanged. The caller owns `temporaryRoot` and removes it.
+ * resolves through a copy of the cache in `temporaryRoot`, so it leaves the project's cache, and
+ * the folder a linked cache points to, unchanged. The caller owns `temporaryRoot` and removes it.
  *
  * @param {ArtifactLockEntry} entry
  * @param {string} temporaryRoot An empty folder outside the project.
@@ -764,22 +903,30 @@ export async function lockedArtifactSources(recipe, dryRun = false, services = {
 export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registry) {
   const stage = join(temporaryRoot, "package");
   const cache = dryRun ? join(temporaryRoot, "cache") : resolve(CACHE_PATH);
-  if (dryRun && (await fileExists(CACHE_PATH))) {
-    await cp(resolve(CACHE_PATH), cache, { recursive: true });
+  try {
+    if (dryRun && (await fileExists(CACHE_PATH))) {
+      await copyCacheForDryRun(resolve(CACHE_PATH), cache);
+    }
+    await mkdir(stage, { recursive: true });
+    const resolution = await registry.resolve({
+      id: entry.id,
+      tag: entry.tag,
+      version: entry.version,
+      cache,
+      offline: true,
+    });
+    const extracted = await registry.extract(resolution, stage, packageJson.version);
+    if (extracted.payloadHash !== entry.payloadHash) {
+      throw new Error(`Locked payload hash mismatch for ${entry.id}.`);
+    }
+    return { stage, extracted };
+  } finally {
+    // The copy keeps the modes of the cache's folders, so a read-only folder would stop the
+    // caller's removal of `temporaryRoot`. Nothing reads the copy after the lookup, so its folders
+    // are made writable now, before any removal starts (#1336). When that fails, the removal
+    // reports the folder it leaves, so the failure never replaces the lookup's outcome.
+    if (dryRun) await makeFoldersRemovable(cache).catch(() => {});
   }
-  await mkdir(stage, { recursive: true });
-  const resolution = await registry.resolve({
-    id: entry.id,
-    tag: entry.tag,
-    version: entry.version,
-    cache,
-    offline: true,
-  });
-  const extracted = await registry.extract(resolution, stage, packageJson.version);
-  if (extracted.payloadHash !== entry.payloadHash) {
-    throw new Error(`Locked payload hash mismatch for ${entry.id}.`);
-  }
-  return { stage, extracted };
 }
 
 /**
