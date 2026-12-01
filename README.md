@@ -1202,7 +1202,7 @@ harness's MCP config (`.mcp.json`, `.codex/config.toml`, `.cursor/mcp.json`, or
 `AGENTS.calavera.md`, and `.coderabbit.yaml`, which are checked only when the
 run would change them. So an `AGENTS.md` linked to guidance outside the project
 still works when the bootstrap only reads it and writes `AGENTS.calavera.md`
-instead. When the run writes `AGENTS.md`, `AGENTS.calavera.md` is checked as
+instead, unless its chain leads to or through a file that the run writes. When the run writes `AGENTS.md`, `AGENTS.calavera.md` is checked as
 well, because a file written earlier in the run could make the guidance go to
 the fallback instead. The message names the link and where it leads; replace the
 link with a real file, or point it at a file inside the project, and run the
@@ -1215,7 +1215,10 @@ writes, the bootstrap also stops before it writes anything when a symbolic link
 is inside `.agents/skills/calavera` and the run would copy the skill again,
 when a link among the files above leads to or through another file that the run
 writes, into `.agents/skills/calavera`, or to a folder that the run creates, such
-as `.agents` or `.calavera`, and when one of the files above is a folder. Each write is checked again just
+as `.agents` or `.calavera`, and when one of the files above is a folder, including
+`AGENTS.calavera.md` when the run would write only `AGENTS.md`. It also stops
+when it cannot search a folder on the way to one of those files, and names the
+file. Each write is checked again just
 before it happens, so a link that appears partway through the run cannot lead
 one out of the project either; that refusal also names the files the run had
 already written.

@@ -470,6 +470,34 @@ test(
   },
 );
 
+// Review of #1432: a folder on the way to a file the run writes that cannot be searched, such as
+// `chmod 000 .codex`, stops the check before anything is written. The message names the file and
+// the remedy, and keeps the code and the file system's error, instead of a bare EACCES.
+test(
+  "a folder on the way that cannot be searched stops the check with the file and a remedy",
+  { skip: process.getuid?.() === 0 },
+  async () => {
+    await inProject(async ({ project }) => {
+      await mkdir(join(project, ".codex"));
+      await chmod(join(project, ".codex"), 0o000);
+      try {
+        await assert.rejects(refuseFileLinksOutsideProject([".codex/config.toml"]), (error) => {
+          assert.ok(error instanceof Error);
+          assert.equal(
+            error.message,
+            `Calavera cannot check ${join(".codex", "config.toml")} (EACCES), because it cannot search a folder on the way to it. Give your user permission to search that folder, or remove it, then run the command again.`,
+          );
+          assert.equal(/** @type {{ code?: unknown }} */ (error).code, "EACCES");
+          assert.equal(/** @type {{ code?: unknown }} */ (error.cause).code, "EACCES");
+          return true;
+        });
+      } finally {
+        await chmod(join(project, ".codex"), 0o755);
+      }
+    });
+  },
+);
+
 /**
  * The message that refuses the link `link`, whose chain leads to or through `through`, a path the
  * run writes itself.

@@ -50,6 +50,19 @@ async function entryAt(path) {
   } catch (error) {
     const { code } = /** @type {NodeJS.ErrnoException} */ (error);
     if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    if (code === "EACCES") {
+      // A folder on the way cannot be searched, so nothing can tell where a write there would
+      // land. The check stops before any write and says which file and what to do, keeping the
+      // code and the error.
+      const file = relative(resolve("."), path);
+      throw Object.assign(
+        new Error(
+          `Calavera cannot check ${file} (EACCES), because it cannot search a folder on the way to it. Give your user permission to search that folder, or remove it, then run the command again.`,
+          { cause: error },
+        ),
+        { code },
+      );
+    }
     throw error;
   }
 }
