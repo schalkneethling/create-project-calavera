@@ -540,6 +540,30 @@ test("scripts.quality: false records as the project's a quality the user changed
   });
 });
 
+// ADR-0025, Decisions 2 and 4: only a calavera entry shows that Calavera wrote quality. A project
+// entry's calaveraValue is the value Calavera would have written, so a project value that equals it
+// is still the person's, and an apply that omits quality keeps it.
+test("an apply that omits quality keeps a project-owned quality whose value equals its recorded calaveraValue", async () => {
+  await using fixture = await createTemporaryFixture("quality", {
+    "package.json": unmanagedManifest,
+  });
+  await writeVitePlusFormatter(fixture.root);
+  const written = "npm run lint:styles && npm run knip";
+
+  await inDirectory(fixture.root, async () => {
+    await applyRecipeObject(buildRecipe("default", ["stylelint", "knip"], "npm"), applyOptions);
+    const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+    state.packageScripts.quality = { owner: "project", calaveraValue: written };
+    await writeFile(".calavera/state.json", `${JSON.stringify(state, null, 2)}\n`);
+
+    const kept = packageChange((await applyRecipeObject(knipOnlyRecipe, applyOptions)).changes);
+
+    assert.equal(kept.removedQualityScript, undefined);
+    assert.equal(JSON.parse(await readFile("package.json", "utf8")).scripts.quality, written);
+    assert.deepEqual(await recordedQuality(), { owner: "project", calaveraValue: written });
+  });
+});
+
 // ADR-0025, Decision 7: clean keeps packageScripts as it was.
 test("clean keeps the quality record in the state file it rewrites", async () => {
   await using fixture = await createTemporaryFixture("quality", {
@@ -566,6 +590,43 @@ test("clean keeps the quality record in the state file it rewrites", async () =>
     assert.deepEqual(after.packageScripts?.quality, {
       owner: "calavera",
       calaveraValue: "npm run lint:styles && npm run knip",
+    });
+  });
+});
+
+// ADR-0025, Decision 2: clean carries a qualityScript from 7.0.0 to 7.0.1 forward as it is, because
+// the next apply converts it.
+test("clean keeps a qualityScript from 7.0.x until the next apply converts it", async () => {
+  await using fixture = await createTemporaryFixture("quality", {
+    "package.json": unmanagedManifest,
+  });
+  await writeVitePlusFormatter(fixture.root);
+  const written = "npm run lint:styles && npm run knip";
+  const recipe = buildRecipe("default", ["stylelint", "knip"], "npm");
+
+  await inDirectory(fixture.root, async () => {
+    // The recipe drops editorconfig, so clean has a stale managed file to remove and rewrites the
+    // state file.
+    await applyRecipeObject(
+      buildRecipe("default", ["editorconfig", "stylelint", "knip"], "npm"),
+      applyOptions,
+    );
+    await applyAsBeforeThePackageScriptsRecord(recipe, written);
+
+    await execFileAsync(process.execPath, [cliPath, "clean", "--yes", "--json"]);
+
+    const cleaned = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+    assert.equal(cleaned.files.includes(".editorconfig"), false, JSON.stringify(cleaned.files));
+    assert.equal(cleaned.qualityScript, written);
+    assert.equal(Object.hasOwn(cleaned, "packageScripts"), false);
+
+    await applyRecipeObject(recipe, applyOptions);
+
+    const converted = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+    assert.equal(Object.hasOwn(converted, "qualityScript"), false);
+    assert.deepEqual(converted.packageScripts.quality, {
+      owner: "calavera",
+      calaveraValue: written,
     });
   });
 });
