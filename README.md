@@ -50,7 +50,11 @@ If you composed a recipe first, pass it with `--config` before `--new`:
 `npm create project-calavera -- --config ~/Downloads/calavera.config.json --new`.
 Calavera validates the recipe before `vp create` runs, copies it into the
 scaffolded project as `calavera.config.json`, and prints the preview and apply
-commands for it. It does not apply the recipe.
+commands for it. It does not apply the recipe. The bootstrap that follows
+installs the base Calavera skill only when the recipe selects `skill-calavera`;
+otherwise it installs no skill and writes no `.coderabbit.yaml` and no
+`.calavera/state.json`, and its summary lists the skill as skipped. The
+`--dry-run` confirmation says which applies.
 
 1. Open the project directory.
 2. Run `npm create project-calavera -- --init`.
@@ -705,7 +709,20 @@ commands to use instead.
 
 The `--init` bootstrap installs the base Calavera skill, adds concise project
 guidance, optionally writes one project-local MCP config, and prints a
-recommended first prompt for the user to give their agent. It writes MCP setup
+recommended first prompt for the user to give their agent. Without `--config`,
+it always installs the skill, even when the project's `calavera.config.json`
+leaves it out. With `--config <path>`, which `agent-init` and `bootstrap`
+accept as well, it reads that recipe and installs the skill only when the
+recipe selects `skill-calavera`
+([ADR-0026](docs/adr/0026-bootstrap-skill-follows-the-recipe.md)). A recipe
+that does not select it gets no skill, no `.coderabbit.yaml`, and no
+`.calavera/state.json` from the bootstrap, and a skill an earlier run installed
+stays as it is. A recipe that cannot be read, is not JSON, or is not a valid
+recipe stops the bootstrap before it writes anything. The bootstrap only reads
+the recipe, and its next steps name it: the preview and apply commands pass
+`--config <path>` when `apply` can use that path, and otherwise say why `apply`
+would stop. A later `apply` with a recipe that does not select the skill keeps
+the skill and its record, and says so under "Notes"; only `eject` removes it. It writes MCP setup
 notes only when the user chooses skip/manual or project-local MCP config cannot
 be written. When `AGENTS.md` already exists, interactive runs ask whether to
 append marked Calavera guidance directly to that file or leave it unchanged and
@@ -1173,7 +1190,8 @@ this check.
 without `--dry-run`, when `.agents`, `.agents/skills`, `.agents/skills/calavera`,
 `.agents/calavera`, or `.calavera` is a symbolic link, because those are the
 folders the bootstrap writes the base skill, the MCP setup notes, and its state
-into. They also stop when the folder of the chosen harness's MCP config is a
+into. The checks apply whatever the recipe given with `--config` selects, so a
+run that installs no skill still stops on a linked `.agents/skills/calavera`. They also stop when the folder of the chosen harness's MCP config is a
 symbolic link: `.codex` for the `codex` harness and `.cursor` for `cursor`. A
 harness named by `--mcp-harness` is checked before any prompt, and a harness
 picked at the prompt is checked right after it, still before anything is

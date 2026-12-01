@@ -75,7 +75,7 @@ import { isPlainObject } from "./utils/guards.js";
  * @property {boolean} state
  * @property {boolean} profile The state records a profile, the signal that `apply` ran.
  * @property {number} lockEntries
- * @property {boolean} baseSkillRecorded The state records the base skill that `--init` installs.
+ * @property {boolean} baseSkillRecorded The state records the base skill that `--init` installs without `--config`, or with a recipe that selects `skill-calavera` (ADR-0026).
  * @property {boolean} baseSkillPresent The base skill's folder exists.
  * @property {boolean} packagesPresent `.calavera/packages`, which holds the locked artifact packages,
  *   exists.

@@ -5,7 +5,9 @@ import Ajv from "ajv";
 import { integrationCatalog } from "../../../packages/cli/src/catalog.js";
 import { aiArtifactCatalog } from "../../../packages/cli/src/ai/catalog.js";
 import {
+  aiArtifactsResponse,
   describeIntegrationResponse,
+  listAiArtifactOptions,
   listIntegrationsResponse,
   profileCatalog,
 } from "../../../packages/cli/src/recipe.js";
@@ -219,6 +221,54 @@ test("release-with-confidence remains hidden until CLI 2.4.0 is published", () =
 
   assert.equal(v230Ids.includes("skill-release-with-confidence"), false);
   assert.equal(v240Ids.includes("skill-release-with-confidence"), true);
+});
+
+// ADR-0026, Decision 8: the note about the bootstrap's rule describes CLI behavior that starts at
+// bootstrapRule.minimumCliVersion, so an older published CLI gets the row without it.
+test("filterArtifactsForCli keeps the bootstrap rule notes only for a CLI that follows the rule", () => {
+  const skill = listAiArtifactOptions().find(({ id }) => id === "skill-calavera");
+  assert.ok(skill?.bootstrapRule);
+  const minimum = skill.bootstrapRule.minimumCliVersion;
+  const before = filterArtifactsForCli(listAiArtifactOptions(), "7.0.1").find(
+    ({ id }) => id === "skill-calavera",
+  );
+  const from = filterArtifactsForCli(listAiArtifactOptions(), minimum).find(
+    ({ id }) => id === "skill-calavera",
+  );
+
+  assert.deepEqual(before?.notes, []);
+  assert.equal(
+    before?.description,
+    skill.description.slice(0, -skill.notes.map((note) => ` ${note}`).join("").length),
+  );
+  assert.ok(!before?.description.includes("--config"));
+  assert.deepEqual(from?.notes, skill.notes);
+  assert.equal(from?.description, skill.description);
+
+  const olderResponse = artifactResponseForCli(aiArtifactsResponse(), "7.0.1");
+  assert.deepEqual(olderResponse.artifacts.find(({ id }) => id === "skill-calavera")?.notes, []);
+  const otherIds = listAiArtifactOptions()
+    .filter(({ bootstrapRule }) => bootstrapRule === undefined)
+    .map(({ id }) => id);
+  for (const artifact of filterArtifactsForCli(listAiArtifactOptions(), "7.0.1")) {
+    if (otherIds.includes(artifact.id)) {
+      assert.deepEqual(
+        artifact,
+        listAiArtifactOptions().find(({ id }) => id === artifact.id),
+      );
+    }
+  }
+});
+
+test("filterArtifactsForCli removes only notes it can find at the end of the description", () => {
+  const skill = listAiArtifactOptions().find(({ id }) => id === "skill-calavera");
+  assert.ok(skill);
+  const edited = { ...skill, description: "Written elsewhere." };
+
+  assert.deepEqual(filterArtifactsForCli([edited], "7.0.1"), [{ ...edited, notes: [] }]);
+  // The raw catalog carries bootstrapRule without notes, and passes through unchanged.
+  const raw = aiArtifactCatalog.find(({ id }) => id === "skill-calavera");
+  assert.deepEqual(filterArtifactsForCli([raw], "7.0.1"), [raw]);
 });
 
 test("published CLI lookup fails closed to the known v2.2 catalog", async () => {

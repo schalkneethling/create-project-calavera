@@ -14,6 +14,7 @@ The owner asked on 2026-10-09 for a way to stop Calavera managing a project whil
 The owner settled five points before the first draft of this ADR, and this ADR does not reopen them:
 
 - **2026-10-09:** the base Calavera skill is part of the footprint and is removed by this command. Whether the bootstrap installs it at all is #673.
+  > **Note (2026-12-01, #674):** #673 is decided in ADR-0026: with `--config`, the bootstrap installs the base skill only when the recipe selects `skill-calavera`, and without `--config` it installs the skill as before. A project bootstrapped with a recipe that leaves the skill out has no base skill for `eject` to remove, which this ADR's rule that a footprint item already gone counts as removed covers.
 - **2026-10-09:** every file the command deletes, including a file the person edited, is listed, and nothing is deleted until the person approves that list. This holds for every destructive action in Calavera.
 - **2026-10-09:** a dry run comes first, as with `apply`.
 - **2026-11-14:** the command is `eject`.

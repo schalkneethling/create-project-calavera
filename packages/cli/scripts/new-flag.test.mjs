@@ -27,6 +27,7 @@ import {
   json,
   libraryManifest,
   vitePlusConfig,
+  writeVitePlusFormatter,
 } from "./vite-plus-fixtures.mjs";
 
 // These tests match the CLI's error output without the debug switch from #663, also when a
@@ -1481,6 +1482,17 @@ test("--new --config --dry-run validates the recipe and names the planned copy",
     ),
     result.stdout,
   );
+  // ADR-0026, Decision 4: the confirmation names what the bootstrap does with the skill. This
+  // recipe has no `ai` list, so it does not select skill-calavera.
+  assert.ok(
+    result.stdout.includes(
+      [
+        "- After a successful scaffold, Calavera runs the --init agent bootstrap in the new directory.",
+        "- The bootstrap does not install the Calavera skill, because the recipe does not select skill-calavera.",
+      ].join("\n"),
+    ),
+    result.stdout,
+  );
   assert.deepEqual(await readInvocations(workspace.log), []);
   assert.deepEqual(await readdir(workspace.work), []);
 
@@ -1510,11 +1522,11 @@ test("--new --config copies the recipe byte for byte after the managed check and
   assert.equal(await readFile(join(target, "package.json"), "utf8"), json(libraryManifest));
   assert.equal(await readFile(join(target, "vite.config.ts"), "utf8"), vitePlusConfig);
   // Vite+ wrote package.json and vite.config.ts and installed node_modules; the
-  // bootstrap wrote the agent files; the recipe copy is the only other addition.
+  // bootstrap wrote the agent files; the recipe copy is the only other addition. ADR-0026: the
+  // recipe has no `ai` list, so it does not select skill-calavera, and the bootstrap writes no
+  // skill, no .coderabbit.yaml, and no .calavera state.
   assert.deepEqual((await readdir(target)).sort(), [
     ".agents",
-    ".calavera",
-    ".coderabbit.yaml",
     "AGENTS.md",
     "calavera.config.json",
     "node_modules",
@@ -1592,6 +1604,223 @@ test("--new --config does not overwrite a calavera.config.json already in the ta
   assert.match(result.stderr, /already exists/);
   assert.equal(await readFile(join(existing, "calavera.config.json"), "utf8"), "keep\n");
   assert.equal(await exists(join(existing, ".calavera")), false);
+});
+
+// ADR-0026: with --config, the bootstrap --new runs installs the Calavera skill only when the recipe
+// selects skill-calavera. These recipes differ only in their `ai` list.
+const leavesSkillOutSource = json({
+  version: 1,
+  profile: "default",
+  packageManager: "npm",
+  integrations: [],
+  scripts: {},
+  ai: [{ id: "skill-project-goal" }],
+});
+const selectsSkillSource = json({
+  version: 1,
+  profile: "default",
+  packageManager: "npm",
+  integrations: [],
+  scripts: {},
+  ai: [{ id: "skill-calavera" }],
+});
+
+for (const [label, source, installs] of [
+  ["leaves the skill out", leavesSkillOutSource, false],
+  ["selects the skill", selectsSkillSource, true],
+]) {
+  test(`--new --config with a recipe that ${label} follows it, and its --dry-run names the outcome (ADR-0026)`, async () => {
+    await using workspace = await createTemporaryWorkspace(`config-skill-${installs}`);
+    const recipePath = join(workspace.root, "recipe.json");
+    await writeFile(recipePath, source);
+
+    const preview = await runCli(workspace, ["--dry-run", "--config", recipePath, "--new", "vite"]);
+
+    assert.equal(preview.code, 0, preview.stderr);
+    assert.ok(
+      preview.stdout.includes(
+        installs
+          ? "- The bootstrap installs the Calavera skill, because the recipe selects skill-calavera."
+          : "- The bootstrap does not install the Calavera skill, because the recipe does not select skill-calavera.",
+      ),
+      preview.stdout,
+    );
+
+    const result = await runCli(
+      workspace,
+      ["--yes", "--config", recipePath, "--new", "vite:library", "--directory", "my-lib"],
+      { STUB_MODE: "scaffold" },
+    );
+    const target = join(workspace.work, "my-lib");
+
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(await exists(join(target, ".agents/skills/calavera/SKILL.md")), installs);
+    assert.equal(await exists(join(target, ".coderabbit.yaml")), installs);
+    assert.equal(await exists(join(target, ".calavera/state.json")), installs);
+    if (!installs) {
+      assert.ok(
+        result.stdout.includes(
+          "Skipped .agents/skills/calavera: calavera.config.json does not select skill-calavera.",
+        ),
+        result.stdout,
+      );
+    }
+  });
+
+  // Decision 3: --new changes into the scaffold before the bootstrap runs, so a relative --config
+  // path read again there would name another file, or none.
+  test(`--new --config with a relative path to a recipe that ${label} follows that recipe (ADR-0026)`, async () => {
+    await using workspace = await createTemporaryWorkspace(`config-relative-${installs}`);
+    await writeFile(join(workspace.work, "recipe.json"), source);
+
+    const result = await runCli(
+      workspace,
+      ["--yes", "--config", "recipe.json", "--new", "vite:library", "--directory", "my-lib"],
+      { STUB_MODE: "scaffold" },
+    );
+    const target = join(workspace.work, "my-lib");
+
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(await readFile(join(target, "calavera.config.json"), "utf8"), source);
+    assert.equal(await exists(join(target, ".agents/skills/calavera/SKILL.md")), installs);
+  });
+}
+
+test("--new --config names --config calavera.config.json in the remedy when the bootstrap fails after the scaffold (ADR-0026)", async () => {
+  await using workspace = await createTemporaryWorkspace("config-bootstrap-fails");
+  const recipePath = join(workspace.root, "recipe.json");
+  const existing = join(workspace.work, "existing");
+  await writeFile(recipePath, leavesSkillOutSource);
+  await mkdir(existing);
+  await writeFile(join(existing, "package.json"), json({ name: "old" }));
+  // A file where the bootstrap keeps its state folder stops the bootstrap after the scaffold.
+  await writeFile(join(existing, ".calavera"), "not a folder\n");
+
+  const result = await runCli(
+    workspace,
+    ["--yes", "--config", recipePath, "--new", "vite:library", "--directory", "existing"],
+    { STUB_MODE: "scaffold" },
+  );
+
+  assert.equal(result.code, 1, result.stdout);
+  assert.match(result.stderr, /the Calavera agent bootstrap failed/);
+  assert.ok(
+    result.stderr.includes(
+      `Run the bootstrap in that directory: cd ${existing} && npm create project-calavera -- --init --config calavera.config.json`,
+    ),
+    result.stderr,
+  );
+});
+
+/**
+ * Runs `newProject` in-process in the workspace's `work` folder, with a runner that scaffolds a
+ * Vite+ project into `work/my-lib` as the stub does, so mutation testing sees the code it runs.
+ *
+ * @param {{ work: string }} workspace
+ * @param {string[]} args
+ */
+async function newProjectInProcess(workspace, args) {
+  const previousCwd = process.cwd();
+  process.chdir(workspace.work);
+  try {
+    return await newProject(parseArgs(args), {
+      env: {},
+      spawnRunner: async () => {
+        const target = join(workspace.work, "my-lib");
+        await mkdir(target, { recursive: true });
+        await writeFile(join(target, "package.json"), json(libraryManifest));
+        await writeFile(join(target, "vite.config.ts"), vitePlusConfig);
+        await writeVitePlusFormatter(target);
+        return { exitCode: 0, signal: null };
+      },
+    });
+  } finally {
+    process.chdir(previousCwd);
+  }
+}
+
+test("in-process: --new --config names the skill outcome in the confirmation and follows the recipe (ADR-0026)", async () => {
+  for (const [source, installs] of [
+    [leavesSkillOutSource, false],
+    [selectsSkillSource, true],
+  ]) {
+    await using workspace = await createTemporaryWorkspace(`in-process-${installs}`);
+    await writeFile(join(workspace.work, "recipe.json"), source);
+
+    const preview = await newProjectInProcess(workspace, [
+      "--dry-run",
+      "--config",
+      "recipe.json",
+      "--new",
+      "vite",
+    ]);
+    assert.equal(
+      preview.confirmation.at(-1),
+      installs
+        ? "- The bootstrap installs the Calavera skill, because the recipe selects skill-calavera."
+        : "- The bootstrap does not install the Calavera skill, because the recipe does not select skill-calavera.",
+    );
+
+    const result = await newProjectInProcess(workspace, [
+      "--yes",
+      "--config",
+      "recipe.json",
+      "--new",
+      "vite:library",
+    ]);
+    const skip = {
+      type: "skip",
+      path: ".agents/skills/calavera",
+      reason: "calavera.config.json does not select skill-calavera.",
+    };
+    assert.equal(
+      result.bootstrap.changes.some(
+        (/** @type {{ type: string, path: string, reason?: string }} */ change) =>
+          JSON.stringify(change) === JSON.stringify(skip),
+      ),
+      !installs,
+    );
+    assert.equal(
+      await exists(join(workspace.work, "my-lib", ".agents/skills/calavera/SKILL.md")),
+      installs,
+    );
+  }
+});
+
+test("in-process: --new without --config adds no skill line to the confirmation (ADR-0026)", async () => {
+  await using workspace = await createTemporaryWorkspace("in-process-no-config");
+  const preview = await newProjectInProcess(workspace, ["--dry-run", "--new", "vite"]);
+  assert.equal(
+    preview.confirmation.at(-1),
+    "- After a successful scaffold, Calavera runs the --init agent bootstrap in the new directory.",
+  );
+});
+
+test("in-process: the --new failure remedy passes --config calavera.config.json only with a recipe (ADR-0026)", async () => {
+  for (const withRecipe of [true, false]) {
+    await using workspace = await createTemporaryWorkspace(`in-process-remedy-${withRecipe}`);
+    await writeFile(join(workspace.work, "recipe.json"), leavesSkillOutSource);
+    await mkdir(join(workspace.work, "my-lib"));
+    await writeFile(join(workspace.work, "my-lib", ".calavera"), "not a folder\n");
+
+    await assert.rejects(
+      newProjectInProcess(workspace, [
+        "--yes",
+        ...(withRecipe ? ["--config", "recipe.json"] : []),
+        "--new",
+        "vite:library",
+      ]),
+      (/** @type {Error} */ error) => {
+        assert.ok(
+          error.message.endsWith(
+            `Run the bootstrap in that directory: cd ${join(workspace.work, "my-lib")} && npm create project-calavera -- --init${withRecipe ? " --config calavera.config.json" : ""}`,
+          ),
+          error.message,
+        );
+        return true;
+      },
+    );
+  }
 });
 
 test("--new prints the bootstrap summary in labeled groups, with the prompt as its own block (#601)", async () => {

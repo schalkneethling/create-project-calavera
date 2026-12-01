@@ -122,6 +122,12 @@ for (const [args, files] of [
     ["--dry-run", "--config", "../outside/calavera.config.json", "--new", "vite"],
     { "project/.keep": "" },
   ],
+  // ADR-0026, Decision 3: the bootstrap reads the recipe given with --config before it writes.
+  [["--init", "--config", "../outside/calavera.config.json"], { "project/package.json": "{}\n" }],
+  [
+    ["--init", "--json", "--config", "../outside/calavera.config.json"],
+    { "project/package.json": "{}\n" },
+  ],
 ]) {
   test(`${args.join(" ")} names the recipe's parse error position without quoting it`, async () => {
     await using fixture = await project({ ...files, [`outside/${RECIPE}`]: BROKEN });

@@ -166,6 +166,31 @@ test("the repository controls group keeps its repository-root hint", async ({ pa
   await expect(group.locator(".hint")).toHaveText("Applies at the repository root.");
 });
 
+// ADR-0026, Decision 8: the skill-calavera row explains when the CLI's bootstrap installs the
+// skill, from the catalog's bootstrapRule, and only for a CLI that follows that rule.
+test("the Calavera skill row describes the bootstrap's rule only from the CLI that follows it", async ({
+  page,
+}) => {
+  const checkbox = artifactRow(page, "skill-calavera").getByRole("checkbox");
+  const hint = page.locator("#artifact-notes-skill-calavera");
+
+  await openComposer(page, "7.1.0");
+  await expect(checkbox).not.toBeChecked();
+  await expect(checkbox).toHaveAttribute("aria-describedby", "artifact-notes-skill-calavera");
+  await expect(hint).toHaveText(
+    "With --config, --new and --init install this skill only when the recipe selects it. Without --config, the agent bootstrap installs it.",
+  );
+  // Visible without opening the row's details.
+  await expect(hint).toBeVisible();
+  await expect(checkbox).toHaveAccessibleDescription(
+    /^With --config, --new and --init install this skill only when the recipe selects it\./,
+  );
+
+  await openComposer(page, "7.0.1");
+  await expect(checkbox).not.toHaveAttribute("aria-describedby");
+  await expect(hint).toHaveCount(0);
+});
+
 test("switching artifact tabs keeps selections", async ({ page }) => {
   await openComposer(page);
   await page.getByRole("checkbox", { name: "Calavera" }).check();

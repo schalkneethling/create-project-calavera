@@ -2292,9 +2292,11 @@ test("agent bootstrap rejects conflicting Calavera state path", async (t) => {
     process.chdir(projectDirectory);
     await writeFile(".calavera", "not a directory\n");
 
+    // ADR-0026, Decision 5 rewords this refusal, because a bootstrap whose recipe leaves the skill
+    // out writes no state: it names the folder and the reason without promising a write.
     await assert.rejects(
       () => agentBootstrap({ json: true }),
-      /Cannot write Calavera bootstrap state/,
+      /The Calavera bootstrap stopped because \.calavera exists and is not a folder/,
     );
     await assert.rejects(() => stat(".agents"), /ENOENT/);
   } finally {

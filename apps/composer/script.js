@@ -407,7 +407,38 @@ function artifactRow(artifact) {
     );
   }
 
-  return selectableRow({ name: "aiArtifact", id: artifact.id, label: artifact.label, details });
+  const row = selectableRow({
+    name: "aiArtifact",
+    id: artifact.id,
+    label: artifact.label,
+    describedBy: artifact.notes.length > 0 ? artifactNotesId(artifact.id) : undefined,
+    details,
+  });
+
+  // ADR-0026: notes, such as when the CLI's bootstrap installs the Calavera skill, stay visible
+  // under the row's label, outside its closed details, and the checkbox names them in
+  // aria-describedby, as an integration's notes are named.
+  if (artifact.notes.length > 0) {
+    row
+      .querySelector(".row-head")
+      .after(
+        element("p", { class: "hint row-hint", id: artifactNotesId(artifact.id) }, [
+          artifact.notes.join(" "),
+        ]),
+      );
+  }
+
+  return row;
+}
+
+/**
+ * The id of the hint that holds an AI artifact's notes, so its checkbox names them in
+ * aria-describedby.
+ *
+ * @param {string} id
+ */
+function artifactNotesId(id) {
+  return `artifact-notes-${id}`;
 }
 
 /** @param {string} group */

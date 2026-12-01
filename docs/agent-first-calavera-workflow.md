@@ -31,7 +31,10 @@ See [Package-Manager Commands](#package-manager-commands) below for the full
 command table.
 
 The bootstrap writes Calavera guidance for agents, the base Calavera skill, and
-optionally one project-local MCP config. It writes MCP setup notes only when the
+optionally one project-local MCP config. With `--config <path>`, the bootstrap
+reads that recipe and installs the base skill only when the recipe selects
+`skill-calavera`; without `--config`, it always installs the skill
+([ADR-0026](adr/0026-bootstrap-skill-follows-the-recipe.md)). It writes MCP setup notes only when the
 user chooses skip/manual or project-local MCP config cannot be written. It does
 not scaffold app code. When `AGENTS.md` already exists, interactive runs ask
 whether to append marked Calavera guidance directly to that file or write
@@ -332,7 +335,11 @@ blank lines. "Changes" lists each file the bootstrap wrote, updated, or skipped,
 once, including `.calavera/state.json`, Calavera's record of the files it
 manages. A file that is already up to date, such as the Calavera skill or
 `.coderabbit.yaml` on a second run, is listed as skipped; only
-`.calavera/state.json` is left out when it is already up to date. "Notes" says where installed skills live and what you still need to do by
+`.calavera/state.json` is left out when it is already up to date. When the
+recipe given with `--config` does not select `skill-calavera`, "Changes" lists
+`.agents/skills/calavera` as skipped with the reason
+`<recipe> does not select skill-calavera.`, and the bootstrap writes no
+`.coderabbit.yaml` and no `.calavera/state.json`, so neither appears. "Notes" says where installed skills live and what you still need to do by
 hand, such as merging the fallback guidance or setting up MCP from the setup
 notes, each of which "Changes" lists. "Next steps" follows, and "Next prompt" comes last:
 the agent prompt alone on one line between blank lines, so you can copy all of
@@ -379,6 +386,12 @@ file or an invalid recipe is refused, and nothing runs or is written. After
 `vp create` exits with code 0 and Vite+ detection reports `managed`, Calavera
 copies the file byte for byte to `calavera.config.json` in the scaffolded
 directory, runs the bootstrap, and prints `Copied <source> to <target>/calavera.config.json.`
+The bootstrap follows that recipe: it installs the base Calavera skill only when
+the recipe selects `skill-calavera`, and otherwise writes no skill, no
+`.coderabbit.yaml`, and no `.calavera/state.json`. The `--dry-run` confirmation
+says which of the two applies. If the bootstrap fails after the scaffold, the
+command it tells you to run again passes `--config calavera.config.json`, so
+the retry follows the same recipe.
 The next-steps block then names the copied file:
 
 ```text

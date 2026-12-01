@@ -360,6 +360,23 @@ export function listIntegrationOptions(profile) {
     .filter((integration) => !profile || integration.profiles.includes(profile));
 }
 
+/**
+ * The sentences the catalog description, `list_ai_artifacts`, and the Composer add for an AI
+ * artifact, read from its catalog metadata: for the base Calavera skill, when the CLI's agent
+ * bootstrap installs it (ADR-0026). Built the way `integrationNotes` is.
+ *
+ * @param {{ bootstrapRule?: { minimumCliVersion: string } }} artifact
+ * @returns {string[]}
+ */
+function aiArtifactNotes({ bootstrapRule }) {
+  return bootstrapRule
+    ? [
+        "With --config, --new and --init install this skill only when the recipe selects it.",
+        "Without --config, the agent bootstrap installs it.",
+      ]
+    : [];
+}
+
 export function listAiArtifactOptions() {
   return aiArtifactCatalog.map(
     ({
@@ -373,19 +390,25 @@ export function listAiArtifactOptions() {
       defaultTarget,
       packageName,
       compatibility,
-    }) => ({
-      id,
-      type,
-      src,
-      label,
-      group,
-      status,
-      targets: targets.map((target) => ({ id: target, label: AI_TARGET_LABELS[target] })),
-      defaultTarget,
-      packageName,
-      compatibility,
-      description: `${label}. Type: ${type}. Package: ${packageName}, resolved only during explicit artifact installation and explicit artifact updates. Calavera compatibility: ${compatibility.calavera}. Legacy source: ${src}.`,
-    }),
+      bootstrapRule,
+    }) => {
+      const notes = aiArtifactNotes({ bootstrapRule });
+      return {
+        id,
+        type,
+        src,
+        label,
+        group,
+        status,
+        targets: targets.map((target) => ({ id: target, label: AI_TARGET_LABELS[target] })),
+        defaultTarget,
+        packageName,
+        compatibility,
+        ...(bootstrapRule ? { bootstrapRule } : {}),
+        notes,
+        description: `${label}. Type: ${type}. Package: ${packageName}, resolved only during explicit artifact installation and explicit artifact updates. Calavera compatibility: ${compatibility.calavera}. Legacy source: ${src}.${notes.map((note) => ` ${note}`).join("")}`,
+      };
+    },
   );
 }
 

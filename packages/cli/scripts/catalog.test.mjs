@@ -240,6 +240,56 @@ test("listAiArtifactOptions exposes each artifact's targets with their display l
   assert.deepEqual(skill?.targets, []);
 });
 
+// ADR-0026, Decision 8: the CLI-side catalog marks the artifact the bootstrap installs, and from
+// which CLI version the bootstrap follows the recipe for it, so the Composer and list_ai_artifacts
+// explain the rule from metadata, for skill-calavera only.
+const BOOTSTRAP_SKILL = "skill-calavera";
+const BOOTSTRAP_RULE_NOTES = [
+  "With --config, --new and --init install this skill only when the recipe selects it.",
+  "Without --config, the agent bootstrap installs it.",
+];
+
+test("listAiArtifactOptions returns the bootstrap rule as notes and in the description for skill-calavera only", () => {
+  const marked = aiArtifactCatalog.filter(({ bootstrapRule }) => bootstrapRule !== undefined);
+  assert.deepEqual(
+    marked.map(({ id, bootstrapRule }) => ({ id, bootstrapRule })),
+    [{ id: BOOTSTRAP_SKILL, bootstrapRule: { minimumCliVersion: "7.1.0" } }],
+  );
+
+  for (const artifact of listAiArtifactOptions()) {
+    const notes = artifact.id === BOOTSTRAP_SKILL ? BOOTSTRAP_RULE_NOTES : [];
+    assert.deepEqual(artifact.notes, notes, artifact.id);
+    assert.equal(
+      artifact.description.endsWith(notes.length === 0 ? "." : ` ${notes.join(" ")}`),
+      true,
+      artifact.description,
+    );
+  }
+});
+
+test("list_ai_artifacts over MCP returns the bootstrap rule notes for skill-calavera only", async () => {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const server = createMcpServer();
+  const client = new Client({ name: "calavera-test-client", version: "1.0.0" });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  try {
+    const result = await client.callTool({ name: "list_ai_artifacts", arguments: {} });
+    /** @type {{ id: string, notes: string[], description: string }[]} */
+    const artifacts = JSON.parse(result.content[0].text).artifacts;
+    const skill = artifacts.find(({ id }) => id === BOOTSTRAP_SKILL);
+    assert.deepEqual(skill?.notes, BOOTSTRAP_RULE_NOTES);
+    assert.ok(skill?.description.endsWith(BOOTSTRAP_RULE_NOTES.join(" ")));
+    assert.ok(
+      artifacts.filter(({ id }) => id !== BOOTSTRAP_SKILL).every(({ notes }) => notes.length === 0),
+    );
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
 test("standard MCP list_integrations advertises statusLabel and list_ai_artifacts returns targets", async () => {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const server = createMcpServer();
