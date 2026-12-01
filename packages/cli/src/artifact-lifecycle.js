@@ -680,10 +680,9 @@ async function installUnlockedArtifacts(
     // created in the state before this step (#1085).
     // ADR-0024, Decision 4: `artifacts install --dry-run` resolves the tag again, so it cannot show
     // what was approved; a refused approved version names the dry run that approves it instead.
-    const remedy =
-      error instanceof ApprovedVersionRefusal
-        ? `Check that the registry is the one you expect, then run ${approval.dryRunCommand ?? "the dry run"} again and review the versions it shows before you apply.`
-        : "Review the install with create-project-calavera artifacts install --dry-run.";
+    const remedy = refusesApprovedVersion(error)
+      ? `Check that the registry is the one you expect, then run ${approval.dryRunCommand ?? "the dry run"} again and review the versions it shows before you apply.`
+      : "Review the install with create-project-calavera artifacts install --dry-run.";
     const message = `${stopped}, so this step did not change the artifact lock, artifact outputs, or Calavera state. ${reason} ${remedy}`;
     // #611: a journal this install did not create, and the staging folders beside it, belong to
     // another transaction, so the install leaves them, and the folders around them, as they are.
@@ -1016,8 +1015,12 @@ export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registr
     // tarball, such as its package.json, so the integrity is compared first, before the package
     // is extracted, as `assertLockedIntegrity` compares it for `artifacts install`.
     if (resolution.integrity !== entry.integrity) {
-      throw new Error(
-        `${integrityMismatch(resolution, entry, "the artifact lock records")}, so Calavera stopped before it rebuilt the locked package ${entry.id}, which is missing from ${PACKAGE_PATH}. A published version does not change, so the project's artifact cache in ${CACHE_PATH}, the registry, or the npm configuration that selects it may have changed. Check that the registry is the one you expect. To lock what it serves on purpose, run create-project-calavera artifacts update ${entry.id}, which resolves the artifact again and locks what the registry serves.`,
+      // The rebuild has no recipe path, so the remedy names the update command's flags in words.
+      throw Object.assign(
+        new Error(
+          `${integrityMismatch(resolution, entry, "the artifact lock records")}, so Calavera stopped before it rebuilt the locked package ${entry.id}, which is missing from, or changed in, ${PACKAGE_PATH}. A published version does not change, so the project's artifact cache in ${CACHE_PATH}, the registry, or the npm configuration that selects it may have changed. Check that the registry is the one you expect. To lock what it serves on purpose, run create-project-calavera artifacts update ${[entry.id, ...artifactTagFlags(entry.tag)].join(" ")}, with --config when the recipe is not calavera.config.json, which resolves the artifact again and locks what the registry serves.`,
+        ),
+        { code: INTEGRITY_MISMATCH },
       );
     }
     const extracted = await registry.extract(resolution, stage, packageJson.version);
@@ -1974,8 +1977,11 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
       // #1364: an approved version must arrive with the integrity the dry run reported, checked
       // here, before anything is downloaded, as a locked version is checked below.
       if (approved && resolution.integrity !== approved.integrity) {
-        throw new ApprovedVersionRefusal(
-          `${integrityMismatch(resolution, approved, "the dry run that approved it reported")}, so Calavera stopped before it downloaded the package. A published version does not change, so the registry, or the npm configuration that selects it, may have changed since the dry run.`,
+        throw Object.assign(
+          new ApprovedVersionRefusal(
+            `${integrityMismatch(resolution, approved, "the dry run that approved it reported")}, so Calavera stopped before it downloaded the package. A published version does not change, so the registry, or the npm configuration that selects it, may have changed since the dry run.`,
+          ),
+          { code: INTEGRITY_MISMATCH },
         );
       }
       // #1369: an advancing selection whose tag resolves to the locked version keeps that version,
@@ -2125,6 +2131,25 @@ function integrityMismatch(resolution, expected, source) {
  * the tag again (ADR-0024, Decision 4).
  */
 class ApprovedVersionRefusal extends Error {}
+
+/**
+ * The error code of an integrity refusal, so a caller that reports only an error's code, such as
+ * the staging-leftover check, still says why (#1364).
+ */
+const INTEGRITY_MISMATCH = "EINTEGRITY";
+
+/**
+ * Whether `error`, or an error it wraps, refuses an approved version. A refusal can arrive wrapped,
+ * for example in the AggregateError that also names a staging folder the install could not remove.
+ *
+ * @param {unknown} error
+ */
+function refusesApprovedVersion(error) {
+  for (let current = error; current instanceof Error; current = current.cause) {
+    if (current instanceof ApprovedVersionRefusal) return true;
+  }
+  return false;
+}
 
 /**
  * The catalog selections of a recipe's `ai` items, in order: an item selected by its legacy type

@@ -232,6 +232,13 @@ for (const dryRun of [false, true]) {
         (/** @type {Error} */ error) => {
           assertNamesTheMismatch(error.message, APPROVED_INTEGRITY);
           assert.match(error.message, /artifact lock records/);
+          assert.match(error.message, /missing from, or changed in, \.calavera\/packages/);
+          assert.match(
+            error.message,
+            /run create-project-calavera artifacts update skill-project-goal, with --config/,
+          );
+          // A caller that reports only a code, such as the staging-leftover check, still says why.
+          assert.equal(/** @type {{ code?: string }} */ (error).code, "EINTEGRITY");
           return true;
         },
       );
