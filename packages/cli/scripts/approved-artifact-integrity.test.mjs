@@ -24,6 +24,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
@@ -143,7 +144,9 @@ test("apply refuses an approved version that the registry serves with other byte
         ),
       (/** @type {Error} */ error) => {
         assertNamesTheMismatch(error.message, APPROVED_INTEGRITY);
-        assert.match(error.message, /the dry run/);
+        assert.ok(error.message.includes("the dry run that approved it reported"));
+        // No dry-run command was given, so the remedy names the dry run in words.
+        assert.ok(error.message.includes("run the dry run again"));
         assert.ok(
           !error.message.includes("artifacts install --dry-run"),
           "the remedy is a new dry run, not an install that resolves the tag again",
@@ -204,8 +207,10 @@ test("apply stops on an approved version that can no longer be resolved, naming 
         ),
       (/** @type {Error} */ error) => {
         assert.match(error.message, new RegExp(`${ID} 0\\.1\\.0`));
-        assert.match(error.message, /the dry run/);
+        assert.match(error.message, /the version the dry run approved/);
         assert.ok(!error.message.includes("artifacts install --dry-run"));
+        // The registry's own error stays reachable for diagnostics.
+        assert.equal(/** @type {{ code?: string }} */ (error.cause?.cause)?.code, "ETARGET");
         return true;
       },
     );
@@ -249,6 +254,30 @@ test("apply rebuilds a locked package that the cache serves with the locked byte
     );
 
     assert.deepEqual(await snapshot(), installed);
+  });
+});
+
+test("artifacts install keeps naming the integrity the artifact lock records when it refuses other bytes (#655, #1364)", async () => {
+  await inProject(async () => {
+    await applyRecipeObject(recipe, applyOptions, mirrorRegistry("0.1.0"));
+    await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
+
+    await assert.rejects(
+      () =>
+        runArtifactCommand(
+          { config: "calavera.config.json", dryRun: false, artifactAction: "install" },
+          mirrorRegistry("0.1.0", { pinnedIntegrity: CHANGED_INTEGRITY }),
+        ),
+      (/** @type {Error} */ error) => {
+        assertNamesTheMismatch(error.message, APPROVED_INTEGRITY);
+        assert.ok(
+          error.message.includes(
+            `but the artifact lock records ${APPROVED_INTEGRITY} for that version`,
+          ),
+        );
+        return true;
+      },
+    );
   });
 });
 
