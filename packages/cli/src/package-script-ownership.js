@@ -81,7 +81,9 @@ export function classifyPackageScripts({
       kept = !provenEarlierValue(script, value);
       named = kept;
     } else if (kept && record?.owner === "calavera") {
-      kept = record.calaveraValue === undefined || value !== record.calaveraValue;
+      // The project defines the script, so an entry without calaveraValue never equals it and
+      // counts as edited, which fails safe (Decision 2).
+      kept = value !== record.calaveraValue;
       named = kept;
     } else if (kept) {
       named = record?.calaveraValue !== calaveraValue;
