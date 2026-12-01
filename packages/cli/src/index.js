@@ -212,6 +212,7 @@ import {
   projectInspectionFiles,
   STRYKER_CONFIG_PATH,
 } from "./project-inspection.js";
+import { calaveraCommand } from "./project-local-commands.js";
 import {
   assertKnownProfile,
   composeRecipe,
@@ -290,7 +291,8 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {ManifestChoice} [manifestChoice] The person's choice when the directory has no package.json of its own but a manifest above it was found (#430). Apply never makes this choice itself.
  * @property {InitPrompts} [initPrompts] Replaces the terminal prompts that `init` itself asks, so tests can answer them in-process (#1092). The input and test runner prompts that apply also asks are not part of it.
  * @property {import("./manifest-decision.js").AskForManifestChoice} [askForManifestChoice] Replaces the terminal prompt for the manifest choice, so tests can answer it (#430). It is used only where apply could prompt, and never in a dry run.
- * @property {ArtifactLockEntry[]} [approvedArtifacts] Artifacts a dry run reported it would lock; apply installs them at exactly those versions.
+ * @property {ArtifactLockEntry[]} [approvedArtifacts] Artifacts a dry run reported it would lock; apply installs them at exactly those versions, and refuses one the registry serves with another integrity (#1364).
+ * @property {string} [approvalDryRun] The dry-run command that a refusal of an approved artifact version tells the person to run again.
  * @property {PackageManager} [packageManager]
  * @property {"append" | "fallback"} [agentsMd]
  * @property {McpHarness} [mcpHarness]
@@ -3474,7 +3476,7 @@ async function applyRecipeHere(
       await buildAiApplyResult(recipe, { dryRun: true }, previousState, sources);
       await planWiring(sources);
     },
-    applyOptions.approvedArtifacts,
+    { entries: applyOptions.approvedArtifacts, dryRunCommand: applyOptions.approvalDryRun },
   );
   // Planned again from the sources apply installs from, and still before any skill is written.
   const wiringPlan = await planWiring(artifactPlan.sources).catch(async (error) => {
@@ -6223,6 +6225,9 @@ export async function initRecipe(options) {
         assumeYes: true,
         packageManager,
         approvedArtifacts: applyDryRun.autoInstalledArtifacts,
+        // ADR-0024, Decision 4: init has written the recipe by now, so the remedy for a refused
+        // approved version is apply's dry run, with the same --config.
+        approvalDryRun: calaveraCommand(recipe, options.config, ["apply"], ["--dry-run"]),
       });
     }
   }
