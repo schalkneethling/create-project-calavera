@@ -14,11 +14,16 @@ import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
-import { formatHelp } from "../src/index.js";
+import { applyRecipeObject, formatHelp } from "../src/index.js";
 import { callMcpTool, createMcpServer } from "../src/mcp.js";
 import { buildRecipe, recipeToolInputDescriptions } from "../src/recipe.js";
 import { bundledSkillCopies } from "./bundled-skill-copies.mjs";
-import { createTemporaryFixture, writeVitePlusFormatter } from "./vite-plus-fixtures.mjs";
+import {
+  copyReleaseFixture,
+  createTemporaryFixture,
+  plainViteManifest,
+  writeVitePlusFormatter,
+} from "./vite-plus-fixtures.mjs";
 
 const execFileAsync = promisify(execFile);
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -838,3 +843,151 @@ for (const { source, url } of bundledSkillCopies) {
     assert.match(skill, /`keptScripts`/);
   });
 }
+
+test("a script the person edits while apply waits at a prompt is classified as it is when apply plans the scripts", async () => {
+  // ADR-0025, Decision 6: the classification reads package.json after the prompts, so the dry run
+  // names the edit instead of planning over a value it never showed.
+  await using fixture = await copyReleaseFixture("library");
+  const recipe = buildRecipe("minimal", ["stryker"], "pnpm");
+  const originalDirectory = process.cwd();
+  const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  process.chdir(fixture.root);
+  Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+  try {
+    const result = await applyRecipeObject(structuredClone(recipe), {
+      dryRun: true,
+      noInstall: true,
+      askForTestRunner: {
+        testRunner: async () => {
+          await editScripts((current) => {
+            current["test:mutation"] = "stryker run --incremental";
+          });
+          return "vitest";
+        },
+        testFiles: async () => [],
+      },
+    });
+    assert.deepEqual(result.keptScripts, [
+      { script: "test:mutation", value: "stryker run --incremental", calaveraValue: "stryker run" },
+    ]);
+    assert.equal(
+      result.scriptChanges.some(({ script }) => script === "test:mutation"),
+      false,
+    );
+  } finally {
+    process.chdir(originalDirectory);
+    if (original) Object.defineProperty(process.stdin, "isTTY", original);
+    else delete (/** @type {any} */ (process.stdin).isTTY);
+  }
+});
+
+/**
+ * Runs `callback` in `sub/`, a folder with the recipe and no package.json, below a plain Vite
+ * project whose package.json holds `scripts`, as the manifest choice tests build it.
+ *
+ * @param {Record<string, unknown>} scripts
+ * @param {(root: string) => Promise<void>} callback
+ */
+async function belowAnAncestor(scripts, callback) {
+  await using fixture = await createTemporaryFixture("ownership-ancestor", {
+    "package.json": json({
+      ...plainViteManifest,
+      scripts: { ...plainViteManifest.scripts, ...scripts },
+    }),
+    "sub/calavera.config.json": json(unmanagedRecipe),
+  });
+  await mkdir(`${fixture.root}/.git`);
+  const originalDirectory = process.cwd();
+  process.chdir(`${fixture.root}/sub`);
+  try {
+    await callback(fixture.root);
+  } finally {
+    process.chdir(originalDirectory);
+  }
+}
+
+test("under apply-at-ancestor, the dry run's hand-back command keeps the choice, and the completed apply's runs in the ancestor (ADR-0025)", async () => {
+  await belowAnAncestor({ knip: "own knip" }, async (root) => {
+    const choice = ["--manifest-choice", "apply-at-ancestor"];
+    const dryRun = await dryRunJSON(choice);
+    const dryRunCommand =
+      "npm create project-calavera apply -- --reown-package-script knip --manifest-choice apply-at-ancestor";
+    assert.equal(
+      ofKind(dryRun.projectInspection.findings, "project-owned-package-script")[0]?.message,
+      keptMessage("knip", "own knip", "knip", " --manifest-choice apply-at-ancestor"),
+    );
+
+    const applied = await applyJSON(choice);
+    const finding = ofKind(applied.projectInspection.findings, "project-owned-package-script")[0];
+    const appliedCommand =
+      "cd .. && npm create project-calavera apply -- --reown-package-script knip --config sub/calavera.config.json";
+    assert.ok(finding?.message.endsWith(`run: ${appliedCommand}`), finding?.message);
+    assert.ok(!finding?.message.includes(dryRunCommand));
+
+    // The printed command works from here: it hands knip back in the ancestor.
+    await execFileAsync("sh", [
+      "-c",
+      appliedCommand.replace(
+        "npm create project-calavera apply --",
+        `"${process.execPath}" "${cliPath}" apply --no-install --yes`,
+      ),
+    ]);
+    assert.equal(JSON.parse(await readFile(`${root}/package.json`, "utf8")).scripts.knip, "knip");
+  });
+});
+
+test("a name the plan does not write stops create-here and apply-at-ancestor before anything is written", async () => {
+  for (const choice of ["create-here", "apply-at-ancestor"]) {
+    await belowAnAncestor({}, async (root) => {
+      const before = await readFile(`${root}/package.json`, "utf8");
+      await assert.rejects(
+        execFileAsync(process.execPath, [
+          cliPath,
+          "apply",
+          "--no-install",
+          "--yes",
+          "--manifest-choice",
+          choice,
+          "--reown-package-script",
+          "knipp",
+        ]),
+        (error) => {
+          assert.match(`${error.stdout}${error.stderr}`, /cannot hand back package\.json script/);
+          return true;
+        },
+        choice,
+      );
+      assert.equal(await readFile(`${root}/package.json`, "utf8"), before, choice);
+      await assert.rejects(readFile("package.json", "utf8"), { code: "ENOENT" }, choice);
+      await assert.rejects(readFile(`${root}/.calavera/state.json`, "utf8"), { code: "ENOENT" });
+      await assert.rejects(readFile(".calavera/state.json", "utf8"), { code: "ENOENT" });
+    });
+  }
+});
+
+test("dry_run_apply with an absolute recipe path prints the hand-back command with the path from the project", async () => {
+  await inProject(
+    {
+      recipe: unmanagedRecipe,
+      scripts: { knip: "own knip" },
+      files: { "recipes/web.json": json(unmanagedRecipe) },
+    },
+    async () => {
+      const response = await callMcpTool("dry_run_apply", {
+        recipe: unmanagedRecipe,
+        packageManager: "pnpm",
+        config: `${process.cwd()}/recipes/web.json`,
+      });
+      assert.equal(
+        ofKind(response.result.projectInspection.findings, "project-owned-package-script")[0]
+          ?.message,
+        keptMessage(
+          "knip",
+          "own knip",
+          "knip",
+          " --package-manager pnpm --config recipes/web.json",
+        ),
+      );
+    },
+  );
+});

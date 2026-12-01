@@ -1,6 +1,6 @@
 ---
 "create-project-calavera": minor
-"@schalkneethling/calavera-skill-calavera": minor
+"@schalkneethling/calavera-skill-calavera": patch
 ---
 
 `apply`, `update`, `init --apply`, and the MCP tool `apply_recipe` now keep a `package.json` script under a name Calavera generates when its value is not one Calavera can show it wrote, such as a `knip` or `lint:html` you edited, instead of replacing it. This covers every generated script, not only the four that used to raise a warning. Apply records each generated script's owner and Calavera's value in a new `packageScripts` record in `.calavera/state.json`, which replaces `qualityScript`, and names a kept script once in the dry run and once in the summary, with your value, Calavera's value, and the command that hands it back. A new flag, `--reown-package-script <name>` (or `--reown-package-scripts <names>` for a comma-separated list), and the MCP input `reownPackageScripts` on `inspect_project`, `dry_run_apply`, and `apply_recipe`, hand a script back, so apply replaces your value with Calavera's. A name the recipe does not write stops the dry run and apply before anything is written.

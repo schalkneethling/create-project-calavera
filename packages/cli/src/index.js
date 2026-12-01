@@ -326,7 +326,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {{ id: string, target?: string }[]} aiArtifacts
  * @property {string[]} reownManagedFiles
  * @property {string[]} [reownPackageScripts] The package.json scripts the person hands back, so apply replaces each one's value with Calavera's (ADR-0025, Decision 5).
- * @property {{ config: string, manifestChoice?: ManifestChoice }} [commandOrigin] The recipe path and manifest choice of the run the person started, when apply runs in another directory under apply-at-ancestor, so a command apply prints runs from where they ran it (ADR-0025, Decision 6).
+ * @property {{ config: string, manifestChoice?: ManifestChoice, directory?: string }} [commandOrigin] Where a command apply prints runs from, when apply runs in another directory under apply-at-ancestor (ADR-0025, Decision 6). A dry run's command runs where the person ran it, with the same recipe path and manifest choice. After a completed apply, the ancestor is managed, so another apply-at-ancestor would stop: the command changes to `directory`, the ancestor, and names the recipe from there.
  * @property {string} [artifactAction]
  * @property {string} [artifactId]
  * @property {"latest" | "next"} [artifactTag]
@@ -2780,6 +2780,7 @@ function assertNoUnknownHandBacks(findings) {
  * @returns {(script: string) => string}
  */
 function handBackCommandFor(recipe, applyOptions) {
+  /** @type {NonNullable<CliOptions["commandOrigin"]>} */
   const origin = applyOptions.commandOrigin ?? {
     config: relative(process.cwd(), resolve(applyOptions.config ?? CONFIG_FILE)),
     manifestChoice: applyOptions.manifestChoice,
@@ -2788,8 +2789,9 @@ function handBackCommandFor(recipe, applyOptions) {
     ...(applyOptions.packageManager ? ["--package-manager", applyOptions.packageManager] : []),
     ...(origin.manifestChoice ? ["--manifest-choice", origin.manifestChoice] : []),
   ];
+  const cd = origin.directory === undefined ? "" : `cd ${quoteShellToken(origin.directory)} && `;
   return (script) =>
-    calaveraCommand(recipe, origin.config, ["apply"], ["--reown-package-script", script, ...flags]);
+    `${cd}${calaveraCommand(recipe, origin.config, ["apply"], ["--reown-package-script", script, ...flags])}`;
 }
 
 /**
@@ -3222,11 +3224,21 @@ async function resolveManifestChoice(recipe, applyOptions, artifactServices) {
           ...applyOptions,
           config,
           manifestChoice: undefined,
-          // ADR-0025, Decision 6: a hand-back command runs from here, with this choice.
-          commandOrigin: {
-            config: relative(directory, resolve(directory, applyOptions.config ?? CONFIG_FILE)),
-            manifestChoice: "apply-at-ancestor",
-          },
+          // ADR-0025, Decision 6: a dry run's hand-back command runs from here, with this choice.
+          // A completed apply has made the ancestor a managed project, where apply-at-ancestor
+          // stops, so its command runs in the ancestor with the recipe apply used.
+          commandOrigin: applyOptions.dryRun
+            ? {
+                config: relative(directory, resolve(directory, applyOptions.config ?? CONFIG_FILE)),
+                manifestChoice: "apply-at-ancestor",
+              }
+            : {
+                config: relative(
+                  ancestorDirectory,
+                  resolve(directory, applyOptions.config ?? CONFIG_FILE),
+                ),
+                directory: relative(directory, ancestorDirectory),
+              },
         },
         artifactServices,
       );
@@ -3583,12 +3595,15 @@ async function applyRecipeHere(
   // and inspection reports that classification. A script handed back that the plan does not write
   // stops every run, a dry run as well, before anything is written (Decision 5). Init writes no
   // script under a name Calavera generates, so the scripts read here are the ones apply writes over.
+  // package.json is read again, after the prompts above, so a script the person edited while a
+  // prompt waited is classified as it is now.
+  const { scripts: scriptsToClassify } = await readPackageJSONIfPresent();
   const packageScriptPlan = await planPackageScripts({
     recipe,
     integrations,
     packageManager,
     vitePlusQuality,
-    packageScripts: isPlainObject(detectedPackageJSON.scripts) ? detectedPackageJSON.scripts : {},
+    packageScripts: isPlainObject(scriptsToClassify) ? scriptsToClassify : {},
     previousState,
     reownPackageScripts: applyOptions.reownPackageScripts ?? [],
     handBackCommand: handBackCommandFor(recipe, applyOptions),
