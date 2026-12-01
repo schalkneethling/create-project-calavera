@@ -780,6 +780,29 @@ export class CacheCopyError extends Error {
 }
 
 /**
+ * The error codes for which the dry run's cache copy leaves an entry out: a link that leads nowhere
+ * or into a loop, and an entry the process cannot reach or read. A lookup through the real cache
+ * could not read such an entry either.
+ */
+const CACHE_COPY_LEFT_OUT = new Set([
+  "ENOENT",
+  "ELOOP",
+  "EACCES",
+  "EPERM",
+  "ENAMETOOLONG",
+  "ENOTDIR",
+]);
+
+/**
+ * Whether the dry run's cache copy leaves out the entry whose `stat` or `access` threw `error`.
+ *
+ * @param {unknown} error
+ */
+export function cacheCopyLeavesOut(error) {
+  return CACHE_COPY_LEFT_OUT.has(String(/** @type {NodeJS.ErrnoException} */ (error)?.code));
+}
+
+/**
  * The identity of a file-system entry, which is the same for every path that leads to it. The
  * numbers are bigints, because an inode number can exceed what a JavaScript number holds exactly.
  *
@@ -806,8 +829,10 @@ const identityOf = (stats) => `${stats.dev}:${stats.ino}`;
  *   links;
  * - the copy itself, which a link to a folder that holds the system's temporary folder reaches.
  *
- * What is left fails only for a reason such as a full disk, or a cache that another program changes
- * during the copy. Three cases still differ from apply. A folder the process can enter but not list
+ * What is left fails only for a reason such as a full disk, too many open files, or a cache that
+ * another program changes during the copy. Four cases still differ from apply. A folder link on the
+ * lookup's own path that leads back to one of its ancestors, such as `index-v5 -> .`, is left out
+ * as a loop, although npm reads through it. A folder the process can enter but not list
  * is left out, although npm opens the files inside it by name. The copy belongs to the current
  * user, so a lookup can write to the copy of a cache folder that another user owns. And when the
  * system's temporary folder is inside the cache itself, Node.js refuses the copy
@@ -838,9 +863,12 @@ async function copyCacheForDryRun(source, destination) {
             path,
             stats.isDirectory() ? constants.R_OK | constants.X_OK : constants.R_OK,
           );
-        } catch {
-          // A link that leads nowhere or into a loop, or an entry the process cannot read.
-          return false;
+        } catch (error) {
+          // A link that leads nowhere or into a loop, or an entry the process cannot read, is left
+          // out. Any other error stops the copy, so a passing problem such as too many open files
+          // is reported with its own code instead of as a package missing from the cache.
+          if (cacheCopyLeavesOut(error)) return false;
+          throw error;
         }
         if (!stats.isDirectory()) return stats.isFile();
         const identity = identityOf(stats);

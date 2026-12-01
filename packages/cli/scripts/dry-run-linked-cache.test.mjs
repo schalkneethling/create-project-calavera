@@ -32,7 +32,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { startRegistry } from "../../../scripts/rehearsal-registry.mjs";
-import { CACHE_PATH, CacheCopyError } from "../src/artifact-lifecycle.js";
+import { CACHE_PATH, CacheCopyError, cacheCopyLeavesOut } from "../src/artifact-lifecycle.js";
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
@@ -422,6 +422,22 @@ function cacheCopyError(code, path, remedy) {
     return true;
   };
 }
+
+// The copy leaves out only an entry a lookup could not read either. A passing error, such as too
+// many open files, would otherwise drop an entry npm needs, so the dry run would report a missing
+// package for what is a load problem; it stops the copy instead, with its own code.
+test("the cache copy leaves out only entries no lookup can read, and stops on any other error", () => {
+  for (const code of ["ENOENT", "ELOOP", "EACCES", "EPERM", "ENAMETOOLONG", "ENOTDIR"]) {
+    assert.equal(cacheCopyLeavesOut(Object.assign(new Error(code), { code })), true, code);
+  }
+  for (const code of ["EMFILE", "ENFILE", "EIO", "EBUSY", undefined]) {
+    assert.equal(
+      cacheCopyLeavesOut(Object.assign(new Error(String(code)), { code })),
+      false,
+      String(code),
+    );
+  }
+});
 
 // A failed mkdir names only the folder it made, as `path`, and some errors name no path at all.
 test("CacheCopyError names the path the error names, and leaves the path out when there is none", () => {
