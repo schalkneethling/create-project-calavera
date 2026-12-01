@@ -927,22 +927,34 @@ test("only one command takes over an ended lock: another command's claim stops t
 
 test("a claim that an ended takeover left stops commands with the remedy to remove the lock", async () => {
   await inProjectWithPendingTransaction(async () => {
-    const ended = await writeLock(endedProcessId());
-    await writeFile(`${LOCK}.${createHash("sha256").update(ended).digest("hex")}.takeover`, "1\n");
+    const endedPid = endedProcessId();
+    const ended = await writeLock(endedPid);
+    const claim = `${LOCK}.${createHash("sha256").update(ended).digest("hex")}.takeover`;
+    await writeFile(claim, "1\n");
     const before = await snapshotDirectory();
 
+    // Review of #1440: no other command is running, so the message names the ended process and
+    // the claim its unfinished takeover left, instead of saying other commands kept taking it.
     await assert.rejects(recoverArtifactTransaction(), (/** @type {Error} */ error) => {
-      assert.match(error.message, /kept taking it/);
+      assert.doesNotMatch(error.message, /kept taking it/);
+      assert.match(
+        error.message,
+        new RegExp(`process ${endedPid}, which started a Calavera command at `),
+      );
+      assert.ok(error.message.includes(claim), error.message);
       assert.match(error.message, /If no Calavera command is running in this project, remove/);
       return true;
     });
     assert.deepEqual(await snapshotDirectory(), before);
 
-    // Removing the lock, as the message says, lets the next command recover.
+    // Removing the lock and the claim, as the message says, lets the next command recover and
+    // leaves neither behind.
     await rm(LOCK);
+    await rm(claim);
     await recoverArtifactTransaction();
     assert.equal(await exists(".agents/skills/new/SKILL.md"), false);
     assert.equal(await exists(LOCK), false);
+    assert.equal(await exists(claim), false);
   });
 });
 

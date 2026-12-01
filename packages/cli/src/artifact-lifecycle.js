@@ -2456,6 +2456,10 @@ async function acquireTransactionLock(lockPath) {
   const text = `${JSON.stringify({ pid: process.pid, ...processPlace(), startedAt: new Date().toISOString() })}\n`;
   /** @type {TransactionLockHolder | null} */
   let ended = null;
+  // The ended holder whose lock had a claim beside it on consecutive tries, and how many.
+  /** @type {TransactionLockHolder | undefined} */
+  let claimedBy;
+  let claimedTries = 0;
   try {
     // Three tries: a lock removed, or taken over by another command, between this command's
     // tries is read again, and a lock that keeps changing stops this command.
@@ -2483,7 +2487,25 @@ async function acquireTransactionLock(lockPath) {
       const holder = await transactionLockHolder(lockPath);
       if (holder === null) continue;
       if (holder.running) throw new Error(runningLockRefusal(holder));
-      if (await takeOverEndedLock(lockPath, holder)) ended = holder;
+      if (await takeOverEndedLock(lockPath, holder)) {
+        ended = holder;
+        claimedBy = undefined;
+      } else if (await pathExists(takeoverClaimPath(lockPath, holder.text))) {
+        claimedTries = claimedBy?.text === holder.text ? claimedTries + 1 : 1;
+        claimedBy = holder;
+      } else {
+        claimedBy = undefined;
+        claimedTries = 0;
+      }
+    }
+    // Every try found the same ended lock with a claim beside it: a command that ended while it
+    // took over that lock left the claim, and no command is taking the lock now. The message names
+    // the ended process and both files, because removing only the lock would leave the claim.
+    if (claimedBy !== undefined && claimedTries === 3) {
+      const claim = takeoverClaimPath(TRANSACTION_LOCK_PATH, claimedBy.text);
+      throw new Error(
+        `Calavera could not take ${TRANSACTION_LOCK_PATH}, because process ${claimedBy.pid}, which started a Calavera command at ${claimedBy.startedAt}, is no longer running, and a takeover of its lock did not finish and left ${claim}. This command stopped before changing anything. If no Calavera command is running in this project, remove ${TRANSACTION_LOCK_PATH} and ${claim}, and the next Calavera command that changes the project rolls back any artifact transaction left in ${TRANSACTION_PATH}.`,
+      );
     }
     // A command that ended while it took over a lock leaves its claim, which keeps every later
     // command from taking over that lock, so this message names the removal remedy too.
@@ -2735,7 +2757,7 @@ function processIsRunning(pid) {
  * @param {Pick<TransactionLockHolder, "text">} holder
  */
 export async function takeOverEndedLock(lockPath, holder) {
-  const claim = `${lockPath}.${createHash("sha256").update(holder.text).digest("hex")}.takeover`;
+  const claim = takeoverClaimPath(lockPath, holder.text);
   try {
     await writeFile(claim, `${process.pid}\n`, { flag: "wx" });
   } catch (error) {
@@ -2763,6 +2785,16 @@ export async function takeOverEndedLock(lockPath, holder) {
       // stops no one; when the lock removal failed too, the remedy names the lock.
     }
   }
+}
+
+/**
+ * The claim that a takeover of the lock at `lockPath`, whose text is `text`, creates.
+ *
+ * @param {string} lockPath
+ * @param {string} text
+ */
+function takeoverClaimPath(lockPath, text) {
+  return `${lockPath}.${createHash("sha256").update(text).digest("hex")}.takeover`;
 }
 
 /**
