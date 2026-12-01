@@ -2083,21 +2083,25 @@ function recordShowsCalaveraWroteQuality(records, quality) {
  * @returns {Record<string, import("./state.js").PackageScriptRecord>}
  */
 function nextPackageScriptRecords(previous, written, projectScripts) {
-  /** @type {Record<string, import("./state.js").PackageScriptRecord>} */
-  const next = {};
-  for (const [script, value] of Object.entries(written)) {
-    next[script] = { owner: "calavera", calaveraValue: value };
-  }
-  for (const [script, record] of Object.entries(previous)) {
-    if (Object.hasOwn(next, script) || !Object.hasOwn(projectScripts, script)) {
-      continue;
-    }
-    next[script] =
-      record.owner === "project" || record.calaveraValue === projectScripts[script]
-        ? record
-        : { owner: "project" };
-  }
-  return next;
+  // Built from entries, so a name such as __proto__ stays an entry, not the object's prototype.
+  return Object.fromEntries([
+    ...Object.entries(written).map(([script, value]) => [
+      script,
+      { owner: "calavera", calaveraValue: value },
+    ]),
+    ...Object.entries(previous).flatMap(([script, record]) =>
+      Object.hasOwn(written, script) || !Object.hasOwn(projectScripts, script)
+        ? []
+        : [
+            [
+              script,
+              record.owner === "project" || record.calaveraValue === projectScripts[script]
+                ? record
+                : { owner: "project" },
+            ],
+          ],
+    ),
+  ]);
 }
 
 /**

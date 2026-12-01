@@ -1121,8 +1121,9 @@ script as your own when you changed it. A state file from 7.0.0 to 7.0.1 holds
 `qualityScript` instead, which apply converts once. When it does not generate
 `quality`, it removes the existing `quality` if that record holds exactly the
 same value, because then Calavera wrote it. It keeps any other value, including one an earlier release wrote
-before this record existed, and the dry run says so; when the state file has
-no record and the value matches what an earlier release wrote for the recipe,
+before 7.0.0 started recording it, and the dry run says so; when the state
+file is from a release before 7.0.0, which has neither `packageScripts` nor
+`qualityScript`, and the value matches what an earlier release wrote for the recipe,
 the dry run names the match, so you can remove it. A recipe that sets
 `scripts.quality` to `false` leaves `quality` alone: apply neither writes nor
 removes it, and keeps a record that holds the project's value, so a later apply

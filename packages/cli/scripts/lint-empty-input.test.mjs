@@ -289,7 +289,7 @@ test('with only lint:html left out, a first apply keeps the project\'s own quali
         undefined,
       );
 
-      // The second apply keeps it too, because the state records that apply wrote no quality.
+      // The second apply keeps it too, because the state has no calavera entry for quality.
       const reapplied = await applyRecipeObject(htmlOnlyRecipe, applyOptions);
       assert.ok(reapplied.changes.every(({ type }) => type === "unchanged"));
       assert.equal((await packageScripts()).quality, ownQuality);

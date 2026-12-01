@@ -676,6 +676,36 @@ test("apply converts a qualityScript null into no entry, so a later apply that o
   });
 });
 
+test("a new Calavera value for a script apply writes replaces its entry, and an earlier entry for a name the plan does not write is kept or updated (ADR-0025)", async () => {
+  // ADR-0025, Decisions 2 and 4: the entry of a name the plan writes is the value apply writes now.
+  await using fixture = await createTemporaryFixture("quality", {
+    "package.json": unmanagedManifest,
+  });
+  await writeVitePlusFormatter(fixture.root);
+  const recipe = buildRecipe("default", ["stylelint", "knip"], "npm");
+
+  await inDirectory(fixture.root, async () => {
+    await applyRecipeObject(recipe, applyOptions);
+    // A project entry with a value, which an earlier run of the next layer leaves, for a script the
+    // plan does not write: it is kept while the project defines the script.
+    const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+    state.packageScripts.own = { owner: "project", calaveraValue: "own --calavera" };
+    await writeFile(".calavera/state.json", `${JSON.stringify(state, null, 2)}\n`);
+    const packageJSON = JSON.parse(await readFile("package.json", "utf8"));
+    packageJSON.scripts.own = "own --mine";
+    await writeFile("package.json", `${JSON.stringify(packageJSON, null, 2)}\n`);
+
+    await applyRecipeObject(recipe, { ...applyOptions, packageManager: "pnpm" });
+    const { packageScripts } = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+
+    assert.deepEqual(packageScripts.quality, {
+      owner: "calavera",
+      calaveraValue: "pnpm lint:styles && pnpm knip",
+    });
+    assert.deepEqual(packageScripts.own, { owner: "project", calaveraValue: "own --calavera" });
+  });
+});
+
 test("apply records each script it writes as Calavera's, with the value it wrote", async () => {
   // ADR-0025, Decision 2.
   await using fixture = await createTemporaryFixture("quality", {
