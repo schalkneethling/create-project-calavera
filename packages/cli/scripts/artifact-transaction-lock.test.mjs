@@ -782,8 +782,9 @@ test("a command keeps an empty .calavera that it did not create", async (t) => {
   });
 });
 
-test("a command finishes when the lock is already gone as it releases it", async () => {
+test("a command finishes when the lock is already gone as it releases it", async (t) => {
   await inProject(async () => {
+    const warn = t.mock.method(console, "warn", () => {});
     await mkdir(".calavera");
     const result = await withArtifactTransactionLock(async () => {
       await rm(LOCK);
@@ -792,6 +793,21 @@ test("a command finishes when the lock is already gone as it releases it", async
 
     assert.equal(result, "done");
     assert.deepEqual(await readdir(".calavera"), []);
+    // A lock that is already gone is not a failure to remove it.
+    assert.equal(warn.mock.callCount(), 0);
+  });
+});
+
+test("a command keeps the .calavera it created for the lock when it wrote something into it", async (t) => {
+  await inProject(async () => {
+    const warn = t.mock.method(console, "warn", () => {});
+
+    await withArtifactTransactionLock(async () => {
+      await writeFile(".calavera/state.json", "{}\n");
+    });
+
+    assert.deepEqual(await readdir(".calavera"), ["state.json"]);
+    assert.equal(warn.mock.callCount(), 0);
   });
 });
 
@@ -846,6 +862,28 @@ test(
     });
   },
 );
+
+test("taking over an ended lock stops with the error that moving it aside fails with", async (t) => {
+  await inProject(async () => {
+    await mkdir(".calavera");
+    const ended = lockText(endedProcessId());
+    await writeFile(LOCK, ended);
+    const mock = t.mock.method(fsPromises, "rename", async () => {
+      throw Object.assign(new Error("EACCES, rename"), { code: "EACCES" });
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    });
+
+    await assert.rejects(takeOverEndedLock(join(process.cwd(), LOCK), { text: ended }), {
+      code: "EACCES",
+    });
+
+    assert.equal(await readFile(LOCK, "utf8"), ended);
+  });
+});
 
 test("taking over a lock that is already gone takes nothing over", async () => {
   await inProject(async () => {
@@ -1135,5 +1173,183 @@ test("apply keeps an empty .calavera that existed before an install that failed"
     );
 
     assert.deepEqual(await readdir(".calavera"), []);
+  });
+});
+
+test("without hard links, a lock that cannot be written stops the command with that error", async (t) => {
+  await inProject(async () => {
+    failLinks(t, "EPERM");
+    const writeFileBefore = fsPromises.writeFile;
+    const mock = t.mock.method(
+      fsPromises,
+      "writeFile",
+      async (/** @type {Parameters<typeof writeFileBefore>} */ ...args) => {
+        if (String(args[0]).endsWith("artifact-transaction.lock")) {
+          throw Object.assign(new Error("EACCES, open"), { code: "EACCES" });
+        }
+        return writeFileBefore(...args);
+      },
+    );
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    });
+
+    await assert.rejects(
+      withArtifactTransactionLock(async () => {}),
+      { code: "EACCES" },
+    );
+
+    assert.equal(await exists(".calavera"), false);
+  });
+});
+
+test("a failed install inside a command that holds the lock keeps the lock until the command ends", async () => {
+  await inProject(async () => {
+    await rm("calavera.config.json");
+    const registry = stubRegistry(new Map([["skill-code-review", "0.3.0"]]), {
+      failFor: "skill-code-review",
+      error: new Error("The registry is not reachable."),
+    });
+
+    await withArtifactTransactionLock(async () => {
+      await assert.rejects(
+        applyRecipeObject(
+          recipeWithSkill(),
+          {
+            json: true,
+            noInstall: true,
+            assumeYes: true,
+            writeConfig: true,
+            config: "calavera.config.json",
+          },
+          registry,
+        ),
+        /The registry is not reachable\./,
+      );
+
+      assert.deepEqual(await readdir(".calavera"), ["artifact-transaction.lock"]);
+    });
+
+    assert.equal(await exists(".calavera"), false);
+  });
+});
+
+test("a failed install keeps what .calavera held before it, and removes what it added", async () => {
+  await inProject(async () => {
+    await rm("calavera.config.json");
+    await mkdir(".calavera");
+    await writeFile(".calavera/notes.txt", "kept\n");
+    const registry = stubRegistry(new Map([["skill-code-review", "0.3.0"]]));
+    registry.extract = async () => {
+      throw new Error("The package cannot be extracted.");
+    };
+
+    await assert.rejects(
+      applyRecipeObject(
+        recipeWithSkill(),
+        {
+          json: true,
+          noInstall: true,
+          assumeYes: true,
+          writeConfig: true,
+          config: "calavera.config.json",
+        },
+        registry,
+      ),
+      /The package cannot be extracted\./,
+    );
+
+    assert.deepEqual(await readdir(".calavera"), ["notes.txt"]);
+  });
+});
+
+test("a failed install in a project without .calavera leaves none", async () => {
+  await inProject(async () => {
+    await rm("calavera.config.json");
+    const registry = stubRegistry(new Map([["skill-code-review", "0.3.0"]]));
+    registry.extract = async () => {
+      // As a real extraction does, the cache lies in `.calavera` by then.
+      assert.ok(await exists(".calavera/artifact-transaction.lock"));
+      await mkdir(".calavera/cache/npm", { recursive: true });
+      throw new Error("The package cannot be extracted.");
+    };
+
+    await assert.rejects(
+      applyRecipeObject(
+        recipeWithSkill(),
+        {
+          json: true,
+          noInstall: true,
+          assumeYes: true,
+          writeConfig: true,
+          config: "calavera.config.json",
+        },
+        registry,
+      ),
+      /The package cannot be extracted\./,
+    );
+
+    assert.equal(await exists(".calavera"), false);
+  });
+});
+
+test("recovery does nothing when the journal is gone by the time it holds the lock", async (t) => {
+  // Another command finished its commit, and removed its journal, between this recovery's check
+  // for the journal and its taking the lock.
+  await inProjectWithPendingTransaction(async () => {
+    const linkBefore = fsPromises.link;
+    const mock = t.mock.method(
+      fsPromises,
+      "link",
+      async (/** @type {Parameters<typeof linkBefore>} */ ...args) => {
+        await rm(JOURNAL, { force: true });
+        return linkBefore(...args);
+      },
+    );
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    });
+
+    await recoverArtifactTransaction();
+
+    assert.equal(await readFile(".agents/skills/new/SKILL.md", "utf8"), "# New\n");
+    assert.equal(await exists(LOCK), false);
+  });
+});
+
+test("a command finishes when the .calavera it created for the lock is already gone", async (t) => {
+  await inProject(async () => {
+    const warn = t.mock.method(console, "warn", () => {});
+
+    await withArtifactTransactionLock(async () => {
+      await rm(".calavera", { recursive: true });
+    });
+
+    assert.equal(await exists(".calavera"), false);
+    assert.equal(warn.mock.callCount(), 0);
+  });
+});
+
+test("a .calavera that cannot be removed after the command is reported", async (t) => {
+  await inProject(async () => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const mock = t.mock.method(fsPromises, "rmdir", async () => {
+      throw Object.assign(new Error("EACCES, rmdir"), { code: "EACCES" });
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    });
+
+    await withArtifactTransactionLock(async () => {});
+
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(warn.mock.calls[0].arguments.join(" "), /EACCES, rmdir/);
+    assert.equal(await exists(LOCK), false);
   });
 });
