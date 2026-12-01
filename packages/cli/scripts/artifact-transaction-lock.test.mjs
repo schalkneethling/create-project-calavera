@@ -1,0 +1,916 @@
+// Issue #611: two Calavera processes on the same project must not overwrite or roll back each
+// other's artifact transaction. A command that changes artifacts holds
+// `.calavera/artifact-transaction.lock`, which names its process. Another command stops while that
+// process runs, and takes the lock over once the process has ended, so an interrupted transaction
+// is still recovered. The journal is created exclusively, so a commit never replaces one.
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import fsPromises, {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { hostname, tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  commitArtifactTransaction,
+  recoverArtifactTransaction,
+  runArtifactCommand,
+  takeOverEndedLock,
+  withArtifactTransactionLock,
+  writtenFingerprint,
+} from "../src/artifact-lifecycle.js";
+import { applyRecipeObject } from "../src/index.js";
+import { callMcpTool } from "../src/mcp.js";
+import { buildRecipe } from "../src/recipe.js";
+import { snapshotDirectory } from "./project-snapshot.mjs";
+import { removeTemporaryFolderAfter } from "../../../scripts/temporary-folder.mjs";
+
+const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
+const JOURNAL = ".calavera/artifact-transaction.json";
+const LOCK = ".calavera/artifact-transaction.lock";
+const STARTED_AT = "2026-11-30T08:00:00.000Z";
+
+/**
+ * Runs `callback` in a new temporary project that holds a package.json and a minimal recipe.
+ *
+ * @param {(project: string) => Promise<void>} callback
+ */
+async function inProject(callback) {
+  const originalDirectory = process.cwd();
+  const project = await realpath(await mkdtemp(join(tmpdir(), "calavera-transaction-lock-")));
+  await removeTemporaryFolderAfter(project, async () => {
+    try {
+      process.chdir(project);
+      await writeFile("package.json", `${JSON.stringify({ name: "fixture", scripts: {} })}\n`);
+      await writeFile(
+        "calavera.config.json",
+        `${JSON.stringify(buildRecipe("minimal", [], "npm"), null, 2)}\n`,
+      );
+      await callback(project);
+    } finally {
+      process.chdir(originalDirectory);
+    }
+  });
+}
+
+/**
+ * Runs `callback` in a project as `inProject` makes it, with a pending artifact transaction: its
+ * journal records that it moved a new skill into `.agents/skills/new`, so a rollback removes that
+ * folder.
+ *
+ * @param {(project: string) => Promise<void>} callback
+ */
+async function inProjectWithPendingTransaction(callback) {
+  await inProject(async (project) => {
+    const transactionRoot = join(project, ".calavera/.transactions/pending");
+    const target = join(project, ".agents/skills/new");
+    await mkdir(target, { recursive: true });
+    await writeFile(join(target, "SKILL.md"), "# New\n");
+    await mkdir(transactionRoot, { recursive: true });
+    await writeFile(
+      JOURNAL,
+      `${JSON.stringify({
+        schemaVersion: 1,
+        transactionRoot,
+        operations: [
+          {
+            staged: join(transactionRoot, "staged"),
+            target,
+            backup: join(transactionRoot, "backups/0"),
+            hadTarget: false,
+            writtenHash: await writtenFingerprint(target),
+          },
+        ],
+      })}\n`,
+    );
+    await callback(project);
+  });
+}
+
+/**
+ * Writes the lock as the command of process `pid` would hold it.
+ *
+ * @param {number} pid
+ * @param {string} [host]
+ * @param {string} [startedAt]
+ */
+async function writeLock(pid, host = hostname(), startedAt = STARTED_AT) {
+  const text = `${JSON.stringify({ pid, hostname: host, startedAt })}\n`;
+  await mkdir(".calavera", { recursive: true });
+  await writeFile(LOCK, text);
+  return text;
+}
+
+/** A process that keeps running until the test kills it. */
+async function liveProcess() {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+  });
+  await once(child, "spawn");
+  return {
+    pid: /** @type {number} */ (child.pid),
+    [Symbol.asyncDispose]: async () => {
+      child.kill();
+      if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
+    },
+  };
+}
+
+/** The process ID of a process that has ended. */
+function endedProcessId() {
+  const child = spawnSync(process.execPath, ["-e", ""]);
+  return child.pid;
+}
+
+/** @param {string} path */
+async function exists(path) {
+  try {
+    await readFile(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** @param {string[]} args */
+function runCli(args) {
+  return spawnSync(process.execPath, [cliPath, ...args], {
+    stdio: ["ignore", "pipe", "pipe"],
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+}
+
+/**
+ * Asserts that `message` refuses because process `pid` holds the lock, names the lock and the
+ * journal, and gives both remedies.
+ *
+ * @param {string} message
+ * @param {number} pid
+ * @param {string} [startedAt] When the holder took the lock.
+ */
+function assertLiveRefusal(message, pid, startedAt = STARTED_AT) {
+  assert.match(message, new RegExp(`process ${pid}\\b`));
+  assert.ok(message.includes(`since ${startedAt}`), message);
+  assert.ok(message.includes(LOCK), message);
+  assert.ok(message.includes(JOURNAL), message);
+  assert.match(message, /Wait for that command to finish/);
+  assert.match(message, /If no Calavera command is running in this project, remove/);
+}
+
+test("recovery leaves a transaction alone while another live process holds the lock", async () => {
+  await inProjectWithPendingTransaction(async () => {
+    await using owner = await liveProcess();
+    await writeLock(owner.pid);
+    const before = await snapshotDirectory();
+
+    await assert.rejects(recoverArtifactTransaction(), (error) => {
+      assert.ok(error instanceof Error);
+      assertLiveRefusal(error.message, owner.pid);
+      return true;
+    });
+
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test("recovery leaves a transaction alone while another call in this process holds the lock", async () => {
+  // As two MCP tool calls in one server process would: the lock names this process, but this
+  // call did not take it.
+  await inProjectWithPendingTransaction(async () => {
+    const startedAt = new Date().toISOString();
+    await writeLock(process.pid, hostname(), startedAt);
+    const before = await snapshotDirectory();
+
+    await assert.rejects(recoverArtifactTransaction(), (error) => {
+      assert.ok(error instanceof Error);
+      assertLiveRefusal(error.message, process.pid, startedAt);
+      return true;
+    });
+
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test("a call that holds the lock recovers inside it, while a concurrent call in this process stops", async () => {
+  await inProjectWithPendingTransaction(async () => {
+    const before = await snapshotDirectory();
+    /** @type {() => void} */
+    let finish = () => {};
+    const holding = new Promise((resolve) => {
+      finish = resolve;
+    });
+    /** @type {() => void} */
+    let started = () => {};
+    const holds = new Promise((resolve) => {
+      started = resolve;
+    });
+    const holder = withArtifactTransactionLock(async () => {
+      started();
+      await holding;
+      // The chain that holds the lock takes it again without stopping, and rolls back.
+      await recoverArtifactTransaction();
+    });
+    await holds;
+
+    const { startedAt } = JSON.parse(await readFile(LOCK, "utf8"));
+    await assert.rejects(recoverArtifactTransaction(), (error) => {
+      assert.ok(error instanceof Error);
+      assertLiveRefusal(error.message, process.pid, startedAt);
+      return true;
+    });
+    const { [LOCK]: lock, ...rest } = await snapshotDirectory();
+    assert.ok(lock, "the holder's lock is in place");
+    assert.deepEqual(rest, before);
+
+    finish();
+    await holder;
+    assert.equal(await exists(".agents/skills/new/SKILL.md"), false);
+    assert.equal(await exists(JOURNAL), false);
+    assert.equal(await exists(LOCK), false);
+  });
+});
+
+test(
+  "recovery leaves a transaction alone when the lock's process exists but cannot be signaled",
+  {
+    // Process 1 belongs to another user, so `process.kill(1, 0)` fails with EPERM, which means the
+    // process exists. Windows has no process 1, and root may signal it.
+    skip: process.platform === "win32" || process.getuid?.() === 0,
+  },
+  async () => {
+    await inProjectWithPendingTransaction(async () => {
+      await writeLock(1);
+      const before = await snapshotDirectory();
+
+      await assert.rejects(recoverArtifactTransaction(), (error) => {
+        assert.ok(error instanceof Error);
+        assertLiveRefusal(error.message, 1);
+        return true;
+      });
+
+      assert.deepEqual(await snapshotDirectory(), before);
+    });
+  },
+);
+
+test("recovery leaves a transaction alone when the lock names a process on another computer", async () => {
+  // A process ID means nothing on another computer, or in a container that shares the project, so
+  // the lock counts as live even though no process here has that ID.
+  await inProjectWithPendingTransaction(async () => {
+    const pid = endedProcessId();
+    await writeLock(pid, `${hostname()}-elsewhere`);
+    const before = await snapshotDirectory();
+
+    await assert.rejects(recoverArtifactTransaction(), (error) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, new RegExp(`process ${pid} on another computer or container`));
+      assert.ok(error.message.includes(LOCK), error.message);
+      return true;
+    });
+
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+/** @param {Record<string, unknown>} fields */
+const lockWith = (fields) =>
+  `${JSON.stringify({ pid: 12345, hostname: hostname(), startedAt: STARTED_AT, ...fields })}\n`;
+
+for (const [name, text] of [
+  ["is not JSON", "not json\n"],
+  ["is null", "null\n"],
+  ["is a number", "12345\n"],
+  ["names process 0, which would signal this process group", lockWith({ pid: 0 })],
+  ["names a negative process", lockWith({ pid: -1 })],
+  ["names a process that is not a whole number", lockWith({ pid: 1.5 })],
+  ["names a process as text", lockWith({ pid: "12345" })],
+  ["names no process", `${JSON.stringify({ hostname: hostname(), startedAt: STARTED_AT })}\n`],
+  ["names no host", `${JSON.stringify({ pid: 12345, startedAt: STARTED_AT })}\n`],
+  ["names a host that is not text", lockWith({ hostname: 7 })],
+  ["names no start time", `${JSON.stringify({ pid: 12345, hostname: hostname() })}\n`],
+  ["names a start time that is not text", lockWith({ startedAt: 7 })],
+  ["names a start time that is not a date", lockWith({ startedAt: "yesterday" })],
+]) {
+  test(`recovery leaves a transaction alone when the lock ${name}`, async () => {
+    await inProjectWithPendingTransaction(async () => {
+      await writeFile(LOCK, text);
+      const before = await snapshotDirectory();
+
+      await assert.rejects(recoverArtifactTransaction(), (error) => {
+        assert.ok(error instanceof Error);
+        assert.ok(
+          error.message.startsWith(`${LOCK} does not name the Calavera command that holds it`),
+          error.message,
+        );
+        assert.match(error.message, /If no Calavera command is running in this project, remove/);
+        // The parse error stays as the cause, so the failure is still diagnosable.
+        assert.equal(error.cause !== undefined, text === "not json\n");
+        return true;
+      });
+
+      assert.deepEqual(await snapshotDirectory(), before);
+    });
+  });
+}
+
+test("recovery takes over the lock of a process that has ended, rolls back, and says so", async (t) => {
+  await inProjectWithPendingTransaction(async () => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const pid = endedProcessId();
+    await writeLock(pid);
+
+    await recoverArtifactTransaction();
+
+    assert.equal(await exists(".agents/skills/new/SKILL.md"), false);
+    assert.equal(await exists(JOURNAL), false);
+    assert.equal(await exists(LOCK), false);
+    assert.deepEqual(await readdir(".calavera"), [".transactions"]);
+    const warnings = warn.mock.calls.map(({ arguments: args }) => args.join(" "));
+    assert.equal(warnings.length, 1, warnings.join("\n"));
+    assert.match(warnings[0], new RegExp(`Process ${pid}, which started a Calavera command`));
+    assert.ok(warnings[0].includes(LOCK), warnings[0]);
+  });
+});
+
+test("a commit refuses to replace a journal it did not create, and moves nothing", async () => {
+  await inProjectWithPendingTransaction(async (project) => {
+    const root = join(project, ".calavera/.transactions/second");
+    const staged = join(root, "staged.txt");
+    await mkdir(root, { recursive: true });
+    await writeFile(staged, "staged\n");
+    const before = await snapshotDirectory();
+
+    await assert.rejects(
+      commitArtifactTransaction(root, [{ staged, target: join(project, ".agents/skills/other") }]),
+      (error) => {
+        assert.ok(error instanceof Error);
+        assert.ok(
+          error.message.startsWith(
+            `Calavera did not start the artifact transaction, because ${JOURNAL} already records one that this command did not create.`,
+          ),
+          error.message,
+        );
+        return true;
+      },
+    );
+
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test("an artifacts command stops while another process holds the lock, and changes nothing", async () => {
+  await inProjectWithPendingTransaction(async () => {
+    await using owner = await liveProcess();
+    await writeLock(owner.pid);
+    const before = await snapshotDirectory();
+
+    const ran = runCli(["artifacts", "install"]);
+
+    assert.equal(ran.status, 1, ran.stdout);
+    assertLiveRefusal(ran.stderr, owner.pid);
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test("artifacts status run in this process stops at a pending transaction while another process holds the lock", async () => {
+  await inProjectWithPendingTransaction(async () => {
+    await using owner = await liveProcess();
+    await writeLock(owner.pid);
+    const before = await snapshotDirectory();
+
+    await assert.rejects(
+      runArtifactCommand({ artifactAction: "status", config: "calavera.config.json" }),
+      (error) => {
+        assert.ok(error instanceof Error);
+        assertLiveRefusal(error.message, owner.pid);
+        return true;
+      },
+    );
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test("apply stops while another process holds the lock, and changes nothing", async () => {
+  await inProjectWithPendingTransaction(async () => {
+    await using owner = await liveProcess();
+    await writeLock(owner.pid);
+    const before = await snapshotDirectory();
+
+    const ran = runCli(["apply", "--yes", "--no-install", "--json"]);
+
+    assert.equal(ran.status, 1, ran.stdout);
+    assertLiveRefusal(`${ran.stdout}${ran.stderr}`, owner.pid);
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test("apply --dry-run names the live command instead of asking for a recovery", async () => {
+  await inProjectWithPendingTransaction(async () => {
+    await using owner = await liveProcess();
+    await writeLock(owner.pid);
+    const before = await snapshotDirectory();
+
+    await assert.rejects(
+      applyRecipeObject(buildRecipe("minimal", [], "npm"), {
+        dryRun: true,
+        json: true,
+        noInstall: true,
+        assumeYes: true,
+        config: "calavera.config.json",
+      }),
+      (error) => {
+        assert.ok(error instanceof Error);
+        assertLiveRefusal(error.message, owner.pid);
+        return true;
+      },
+    );
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test("apply_recipe stops while another process holds the lock, and changes nothing", async () => {
+  await inProjectWithPendingTransaction(async () => {
+    await using owner = await liveProcess();
+    await writeLock(owner.pid);
+    const before = await snapshotDirectory();
+
+    await assert.rejects(
+      callMcpTool("apply_recipe", {
+        recipe: buildRecipe("minimal", [], "npm"),
+        noInstall: true,
+      }),
+      (error) => {
+        assert.ok(error instanceof Error);
+        assertLiveRefusal(error.message, owner.pid);
+        return true;
+      },
+    );
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test("apply recovers the transaction of a command that ended, and releases the lock", async () => {
+  await inProjectWithPendingTransaction(async () => {
+    const pid = endedProcessId();
+    await writeLock(pid);
+
+    const ran = runCli(["apply", "--yes", "--no-install", "--json"]);
+
+    assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
+    assert.match(ran.stderr, new RegExp(`Process ${pid}, which started a Calavera command`));
+    assert.equal(await exists(".agents/skills/new/SKILL.md"), false);
+    assert.equal(await exists(JOURNAL), false);
+    assert.equal(await exists(LOCK), false);
+  });
+});
+
+// Without a journal, only the lock that apply and the artifacts commands hold for their whole run
+// stops them: no recovery runs, so nothing else would.
+for (const { name, run } of [
+  {
+    name: "artifacts install",
+    run: async () => {
+      const ran = runCli(["artifacts", "install"]);
+      assert.equal(ran.status, 1, ran.stdout);
+      return ran.stderr;
+    },
+  },
+  {
+    name: "artifacts doctor --check-updates, which records the cache block",
+    run: async () => {
+      const ran = runCli(["artifacts", "doctor", "--check-updates"]);
+      assert.equal(ran.status, 1, ran.stdout);
+      return ran.stderr;
+    },
+  },
+  {
+    name: "apply",
+    run: async () => {
+      const ran = runCli(["apply", "--yes", "--no-install", "--json"]);
+      assert.equal(ran.status, 1, ran.stdout);
+      return `${ran.stdout}${ran.stderr}`;
+    },
+  },
+  {
+    name: "apply_recipe",
+    run: async () => {
+      try {
+        await callMcpTool("apply_recipe", {
+          recipe: buildRecipe("minimal", [], "npm"),
+          noInstall: true,
+        });
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+      assert.fail("apply_recipe did not stop");
+    },
+  },
+]) {
+  test(`${name} stops while another process holds the lock without a journal, and changes nothing`, async () => {
+    await inProject(async () => {
+      await using owner = await liveProcess();
+      await writeLock(owner.pid);
+      const before = await snapshotDirectory();
+
+      assertLiveRefusal(await run(), owner.pid);
+
+      assert.deepEqual(await snapshotDirectory(), before);
+    });
+  });
+}
+
+test("a command leaves a lock that another command replaced while it ran", async () => {
+  await inProject(async () => {
+    const replaced = `${JSON.stringify({ pid: 1, hostname: hostname(), startedAt: STARTED_AT })}\n`;
+
+    await withArtifactTransactionLock(async () => {
+      await writeFile(LOCK, replaced);
+    });
+
+    assert.equal(await readFile(LOCK, "utf8"), replaced);
+  });
+});
+
+test("a command that creates .calavera for the lock removes it again when it changes nothing", async () => {
+  await inProject(async () => {
+    const before = await snapshotDirectory();
+
+    await withArtifactTransactionLock(async () => {
+      assert.ok(await exists(LOCK));
+    });
+
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test("a command that exits while it holds the lock, as a cancelled prompt does, removes the lock", async () => {
+  await inProject(async () => {
+    const lifecycle = new URL("../src/artifact-lifecycle.js", import.meta.url).href;
+    const ran = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `const { withArtifactTransactionLock } = await import(${JSON.stringify(lifecycle)});
+await withArtifactTransactionLock(async () => process.exit(0));`,
+      ],
+      { encoding: "utf8" },
+    );
+
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(await readdir("."), ["calavera.config.json", "package.json"].sort());
+  });
+});
+
+test("a lock that names this process but predates it is an ended command's, and is taken over", async (t) => {
+  // As in a container where every command runs as process 1.
+  await inProjectWithPendingTransaction(async () => {
+    const warn = t.mock.method(console, "warn", () => {});
+    await writeLock(process.pid);
+    const earlier = JSON.parse(await readFile(LOCK, "utf8"));
+    assert.ok(Date.parse(earlier.startedAt) < performance.timeOrigin);
+
+    await recoverArtifactTransaction();
+
+    assert.equal(await exists(".agents/skills/new/SKILL.md"), false);
+    assert.equal(await exists(LOCK), false);
+    assert.equal(warn.mock.callCount(), 1);
+  });
+});
+
+test("taking over an ended lock puts back a lock another command took in the meantime", async () => {
+  await inProject(async () => {
+    await mkdir(".calavera");
+    const ended = `${JSON.stringify({ pid: endedProcessId(), hostname: hostname(), startedAt: STARTED_AT })}\n`;
+    const taken = `${JSON.stringify({ pid: process.pid, hostname: hostname(), startedAt: new Date().toISOString() })}\n`;
+    await writeFile(LOCK, taken);
+
+    assert.equal(await takeOverEndedLock(join(process.cwd(), LOCK), { text: ended }), false);
+
+    assert.equal(await readFile(LOCK, "utf8"), taken);
+    assert.deepEqual(await readdir(".calavera"), ["artifact-transaction.lock"]);
+  });
+});
+
+/**
+ * Makes every `link` call fail with `code`, as on a file system without hard links, until the test
+ * ends, and returns the mock.
+ *
+ * @param {import("node:test").TestContext} t
+ * @param {string} code
+ */
+function failLinks(t, code) {
+  const mock = t.mock.method(fsPromises, "link", async () => {
+    throw Object.assign(new Error(`${code}, link`), { code });
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return mock;
+}
+
+for (const code of ["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EISDIR"]) {
+  test(`when link fails with ${code}, the lock and the journal are still created exclusively`, async (t) => {
+    await inProjectWithPendingTransaction(async (project) => {
+      const link = failLinks(t, code);
+      const journal = await readFile(JOURNAL, "utf8");
+      const root = join(project, ".calavera/.transactions/second");
+      const staged = join(root, "staged.txt");
+      await mkdir(root, { recursive: true });
+      await writeFile(staged, "staged\n");
+
+      // The lock is created, so the commit reaches the journal, which it refuses to replace.
+      await assert.rejects(
+        commitArtifactTransaction(root, [
+          { staged, target: join(project, ".agents/skills/other") },
+        ]),
+        /already records one that this command did not create/,
+      );
+      assert.equal(link.mock.callCount(), 2);
+      assert.equal(await readFile(JOURNAL, "utf8"), journal);
+      assert.deepEqual((await readdir(".calavera")).sort(), [
+        ".transactions",
+        "artifact-transaction.json",
+      ]);
+    });
+  });
+}
+
+test("when link fails for another reason, the command stops with that error and leaves no lock", async (t) => {
+  await inProject(async () => {
+    failLinks(t, "EACCES");
+
+    await assert.rejects(
+      withArtifactTransactionLock(async () => {}),
+      { code: "EACCES" },
+    );
+
+    assert.deepEqual((await readdir(".")).sort(), ["calavera.config.json", "package.json"]);
+  });
+});
+
+test("a command that cannot take the lock after three tries stops and removes the .calavera it created", async (t) => {
+  await inProject(async () => {
+    // Each try finds the path taken, and the lock gone by the time it reads it.
+    failLinks(t, "EEXIST");
+
+    await assert.rejects(
+      withArtifactTransactionLock(async () => {}),
+      {
+        message:
+          "Calavera could not take .calavera/artifact-transaction.lock, because other Calavera commands kept taking it, so this command stopped before changing anything. Wait for the other Calavera commands in this project to finish, then run this command again.",
+      },
+    );
+
+    assert.deepEqual((await readdir(".")).sort(), ["calavera.config.json", "package.json"]);
+  });
+});
+
+test("a command keeps an empty .calavera that it did not create", async (t) => {
+  await inProject(async () => {
+    await mkdir(".calavera");
+
+    await withArtifactTransactionLock(async () => {});
+    assert.deepEqual(await readdir(".calavera"), []);
+
+    failLinks(t, "EEXIST");
+    await assert.rejects(
+      withArtifactTransactionLock(async () => {}),
+      /could not take/,
+    );
+    assert.deepEqual(await readdir(".calavera"), []);
+  });
+});
+
+test("a command finishes when the lock is already gone as it releases it", async () => {
+  await inProject(async () => {
+    await mkdir(".calavera");
+    const result = await withArtifactTransactionLock(async () => {
+      await rm(LOCK);
+      return "done";
+    });
+
+    assert.equal(result, "done");
+    assert.deepEqual(await readdir(".calavera"), []);
+  });
+});
+
+test(
+  "a lock that cannot be removed is reported after the command, and with its failure",
+  {
+    // Windows does not stop a read through file permissions.
+    skip: process.platform === "win32" || process.getuid?.() === 0,
+  },
+  async (t) => {
+    await inProject(async () => {
+      const warn = t.mock.method(console, "warn", () => {});
+
+      const result = await withArtifactTransactionLock(async () => {
+        await chmod(LOCK, 0o000);
+        return "done";
+      });
+
+      assert.equal(result, "done");
+      assert.equal(warn.mock.callCount(), 1);
+      const warning = warn.mock.calls[0].arguments.join(" ");
+      assert.ok(warning.includes(`Calavera could not remove ${LOCK}: `), warning);
+      assert.ok(
+        warning.endsWith(
+          "The next Calavera command in this project takes it over once this command has ended.",
+        ),
+        warning,
+      );
+      await chmod(LOCK, 0o644);
+      await rm(LOCK);
+
+      const failure = new Error("the command failed");
+      await assert.rejects(
+        withArtifactTransactionLock(async () => {
+          await chmod(LOCK, 0o000);
+          throw failure;
+        }),
+        (error) => {
+          assert.ok(error instanceof AggregateError);
+          assert.equal(error.cause, failure);
+          assert.equal(error.errors[0], failure);
+          assert.equal(error.errors[1].code, "EACCES");
+          assert.ok(
+            error.message.startsWith(`the command failed Removing ${LOCK} also failed: `),
+            error.message,
+          );
+          assert.ok(error.message.endsWith("once this command has ended."), error.message);
+          return true;
+        },
+      );
+      await chmod(LOCK, 0o644);
+    });
+  },
+);
+
+test("taking over a lock that is already gone takes nothing over", async () => {
+  await inProject(async () => {
+    await mkdir(".calavera");
+
+    assert.equal(await takeOverEndedLock(join(process.cwd(), LOCK), { text: "" }), false);
+
+    assert.deepEqual(await readdir(".calavera"), []);
+  });
+});
+
+test("apply --dry-run asks for a recovery when no running command holds the lock", async () => {
+  await inProjectWithPendingTransaction(async () => {
+    const before = await snapshotDirectory();
+
+    await assert.rejects(
+      applyRecipeObject(buildRecipe("minimal", [], "npm"), {
+        dryRun: true,
+        json: true,
+        noInstall: true,
+        assumeYes: true,
+        config: "calavera.config.json",
+      }),
+      { message: "A pending artifact transaction requires recovery before a dry run." },
+    );
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+for (const action of ["status", "doctor"]) {
+  test(`artifacts ${action} --check-updates run in this process stops while another process holds the lock`, async () => {
+    await inProject(async () => {
+      await using owner = await liveProcess();
+      await writeLock(owner.pid);
+      const before = await snapshotDirectory();
+
+      await assert.rejects(
+        runArtifactCommand({
+          artifactAction: action,
+          config: "calavera.config.json",
+          dryRun: false,
+          checkUpdates: true,
+        }),
+        (error) => {
+          assert.ok(error instanceof Error);
+          assertLiveRefusal(error.message, owner.pid);
+          return true;
+        },
+      );
+      assert.deepEqual(await snapshotDirectory(), before);
+    });
+  });
+
+  test(`artifacts ${action} without --check-updates reports while another process holds the lock`, async () => {
+    await inProject(async () => {
+      await using owner = await liveProcess();
+      await writeLock(owner.pid);
+      const before = await snapshotDirectory();
+
+      await runArtifactCommand({
+        artifactAction: action,
+        config: "calavera.config.json",
+        dryRun: false,
+      });
+
+      assert.deepEqual(await snapshotDirectory(), before);
+    });
+  });
+}
+
+test("artifacts install --dry-run, which writes nothing, does not stop at a running command's lock", async () => {
+  await inProject(async () => {
+    await using owner = await liveProcess();
+    await writeLock(owner.pid);
+    const before = await snapshotDirectory();
+
+    await runArtifactCommand({
+      artifactAction: "install",
+      config: "calavera.config.json",
+      dryRun: true,
+    });
+
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test("taking the lock refuses a linked .calavera before it writes the lock through it", async () => {
+  // The lock lies in `.calavera`, so a linked `.calavera` would put it outside the project (#1193).
+  // apply refuses the link before it takes the lock (#1258), but the artifacts commands take the
+  // lock before their own checks of the folders they write (#1209), so the lock checks it too.
+  await inProject(async (project) => {
+    const outside = await realpath(
+      await mkdtemp(join(tmpdir(), "calavera-transaction-lock-outside-")),
+    );
+    await removeTemporaryFolderAfter(outside, async () => {
+      await symlink(outside, join(project, ".calavera"));
+      const before = await snapshotDirectory();
+      let ran = false;
+
+      await assert.rejects(
+        withArtifactTransactionLock(async () => {
+          ran = true;
+        }),
+        {
+          message:
+            "Calavera does not write artifacts through the symbolic link .calavera. Replace .calavera with a real folder, then run the command again.",
+        },
+      );
+
+      assert.equal(ran, false);
+      assert.deepEqual(await snapshotDirectory(), before);
+      assert.deepEqual(await readdir(outside), []);
+    });
+  });
+});
+
+test("artifacts doctor neither takes the lock nor rolls back a pending transaction", async () => {
+  // ADR-0020, owner decision 20: doctor reports a pending transaction instead of recovering it.
+  await inProjectWithPendingTransaction(async () => {
+    const before = await snapshotDirectory();
+
+    await runArtifactCommand({
+      artifactAction: "doctor",
+      config: "calavera.config.json",
+      dryRun: false,
+    });
+
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test(
+  "a lock that cannot be read stops the command with the read error",
+  {
+    // Windows does not stop a read through file permissions.
+    skip: process.platform === "win32" || process.getuid?.() === 0,
+  },
+  async () => {
+    await inProject(async () => {
+      await writeLock(endedProcessId());
+      await chmod(LOCK, 0o000);
+      try {
+        await assert.rejects(
+          withArtifactTransactionLock(async () => {}),
+          { code: "EACCES" },
+        );
+      } finally {
+        await chmod(LOCK, 0o644);
+      }
+      assert.equal(JSON.parse(await readFile(LOCK, "utf8")).startedAt, STARTED_AT);
+    });
+  },
+);

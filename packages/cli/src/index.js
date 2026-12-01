@@ -46,6 +46,7 @@ import {
   prepareArtifactSources,
   refuseLinkedArtifactFolders,
   runArtifactCommand,
+  withArtifactTransactionLock,
 } from "./artifact-lifecycle.js";
 import { doctorReportLines, phaseIssues } from "./doctor-report.js";
 import { unrecordedFileEntries } from "./phase-lines.js";
@@ -3085,8 +3086,45 @@ async function planAndApplyRecipe(recipeInput, options, artifactServices, leftov
   // #1258 (owner decision of 2026-11-30, extending #1193): apply writes its state file into
   // `.calavera` whatever the recipe selects, so a symbolic link there stops every run, a dry run as
   // well, before apply reads the state through it or writes anything. It comes after the manifest
-  // choice, because apply-at-ancestor runs this function again in the ancestor's directory.
+  // choice, because apply-at-ancestor runs this function again in the ancestor's directory, and
+  // before the artifact transaction lock below, which lies in `.calavera` too (#611).
   await refuseLinkedArtifactFolders([dirname(STATE_FILE)]);
+  const applyHere = () =>
+    applyRecipeHere(
+      recipeInput,
+      recordsTestRunner,
+      applyOptions,
+      manifestOutcome.decision,
+      artifactServices,
+      leftoverFailures,
+    );
+  // #611: a real run holds the artifact transaction lock from its first check to its last write,
+  // so another Calavera command can neither roll back nor interleave with its artifact step. The
+  // lock is taken here, after the manifest choice, because apply-at-ancestor applies, and takes
+  // the lock, in another directory. A dry run writes nothing, so it does not take the lock.
+  return applyOptions.dryRun ? applyHere() : withArtifactTransactionLock(applyHere);
+}
+
+/**
+ * Plans and applies the recipe in the working directory, once the manifest choice has settled
+ * that apply runs here.
+ *
+ * @param {Recipe} recipeInput
+ * @param {boolean} recordsTestRunner Whether the recipe recorded a Stryker test runner before validation.
+ * @param {Partial<CliOptions> & { dryRun: boolean, json: boolean, noInstall: boolean, assumeYes: boolean, reownManagedFiles: string[] }} applyOptions
+ * @param {ManifestDecision | undefined} manifestDecision
+ * @param {ArtifactServices} artifactServices
+ * @param {unknown[]} leftoverFailures
+ * @returns {Promise<ApplyResult>}
+ */
+async function applyRecipeHere(
+  recipeInput,
+  recordsTestRunner,
+  applyOptions,
+  manifestDecision,
+  artifactServices,
+  leftoverFailures,
+) {
   // A recipe that cannot apply in this directory stops before anyone is asked for an input value.
   // These checks read only the selections and the package manager, which inputs do not change.
   const integrations = resolveRecipeIntegrations(recipeInput);
@@ -3304,7 +3342,7 @@ async function planAndApplyRecipe(recipeInput, options, artifactServices, leftov
     packageManager,
     applyOptions.dryRun,
     // Choosing create-here is the approval to create package.json (#430).
-    applyOptions.assumeYes || manifestOutcome.decision?.choice === "create-here",
+    applyOptions.assumeYes || manifestDecision?.choice === "create-here",
     applyOptions.json,
   );
   // A check later in this run can stop apply, and the next run then finds a package.json that
@@ -3807,7 +3845,7 @@ async function planAndApplyRecipe(recipeInput, options, artifactServices, leftov
     stagingLeftovers,
     temporaryFolderLeftovers: leftoverFolders,
     recipe,
-    ...(manifestOutcome.decision ? { manifestDecision: manifestOutcome.decision } : {}),
+    ...(manifestDecision ? { manifestDecision } : {}),
   };
   return result;
 }

@@ -1,9 +1,12 @@
 // @ts-check
-import { createHash } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, rmSync, rmdirSync } from "node:fs";
 import {
   access,
   constants,
   cp,
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -17,7 +20,8 @@ import {
   writeFile,
 } from "node:fs/promises";
 import nodePath, { dirname, join, relative, resolve, sep } from "node:path";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
+import { performance } from "node:perf_hooks";
 
 import { artifactForId, artifactForLegacyPath } from "@schalkneethling/calavera-artifact-core";
 import {
@@ -26,6 +30,7 @@ import {
   resolveArtifactPackage,
 } from "@schalkneethling/calavera-artifact-core/registry";
 import packageJson from "../package.json" with { type: "json" };
+import { onExit } from "signal-exit";
 
 import {
   AI_ARTIFACT_OUTPUT_FOLDERS,
@@ -62,6 +67,7 @@ import { FormatterFailure } from "./utils/formatter-failure.js";
 import { formatGeneratedText, generatedJSONFormatter } from "./utils/generated-text.js";
 import { rewriteLossProblem } from "./utils/json-rewrite.js";
 import { withDeadline } from "./utils/deadline.js";
+import { logger } from "./utils/logger.js";
 import { projectFormatterLoader } from "./utils/project-formatter.js";
 
 export const LOCK_PATH = ".calavera/artifacts.lock.json";
@@ -71,6 +77,12 @@ export const CACHE_PATH = `${CACHE_ROOT}/npm`;
 export const PACKAGE_PATH = ".calavera/packages";
 export const TRANSACTION_PATH = ".calavera/artifact-transaction.json";
 export const TRANSACTION_ROOT = ".calavera/.transactions";
+/**
+ * The lock a command holds while it recovers, stages, and commits artifact transactions (#611).
+ * It names the process that holds it, so another command can tell a live transaction from one an
+ * ended command left behind.
+ */
+export const TRANSACTION_LOCK_PATH = ".calavera/artifact-transaction.lock";
 
 // #841: the npm cache that artifact packages resolve through is not committed (owner decision,
 // 2026-11-14). Apply keeps it out of Git with its own marked `.gitignore` block (ADR-0016,
@@ -279,9 +291,6 @@ export const ARTIFACT_ACTIONS = Object.freeze(Object.keys(ARTIFACT_ACTION_RUNNER
  */
 export async function runArtifactCommand(options, services = {}) {
   const action = options.artifactAction ?? "";
-  // ADR-0020, owner decision 20: artifacts doctor reports a pending transaction instead of
-  // recovering it, because the recovery writes files; every other action recovers it first.
-  if (action !== "doctor") await recoverArtifactTransaction();
   // Object.hasOwn, so a name such as "constructor" is not an action.
   const run = Object.hasOwn(ARTIFACT_ACTION_RUNNERS, action)
     ? ARTIFACT_ACTION_RUNNERS[action]
@@ -291,7 +300,27 @@ export async function runArtifactCommand(options, services = {}) {
       `Artifacts command must be ${new Intl.ListFormat("en", { type: "disjunction" }).format(ARTIFACT_ACTIONS)}.`,
     );
   }
-  return run(options, artifactRegistry(services), artifactFormatterLoader(services), services);
+  const runAction = () =>
+    run(options, artifactRegistry(services), artifactFormatterLoader(services), services);
+  // #611: a dry run, and a report without --check-updates, which records no cache block, write
+  // nothing of their own, so only their recovery takes the lock, and a report does not stop at a
+  // linked `.calavera` (#1209). Every other run holds the lock from the recovery through the last
+  // write, so another command can neither roll back its transaction nor remove its staging folder,
+  // nor commit a state between this run's reading and writing it.
+  const writesNothing =
+    options.dryRun || ((action === "status" || action === "doctor") && !options.checkUpdates);
+  // ADR-0020, owner decision 20: artifacts doctor reports a pending transaction instead of
+  // recovering it, because the recovery writes files; every other action recovers it first.
+  if (action === "doctor")
+    return writesNothing ? runAction() : withArtifactTransactionLock(runAction);
+  if (writesNothing) {
+    await recoverArtifactTransaction();
+    return runAction();
+  }
+  return withArtifactTransactionLock(async () => {
+    await recoverArtifactTransaction();
+    return runAction();
+  });
 }
 
 /**
@@ -581,7 +610,12 @@ async function installUnlockedArtifacts(
     // and the cleanup below never removes a link the person made (#1193).
     try {
       await lstat(path);
-      existedBefore.add(path);
+      // #611: a `.calavera` that holds only the transaction lock is the one this command created
+      // to hold the lock, so the cleanup removes it, lock and all. The command only ends after
+      // this, and its release then finds no lock to remove.
+      if (path !== ".calavera" || (await holdsMoreThanTransactionLock(path))) {
+        existedBefore.add(path);
+      }
     } catch {
       // Missing, so this attempt may create it and the cleanup may remove it.
     }
@@ -668,6 +702,16 @@ async function installUnlockedArtifacts(
     }
     throw new Error(message, { cause: error });
   }
+}
+
+/**
+ * Whether `folder` holds anything besides the transaction lock.
+ *
+ * @param {string} folder
+ */
+async function holdsMoreThanTransactionLock(folder) {
+  const lockName = nodePath.basename(TRANSACTION_LOCK_PATH);
+  return (await readdir(folder)).some((name) => name !== lockName);
 }
 
 /**
@@ -2040,11 +2084,6 @@ async function readJson(path) {
   return /** @type {Record<string, unknown>} */ (await readJSON(path));
 }
 
-/** @param {string} path @param {unknown} value */
-async function writeAtomicJson(path, value) {
-  await writeAtomicText(path, `${JSON.stringify(value, null, 2)}\n`);
-}
-
 /** @param {string} path @param {string} text */
 async function writeAtomicText(path, text) {
   const absolute = resolve(path);
@@ -2133,6 +2172,16 @@ const JOURNAL_REFUSAL_REMEDY = `Calavera does not roll this journal back. Restor
  * @param {{ staged: string, target: string }[]} operations
  */
 export async function commitArtifactTransaction(transactionRoot, operations) {
+  return withArtifactTransactionLock(() => commitLockedTransaction(transactionRoot, operations));
+}
+
+/**
+ * `commitArtifactTransaction`, run while this call holds the transaction lock.
+ *
+ * @param {string} transactionRoot
+ * @param {{ staged: string, target: string }[]} operations
+ */
+async function commitLockedTransaction(transactionRoot, operations) {
   const projectRoot = resolve(".");
   const normalizedRoot = resolve(transactionRoot);
   if (!isPathInside(resolve(TRANSACTION_ROOT), normalizedRoot)) {
@@ -2199,11 +2248,18 @@ export async function commitArtifactTransaction(transactionRoot, operations) {
     Object.assign(operation, { writtenHash: await writtenFingerprint(operation.staged) });
   }
 
-  await writeAtomicJson(TRANSACTION_PATH, {
+  // #611: created exclusively, so a commit never replaces a journal it did not create. Under the
+  // lock, such a journal is one an ended command left, which recovery rolls back first.
+  const journal = {
     schemaVersion: 1,
     transactionRoot: normalizedRoot,
     operations: journalOperations,
-  });
+  };
+  if (!(await createFileExclusively(TRANSACTION_PATH, `${JSON.stringify(journal, null, 2)}\n`))) {
+    throw new Error(
+      `Calavera did not start the artifact transaction, because ${TRANSACTION_PATH} already records one that this command did not create. If another Calavera command is running in this project, wait for it to finish. Then run this command again, which rolls that transaction back before it starts its own.`,
+    );
+  }
   for (const operation of journalOperations) {
     await mkdir(dirname(operation.target), { recursive: true });
     if (operation.hadTarget) {
@@ -2224,14 +2280,352 @@ export async function commitArtifactTransaction(transactionRoot, operations) {
 export async function recoverArtifactTransaction(options = {}) {
   if (!(await fileExists(TRANSACTION_PATH))) return;
   if (options.readOnly) {
+    // #611: a journal that a running command is committing needs no recovery, only time.
+    const holder = await transactionLockHolder(resolve(TRANSACTION_LOCK_PATH));
+    if (holder?.running) throw new Error(runningLockRefusal(holder));
     throw new Error("A pending artifact transaction requires recovery before a dry run.");
   }
-  const { transactionRoot, operations } = await readTransactionJournal();
-  await refuseEditedRollbackTargets(resolve("."), operations);
-  await rollBackArtifactOperations(resolve("."), operations);
-  await rm(TRANSACTION_PATH, { force: true });
-  await rm(transactionRoot, { recursive: true, force: true });
+  // #611: only the command that holds the lock rolls a journal back, so a journal that another
+  // running command is committing is never rolled back underneath it.
+  await withArtifactTransactionLock(async () => {
+    // The command that held the lock may have finished its commit, and removed the journal, while
+    // this one waited to read the lock.
+    if (!(await fileExists(TRANSACTION_PATH))) return;
+    const { transactionRoot, operations } = await readTransactionJournal();
+    await refuseEditedRollbackTargets(resolve("."), operations);
+    await rollBackArtifactOperations(resolve("."), operations);
+    await rm(TRANSACTION_PATH, { force: true });
+    await rm(transactionRoot, { recursive: true, force: true });
+  });
 }
+
+/**
+ * The absolute paths of the transaction locks that the current chain of calls holds (#611). A call
+ * made inside a command that holds the lock, such as the recovery and the commit inside `apply`,
+ * goes on without taking it again. A concurrent call in the same process, such as a second MCP
+ * tool call in the same project, runs in another chain, so it finds the lock taken and stops, as
+ * another process does.
+ *
+ * @type {AsyncLocalStorage<ReadonlySet<string>>}
+ */
+const heldTransactionLocks = new AsyncLocalStorage();
+
+/**
+ * Runs `run` while this chain of calls holds the project's artifact transaction lock,
+ * `TRANSACTION_LOCK_PATH` (#611), and removes the lock afterward, or as the process exits, for
+ * example when the person cancels a prompt. A lock that a running command holds stops this one
+ * before `run` starts. A lock whose process has ended is taken over with a warning, so the
+ * transaction that process left is still recovered.
+ *
+ * @template T
+ * @param {() => Promise<T>} run
+ * @returns {Promise<T>}
+ */
+export async function withArtifactTransactionLock(run) {
+  const lockPath = resolve(TRANSACTION_LOCK_PATH);
+  const held = heldTransactionLocks.getStore() ?? new Set();
+  if (held.has(lockPath)) return run();
+  const lock = await acquireTransactionLock(lockPath);
+  const removeExitCallback = onExit(() => releaseTransactionLockSync(lock));
+  /** @type {T} */
+  let result;
+  try {
+    result = await heldTransactionLocks.run(new Set([...held, lockPath]), run);
+  } catch (error) {
+    try {
+      await releaseTransactionLock(lock);
+    } catch (releaseError) {
+      throw new AggregateError(
+        [error, releaseError],
+        `${messageOf(error)} Removing ${TRANSACTION_LOCK_PATH} also failed: ${messageOf(releaseError)} ${STALE_LOCK_NOTE}`,
+        { cause: error },
+      );
+    } finally {
+      removeExitCallback();
+    }
+    throw error;
+  }
+  try {
+    await releaseTransactionLock(lock);
+  } catch (releaseError) {
+    // The command finished, so a lock that stays is reported, not an error.
+    logger.warn(
+      `Calavera could not remove ${TRANSACTION_LOCK_PATH}: ${messageOf(releaseError)} ${STALE_LOCK_NOTE}`,
+    );
+  } finally {
+    removeExitCallback();
+  }
+  return result;
+}
+
+/** Ends each message about a lock that stays after its command. */
+const STALE_LOCK_NOTE =
+  "The next Calavera command in this project takes it over once this command has ended.";
+
+/** @param {unknown} error */
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * @typedef {{ lockPath: string, text: string, createdFolder: boolean }} TransactionLock
+ *   A lock this process holds: its text, and whether taking it created `.calavera`.
+ */
+
+/**
+ * Takes the transaction lock at `lockPath` for this process: creates it exclusively, naming this
+ * process, or takes over a lock whose process has ended. Throws, and leaves the project as it was,
+ * when a running command holds the lock or the lock does not name one.
+ *
+ * @param {string} lockPath
+ * @returns {Promise<TransactionLock>}
+ */
+async function acquireTransactionLock(lockPath) {
+  const folder = dirname(lockPath);
+  // #1193: the lock is never written through a linked `.calavera`. apply has refused one already
+  // (#1258), but the artifacts commands take the lock before they check the folders they write.
+  await refuseLinkedArtifactFolders([folder]);
+  const createdFolder = !(await pathExists(folder));
+  const text = `${JSON.stringify({ pid: process.pid, hostname: hostname(), startedAt: new Date().toISOString() })}\n`;
+  /** @type {TransactionLockHolder | null} */
+  let ended = null;
+  try {
+    // Three tries: a lock removed, or taken over by another command, between this command's
+    // tries is read again, and a lock that keeps changing stops this command.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      // Again on each try, because another command that ends removes a `.calavera` it created.
+      await mkdir(folder, { recursive: true });
+      if (await createFileExclusively(lockPath, text)) {
+        if (ended) {
+          logger.warn(
+            `Process ${ended.pid}, which started a Calavera command at ${ended.startedAt}, is no longer running, so this command took over ${TRANSACTION_LOCK_PATH} and rolls back any artifact transaction that command left in ${TRANSACTION_PATH}.`,
+          );
+        }
+        return { lockPath, text, createdFolder };
+      }
+      const holder = await transactionLockHolder(lockPath);
+      if (holder === null) continue;
+      if (holder.running) throw new Error(runningLockRefusal(holder));
+      if (await takeOverEndedLock(lockPath, holder)) ended = holder;
+    }
+    throw new Error(
+      `Calavera could not take ${TRANSACTION_LOCK_PATH}, because other Calavera commands kept taking it, so this command stopped before changing anything. Wait for the other Calavera commands in this project to finish, then run this command again.`,
+    );
+  } catch (error) {
+    if (createdFolder) await removeEmptyFolder(folder);
+    throw error;
+  }
+}
+
+/**
+ * Removes the lock this command wrote, unless another command has replaced it, and the
+ * `.calavera` folder when the lock created it and nothing else is in it.
+ *
+ * @param {TransactionLock} lock
+ */
+async function releaseTransactionLock({ lockPath, text, createdFolder }) {
+  let current;
+  try {
+    current = await readFile(lockPath, "utf8");
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") throw error;
+  }
+  if (current === text) await rm(lockPath, { force: true });
+  if (createdFolder) await removeEmptyFolder(dirname(lockPath));
+}
+
+/**
+ * `releaseTransactionLock` as the process exits, which allows only synchronous work. A lock or
+ * folder that cannot be removed stays, and the next command takes the lock over.
+ *
+ * @param {TransactionLock} lock
+ */
+function releaseTransactionLockSync({ lockPath, text, createdFolder }) {
+  try {
+    if (readFileSync(lockPath, "utf8") === text) rmSync(lockPath, { force: true });
+    if (createdFolder) rmdirSync(dirname(lockPath));
+  } catch {
+    // Left for the next command, which takes over the lock of an ended process.
+  }
+}
+
+/** @param {string} folder */
+async function removeEmptyFolder(folder) {
+  try {
+    // rmdir removes only an empty folder, so nothing written by anyone else is lost.
+    await rmdir(folder);
+  } catch (error) {
+    const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+    if (code !== "ENOENT" && code !== "ENOTEMPTY") throw error;
+  }
+}
+
+/**
+ * The codes with which `link` fails on a file system without hard links, such as FAT32, exFAT, or
+ * some shared folders of virtual machines. Windows reports such a file system's
+ * ERROR_INVALID_FUNCTION as EISDIR.
+ */
+const NO_HARD_LINK_CODES = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EISDIR"]);
+
+/**
+ * Creates the file at `path` holding `text`, only when nothing is there, and returns false when
+ * something is. The text is written to a temporary file first and then linked to `path`, which
+ * fails when `path` exists, so another process never reads a partly written file. On a file system
+ * without hard links, the file is created with the exclusive flag instead, which still never
+ * replaces a file, but another process can then read it before its text is complete.
+ *
+ * @param {string} path
+ * @param {string} text
+ */
+async function createFileExclusively(path, text) {
+  const temporary = `${resolve(path)}.${process.pid}.${randomUUID()}.tmp`;
+  await writeFile(temporary, text, { flag: "wx" });
+  /** @type {unknown} */
+  let linkError;
+  try {
+    await link(temporary, path);
+    return true;
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === "EEXIST") return false;
+    linkError = error;
+  } finally {
+    await rm(temporary, { force: true });
+  }
+  if (!NO_HARD_LINK_CODES.has(/** @type {NodeJS.ErrnoException} */ (linkError).code ?? "")) {
+    throw linkError;
+  }
+  try {
+    await writeFile(path, text, { flag: "wx" });
+    return true;
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === "EEXIST") return false;
+    throw error;
+  }
+}
+
+/**
+ * @typedef {{ text: string, pid: number, startedAt: string, elsewhere: boolean, running: boolean }} TransactionLockHolder
+ *   The command a transaction lock names. `elsewhere` when the lock was taken on another computer
+ *   or in another container, whose processes this one cannot see, so it counts as running.
+ */
+
+/**
+ * The command that holds the lock at `lockPath`, or null when there is no lock. Throws when the
+ * lock does not name a process this command can check, so the caller stops.
+ *
+ * @param {string} lockPath
+ * @returns {Promise<TransactionLockHolder | null>}
+ */
+async function transactionLockHolder(lockPath) {
+  let text;
+  try {
+    text = await readFile(lockPath, "utf8");
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return null;
+    throw error;
+  }
+  /** @type {unknown} */
+  let lock;
+  try {
+    lock = parseJSON(text, TRANSACTION_LOCK_PATH);
+  } catch (error) {
+    throw new Error(unreadableLockRefusal(), { cause: error });
+  }
+  if (
+    !lock ||
+    typeof lock !== "object" ||
+    !("pid" in lock) ||
+    !("hostname" in lock) ||
+    !("startedAt" in lock) ||
+    // Process 0 and negative IDs signal process groups, not one process.
+    !Number.isSafeInteger(lock.pid) ||
+    /** @type {number} */ (lock.pid) <= 0 ||
+    typeof lock.hostname !== "string" ||
+    typeof lock.startedAt !== "string" ||
+    Number.isNaN(Date.parse(lock.startedAt))
+  ) {
+    throw new Error(unreadableLockRefusal());
+  }
+  const pid = /** @type {number} */ (lock.pid);
+  const startedAt = Date.parse(lock.startedAt);
+  const elsewhere = lock.hostname !== hostname();
+  return {
+    text,
+    pid,
+    // Printed as the date it parses to, so a message never quotes the lock's own text.
+    startedAt: new Date(startedAt).toISOString(),
+    elsewhere,
+    running:
+      elsewhere ||
+      // A lock that names this process but was taken before it started is an ended process's,
+      // whose ID this process now has, as in a container where every command runs as process 1.
+      (processIsRunning(pid) && !(pid === process.pid && startedAt < performance.timeOrigin)),
+  };
+}
+
+/**
+ * Whether process `pid` exists on this computer. `process.kill` with signal 0 sends nothing and
+ * fails with ESRCH only when no such process exists, on Windows as well, where it also fails with
+ * ESRCH for a process that has exited. Any other failure, such as EPERM for another user's
+ * process, means the process exists. A process ID the system reused after the holder ended counts
+ * as running, so the person removes the lock instead of Calavera guessing.
+ *
+ * @param {number} pid
+ */
+function processIsRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return /** @type {NodeJS.ErrnoException} */ (error).code !== "ESRCH";
+  }
+}
+
+/**
+ * Removes the lock of a command whose process has ended, and returns whether it did. The lock is
+ * moved aside first and compared with the text read, so a lock that another command took over in
+ * between is put back instead of removed, and this returns false. Only a third command that takes
+ * the lock in the moment it is moved aside can miss it.
+ *
+ * @param {string} lockPath
+ * @param {Pick<TransactionLockHolder, "text">} holder
+ */
+export async function takeOverEndedLock(lockPath, holder) {
+  const moved = `${lockPath}.${process.pid}.${randomUUID()}.ended`;
+  try {
+    await rename(lockPath, moved);
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return false;
+    throw error;
+  }
+  try {
+    if ((await readFile(moved, "utf8")) === holder.text) return true;
+    await link(moved, lockPath).catch((/** @type {NodeJS.ErrnoException} */ error) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+    return false;
+  } finally {
+    await rm(moved, { force: true });
+  }
+}
+
+/**
+ * The message that stops a command while another running command holds the lock.
+ *
+ * @param {TransactionLockHolder} holder
+ */
+function runningLockRefusal({ pid, startedAt, elsewhere }) {
+  const where = elsewhere ? " on another computer or container" : "";
+  return `Another Calavera command, process ${pid}${where}, has held ${TRANSACTION_LOCK_PATH} since ${startedAt}, so this command stopped before changing anything. Only that command may commit or roll back the artifact transaction that ${TRANSACTION_PATH} records while it runs. Wait for that command to finish, then run this command again. ${LOCK_REMOVAL_REMEDY}`;
+}
+
+/** The message that stops a command when the lock does not name the command that holds it. */
+function unreadableLockRefusal() {
+  return `${TRANSACTION_LOCK_PATH} does not name the Calavera command that holds it, so this command stopped before changing anything. ${LOCK_REMOVAL_REMEDY}`;
+}
+
+/** Ends each message that stops a command at the lock. */
+const LOCK_REMOVAL_REMEDY = `If no Calavera command is running in this project, remove ${TRANSACTION_LOCK_PATH}, and the next Calavera command that changes the project rolls back any artifact transaction left in ${TRANSACTION_PATH}.`;
 
 /** A SHA-256 digest as `writtenFingerprint` writes it: 64 lowercase hexadecimal digits. */
 const SHA256_DIGEST = /^[0-9a-f]{64}$/;
