@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -14,7 +14,7 @@ import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
-import { applyRecipeObject, formatHelp } from "../src/index.js";
+import { applyRecipe, applyRecipeObject, formatHelp } from "../src/index.js";
 import { callMcpTool, createMcpServer } from "../src/mcp.js";
 import { buildRecipe, recipeToolInputDescriptions } from "../src/recipe.js";
 import { bundledSkillCopies } from "./bundled-skill-copies.mjs";
@@ -471,6 +471,46 @@ test("handing back the new name of a blocked rename says why it is not written, 
     );
   });
 });
+
+// Settled 2026-12-01 on #624, following ADR-0013's intent and C8: a lint:styles of the person's
+// blocks the rename whatever its type, so apply keeps both scripts, as the dry run says.
+for (const own of [42, null]) {
+  for (const order of ["before", "after"]) {
+    test(`a lint:styles of ${JSON.stringify(own)} ${order} lint blocks the ADR-0013 rename, so apply keeps both scripts as the dry run says`, async () => {
+      await inProject({ recipe: unmanagedRecipe }, async () => {
+        await applyJSON();
+        const manifest = JSON.parse(await readFile("package.json", "utf8"));
+        const { "lint:styles": calaveraLint, ...others } = manifest.scripts;
+        manifest.scripts =
+          order === "before"
+            ? { "lint:styles": own, lint: calaveraLint, ...others }
+            : { lint: calaveraLint, ...others, "lint:styles": own };
+        await writeFile("package.json", json(manifest));
+        const expected = { ...manifest.scripts };
+
+        const dryRun = await dryRunJSON();
+        const planned = dryRun.changes.find(({ path }) => path === "package.json");
+        assert.equal(planned.renamedScripts, undefined, JSON.stringify(planned));
+        assert.deepEqual(
+          ofKind(dryRun.projectInspection.findings, "legacy-package-script-conflict").length,
+          1,
+        );
+        const lines = await dryRunLines();
+        assert.deepEqual(
+          lines.filter((line) => line.startsWith("Would rename script")),
+          [],
+        );
+
+        await applyJSON();
+
+        assert.deepEqual(await scripts(), expected);
+        // ADR-0025, Decision 4: the plan does not write lint:styles, and its calavera entry holds
+        // another value, so the entry becomes the project's.
+        assert.deepEqual((await readState()).packageScripts["lint:styles"], { owner: "project" });
+      });
+    });
+  }
+}
 
 test("under a package-manager override, the dry run's findings match apply's writes: a quality with no record that holds this release's value is Calavera's", async () => {
   const pnpmQuality = "pnpm lint:styles && pnpm knip";
@@ -1006,4 +1046,125 @@ test("dry_run_apply with an absolute recipe path prints the hand-back command wi
       );
     },
   );
+});
+
+/** The hand-back command a finding prints, after its "run: ". @param {{ message: string }[]} findings */
+function printedHandBack(findings) {
+  const message = ofKind(findings, "project-owned-package-script")[0]?.message ?? "";
+  return message.slice(message.indexOf("run: ") + "run: ".length);
+}
+
+/**
+ * Runs a printed hand-back command as printed, from the working directory, through this
+ * repository's CLI instead of the published package, without an install or a prompt.
+ *
+ * @param {string} command
+ */
+async function runPrinted(command) {
+  assert.match(command, /npm create project-calavera apply -- /);
+  return execFileAsync("sh", [
+    "-c",
+    command.replace(
+      "npm create project-calavera apply --",
+      `"${process.execPath}" "${cliPath}" apply --no-install --yes`,
+    ),
+  ]);
+}
+
+// Review of PR #1445: every hand-back command runs as printed (ADR-0025, Decision 6).
+test("a dry run with --config outside the project prints a hand-back command that names that recipe, and it runs as printed", async () => {
+  await using fixture = await createTemporaryFixture("ownership-outside", {
+    "project/package.json": json({ name: "ownership", scripts: { knip: "own knip" } }),
+    "recipes/web.json": json(unmanagedRecipe),
+  });
+  const originalDirectory = process.cwd();
+  process.chdir(`${fixture.root}/project`);
+  try {
+    const dryRun = await dryRunJSON(["--config", "../recipes/web.json"]);
+    const command = printedHandBack(dryRun.projectInspection.findings);
+    assert.equal(
+      command,
+      "npm create project-calavera apply -- --reown-package-script knip --config ../recipes/web.json",
+    );
+
+    await runPrinted(command);
+    assert.equal((await scripts()).knip, "knip");
+  } finally {
+    process.chdir(originalDirectory);
+  }
+});
+
+test("under apply-at-ancestor, the CLI dry run's hand-back command runs as printed", async () => {
+  await belowAnAncestor({ knip: "own knip" }, async (root) => {
+    const dryRun = await dryRunJSON(["--manifest-choice", "apply-at-ancestor"]);
+
+    await runPrinted(printedHandBack(dryRun.projectInspection.findings));
+    assert.equal(JSON.parse(await readFile(`${root}/package.json`, "utf8")).scripts.knip, "knip");
+  });
+});
+
+test("under apply-at-ancestor, MCP dry_run_apply and apply_recipe print the command that runs where apply_recipe wrote the recipe", async () => {
+  await belowAnAncestor({ knip: "own knip" }, async (root) => {
+    // An agent passes the recipe as an object, so no recipe file exists below the ancestor.
+    await rm("calavera.config.json");
+    const input = { recipe: unmanagedRecipe, manifestChoice: "apply-at-ancestor" };
+
+    const dryRun = await callMcpTool("dry_run_apply", input);
+    const applied = await callMcpTool("apply_recipe", { ...input, noInstall: true });
+    const command = printedHandBack(applied.result.projectInspection.findings);
+
+    assert.equal(applied.configWritten, `${root}/calavera.config.json`);
+    assert.equal(
+      command,
+      "cd .. && npm create project-calavera apply -- --reown-package-script knip",
+    );
+    // The approved dry run gave the same command, which runs once apply_recipe has written the recipe.
+    assert.equal(printedHandBack(dryRun.result.projectInspection.findings), command);
+    await runPrinted(command);
+    assert.equal(JSON.parse(await readFile(`${root}/package.json`, "utf8")).scripts.knip, "knip");
+  });
+});
+
+test("under apply-at-ancestor, an apply that recorded a typed answer prints a command that reads the recipe with that answer", async () => {
+  // Stryker needs a project that Vite+ manages.
+  await belowAnAncestor({ knip: "own knip" }, async (root) => {
+    const manifest = JSON.parse(await readFile(`${root}/package.json`, "utf8"));
+    manifest.devDependencies = { ...manifest.devDependencies, "vite-plus": "1.0.0" };
+    await writeFile(`${root}/package.json`, json(manifest));
+    await writeVitePlusFormatter(root);
+    const strykerRecipe = buildRecipe("default", ["stylelint", "knip", "stryker"], "npm");
+    await writeFile("calavera.config.json", json(strykerRecipe));
+    const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    let result;
+    try {
+      result = await applyRecipe({
+        command: "apply",
+        config: "calavera.config.json",
+        manifestChoice: "apply-at-ancestor",
+        noInstall: true,
+        json: false,
+        assumeYes: false,
+        reownManagedFiles: [],
+        reownPackageScripts: [],
+        askForTestRunner: { testRunner: async () => "node:test", testFiles: async () => [] },
+      });
+    } finally {
+      if (original) Object.defineProperty(process.stdin, "isTTY", original);
+      else delete (/** @type {any} */ (process.stdin).isTTY);
+    }
+    const ancestorRecipe = JSON.parse(await readFile(`${root}/calavera.config.json`, "utf8"));
+    assert.equal(ancestorRecipe.integrationOptions?.stryker?.testRunner, "node:test");
+    const strykerConfig = await readFile(`${root}/stryker.config.json`, "utf8");
+    const command = printedHandBack(result.projectInspection.findings);
+
+    assert.equal(
+      command,
+      "cd .. && npm create project-calavera apply -- --reown-package-script knip",
+    );
+    await runPrinted(command);
+    assert.equal(JSON.parse(await readFile(`${root}/package.json`, "utf8")).scripts.knip, "knip");
+    // The hand-back run planned with the answer, so it left the test runner as it was.
+    assert.equal(await readFile(`${root}/stryker.config.json`, "utf8"), strykerConfig);
+  });
 });

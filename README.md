@@ -1144,8 +1144,14 @@ first apply. Apply keeps such a script, records it as yours in the
 `packageScripts` record of `.calavera/state.json`, and names it once in the
 dry run and once in the summary, with your value, Calavera's value, and the
 command that hands it back:
-`npm create project-calavera apply -- --reown-package-script knip`. It names
-the script again only when Calavera's value for it changes. A script you
+`npm create project-calavera apply -- --reown-package-script knip`. The
+command runs as printed from the folder where you ran apply. A dry run's
+command names the recipe you passed with `--config`, even one outside the
+project, and keeps `--manifest-choice`. After a completed apply, it names the
+recipe apply wrote, and after apply-at-ancestor it first changes into the
+ancestor folder. The command `dry_run_apply` gives runs once `apply_recipe` has
+written the recipe. It names the script again only when Calavera's value for it
+changes. A script you
 delete is written again. `--reown-package-script <name>`, or
 `--reown-package-scripts <names>` for a comma-separated list, hands a script
 back, so apply replaces your value with Calavera's; save a copy first if you

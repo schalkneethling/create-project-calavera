@@ -115,17 +115,7 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
   // A completed apply has nothing left to say about the project itself: the dry run showed it.
   // The one exception is a script apply kept as the person's, which ADR-0025, Decision 6 names
   // once in the dry run and once in the summary, with the command that hands it back.
-  pushGroup(
-    lines,
-    "Project",
-    dryRun
-      ? projectLines(result)
-      : findingLines(
-          result.projectInspection.findings.filter(
-            ({ kind }) => kind === "project-owned-package-script",
-          ),
-        ),
-  );
+  pushGroup(lines, "Project", dryRun ? projectLines(result) : completedApplyFindingLines(result));
   pushGroup(lines, "Integrations", integrationLines(result, noInstall));
   const files = fileLines(result);
   pushGroup(lines, "Files", files.lines);
@@ -166,6 +156,20 @@ function projectLines(result) {
       ),
     ),
   ];
+}
+
+/**
+ * The inspection findings a completed apply prints, although the dry run already showed them: the
+ * line that names each script apply kept as the person's, with the command that hands it back
+ * (ADR-0025, Decision 6). The apply summary and `init --apply` both print them.
+ *
+ * @param {ApplyResult} result
+ * @returns {SummaryLine[]}
+ */
+export function completedApplyFindingLines(result) {
+  return findingLines(
+    result.projectInspection.findings.filter(({ kind }) => kind === "project-owned-package-script"),
+  );
 }
 
 /**

@@ -326,7 +326,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {{ id: string, target?: string }[]} aiArtifacts
  * @property {string[]} reownManagedFiles
  * @property {string[]} [reownPackageScripts] The package.json scripts the person hands back, so apply replaces each one's value with Calavera's (ADR-0025, Decision 5).
- * @property {{ config: string, manifestChoice?: ManifestChoice, directory?: string }} [commandOrigin] Where a command apply prints runs from, when apply runs in another directory under apply-at-ancestor (ADR-0025, Decision 6). A dry run's command runs where the person ran it, with the same recipe path and manifest choice. After a completed apply, the ancestor is managed, so another apply-at-ancestor would stop: the command changes to `directory`, the ancestor, and names the recipe from there.
+ * @property {{ directory: string, config: string, manifestChoice?: ManifestChoice }} [commandOrigin] Where the person ran the command, as absolute paths: the directory and the recipe file they named, and their manifest choice, when apply runs in another directory under apply-at-ancestor or reads a recipe it copies from outside the project (ADR-0025, Decision 6). `handBackCommandFor` builds each printed command from it.
  * @property {string} [artifactAction]
  * @property {string} [artifactId]
  * @property {"latest" | "next"} [artifactTag]
@@ -1114,10 +1114,9 @@ function planScriptRenames(packageScripts, plannedScripts) {
 
     if (value !== plannedScripts[to] && !historicalLintValues(from).has(value)) {
       kept.push({ from, to, inQuality });
-    } else if (
-      typeof packageScripts[to] === "string" &&
-      packageScripts[to] !== plannedScripts[to]
-    ) {
+    } else if (Object.hasOwn(packageScripts, to) && packageScripts[to] !== plannedScripts[to]) {
+      // Settled 2026-12-01 on #624: any value of the person's under the new name blocks the rename,
+      // whatever its type, so a `lint:styles` of 42 or null is never overwritten.
       blocked.push({ from, to });
     } else {
       renamed.push({ from, to });
@@ -2772,26 +2771,45 @@ function assertNoUnknownHandBacks(findings) {
 /**
  * The command that hands a script back, as the person would run it: through the recipe's package
  * manager, with the recipe path when it is not the default, and with the run's package manager
- * override and manifest choice, because without them the hand-back run would plan another quality
- * or ask for the choice again (ADR-0025, Decision 6).
+ * override, because without it the hand-back run would plan another quality (ADR-0025, Decision 6).
+ * Every command runs as printed from the directory where the person ran this one.
+ *
+ * A dry run's command replaces the apply it previews, so it runs where the person ran the dry run,
+ * with the recipe file they named and their manifest choice. The command of a completed apply runs
+ * in the project apply wrote, with the recipe file apply wrote or else the one it read, and without
+ * the manifest choice: a completed apply-at-ancestor has made the ancestor a managed project, where
+ * apply-at-ancestor stops, and a completed create-here has written package.json, so no choice
+ * applies. A dry run that writes the recipe on the apply it approves, as `dry_run_apply` does by
+ * default, gives the command of that completed apply, because its recipe exists only once
+ * `apply_recipe` has written it.
  *
  * @param {Recipe} recipe
  * @param {Partial<CliOptions>} applyOptions
+ * @param {string} [writtenRecipe] The absolute path of the recipe file the apply writes, if it
+ *   writes one.
  * @returns {(script: string) => string}
  */
-function handBackCommandFor(recipe, applyOptions) {
+function handBackCommandFor(recipe, applyOptions, writtenRecipe) {
   /** @type {NonNullable<CliOptions["commandOrigin"]>} */
   const origin = applyOptions.commandOrigin ?? {
-    config: relative(process.cwd(), resolve(applyOptions.config ?? CONFIG_FILE)),
+    directory: process.cwd(),
+    config: resolve(applyOptions.config ?? CONFIG_FILE),
     manifestChoice: applyOptions.manifestChoice,
   };
+  const afterApply = !applyOptions.dryRun || applyOptions.writeConfig === true;
+  const runIn = afterApply ? process.cwd() : origin.directory;
+  const config = afterApply ? (writtenRecipe ?? origin.config) : origin.config;
+  const manifestChoice = afterApply ? undefined : origin.manifestChoice;
   const flags = [
     ...(applyOptions.packageManager ? ["--package-manager", applyOptions.packageManager] : []),
-    ...(origin.manifestChoice ? ["--manifest-choice", origin.manifestChoice] : []),
+    ...(manifestChoice ? ["--manifest-choice", manifestChoice] : []),
   ];
-  const cd = origin.directory === undefined ? "" : `cd ${quoteShellToken(origin.directory)} && `;
+  const cd =
+    runIn === origin.directory
+      ? ""
+      : `cd ${quoteShellToken(relative(origin.directory, runIn))} && `;
   return (script) =>
-    `${cd}${calaveraCommand(recipe, origin.config, ["apply"], ["--reown-package-script", script, ...flags])}`;
+    `${cd}${calaveraCommand(recipe, relative(runIn, config), ["apply"], ["--reown-package-script", script, ...flags])}`;
 }
 
 /**
@@ -3007,6 +3025,8 @@ export async function applyRecipe(options) {
       ...options,
       config: CONFIG_FILE,
       recipeCopy,
+      // ADR-0025, Decision 6: a dry run copies nothing, so its commands name the recipe outside.
+      commandOrigin: { directory: process.cwd(), config: configPath },
       applyPlan: true,
       approvalDryRun: approvalDryRun(recipe),
     });
@@ -3224,21 +3244,15 @@ async function resolveManifestChoice(recipe, applyOptions, artifactServices) {
           ...applyOptions,
           config,
           manifestChoice: undefined,
-          // ADR-0025, Decision 6: a dry run's hand-back command runs from here, with this choice.
-          // A completed apply has made the ancestor a managed project, where apply-at-ancestor
-          // stops, so its command runs in the ancestor with the recipe apply used.
-          commandOrigin: applyOptions.dryRun
-            ? {
-                config: relative(directory, resolve(directory, applyOptions.config ?? CONFIG_FILE)),
-                manifestChoice: "apply-at-ancestor",
-              }
-            : {
-                config: relative(
-                  ancestorDirectory,
-                  resolve(directory, applyOptions.config ?? CONFIG_FILE),
-                ),
-                directory: relative(directory, ancestorDirectory),
-              },
+          // ADR-0025, Decision 6: the person ran the command here, with this choice and the recipe
+          // they named, which a recipe copied from outside the project already records.
+          commandOrigin: {
+            directory,
+            config:
+              applyOptions.commandOrigin?.config ??
+              resolve(directory, applyOptions.config ?? CONFIG_FILE),
+            manifestChoice: "apply-at-ancestor",
+          },
         },
         artifactServices,
       );
@@ -3598,6 +3612,21 @@ async function applyRecipeHere(
   // package.json is read again, after the prompts above, so a script the person edited while a
   // prompt waited is classified as it is now.
   const { scripts: scriptsToClassify } = await readPackageJSONIfPresent();
+  // A value the person typed is recorded in the recipe, so a later apply does not ask again.
+  // Only an explicit writeConfig: false skips that.
+  const answered =
+    testRunnerAnswered ||
+    [...artifactInputs, ...integrationInputs].some(({ source }) => source === "prompt");
+  const configPath = resolve(applyOptions.config ?? CONFIG_FILE);
+  const writesRecipe = Boolean(
+    applyOptions.writeConfig || (answered && applyOptions.writeConfig !== false),
+  );
+  // A recipe copied from outside the project lands at the default path (#603).
+  const writtenRecipe = writesRecipe
+    ? configPath
+    : applyOptions.recipeCopy
+      ? resolve(CONFIG_FILE)
+      : undefined;
   const packageScriptPlan = await planPackageScripts({
     recipe,
     integrations,
@@ -3606,7 +3635,7 @@ async function applyRecipeHere(
     packageScripts: isPlainObject(scriptsToClassify) ? scriptsToClassify : {},
     previousState,
     reownPackageScripts: applyOptions.reownPackageScripts ?? [],
-    handBackCommand: handBackCommandFor(recipe, applyOptions),
+    handBackCommand: handBackCommandFor(recipe, applyOptions, writtenRecipe),
   });
   assertNoUnknownHandBacks(packageScriptPlan.findings);
   // Planned under --no-install too, so the summary can give the command to run later (#1022).
@@ -3671,20 +3700,13 @@ async function applyRecipeHere(
         )
       : []),
   ];
-  // A value the person typed is recorded in the recipe, so a later apply does not ask again.
-  // Only an explicit writeConfig: false skips that.
-  const answered =
-    testRunnerAnswered ||
-    [...artifactInputs, ...integrationInputs].some(({ source }) => source === "prompt");
-  const configPath = resolve(applyOptions.config ?? CONFIG_FILE);
-  const configText =
-    applyOptions.writeConfig || (answered && applyOptions.writeConfig !== false)
-      ? await formatGeneratedText(
-          relative(process.cwd(), configPath),
-          `${JSON.stringify(recipe, null, 2)}\n`,
-          loadFormatter,
-        )
-      : undefined;
+  const configText = writesRecipe
+    ? await formatGeneratedText(
+        relative(process.cwd(), configPath),
+        `${JSON.stringify(recipe, null, 2)}\n`,
+        loadFormatter,
+      )
+    : undefined;
   const configUnchanged =
     configText !== undefined &&
     previouslyApplied &&
@@ -3887,7 +3909,11 @@ async function applyRecipeHere(
     packageJSON.scripts = Object.fromEntries(
       Object.entries(packageJSON.scripts ?? {}).map(([name, value]) => {
         const newName = newNames.get(name);
-        return newName ? [newName, scripts[newName] ?? value] : [name, value];
+        // A rename writes only Calavera's value under the new name, never the old name's value, so
+        // a name apply does not write keeps what it holds (ADR-0025, C8).
+        return newName !== undefined && Object.hasOwn(scripts, newName)
+          ? [newName, scripts[newName]]
+          : [name, value];
       }),
     );
   }
