@@ -308,6 +308,53 @@ test("clean reports a plan it cannot remove as a leftover and still finishes", a
   });
 });
 
+// Merge-gate review of PR #1457: clean reports a plan it cannot read, and a .calavera it cannot
+// remove, as leftovers instead of failing after it has cleaned (ADR-0024, Decision 4).
+test("clean reports a plan it cannot read as a leftover and still finishes", async () => {
+  if (process.getuid?.() === 0) return;
+  await inProject([GOAL], async (project) => {
+    await writePlan();
+    await chmod(APPLY_PLAN_PATH, 0);
+    try {
+      const result = JSON.parse((await cli(["clean", "--yes", "--json"])).stdout);
+      assert.deepEqual(
+        result.temporaryFolderLeftovers.map(
+          (/** @type {{ path: string, reason: string }} */ { path, reason }) => ({ path, reason }),
+        ),
+        [
+          {
+            path: join(project, APPLY_PLAN_PATH),
+            reason:
+              "Calavera could not remove the plan an earlier dry run wrote (EACCES). Nothing uses it once apply has run, so remove it yourself.",
+          },
+        ],
+      );
+      assert.equal(await exists(APPLY_PLAN_PATH), true);
+    } finally {
+      await chmod(APPLY_PLAN_PATH, 0o644);
+    }
+  });
+});
+
+test("clean reports a .calavera it emptied but cannot remove as a leftover and still finishes", async () => {
+  if (process.getuid?.() === 0) return;
+  await inProject([GOAL], async (project) => {
+    await writePlan();
+    await chmod(project, 0o555);
+    try {
+      const result = JSON.parse((await cli(["clean", "--yes", "--json"])).stdout);
+      assert.equal(result.removedPlanPath, join(project, APPLY_PLAN_PATH));
+      assert.deepEqual(
+        result.temporaryFolderLeftovers.map((/** @type {{ path: string }} */ { path }) => path),
+        [join(project, ".calavera")],
+      );
+      assert.match(result.temporaryFolderLeftovers[0].reason, /\(EACCES\)/);
+    } finally {
+      await chmod(project, 0o755);
+    }
+  });
+});
+
 test("eject --dry-run lists the plan, and eject keeps .calavera and lists a file it does not name", async () => {
   await inProject([GOAL], async () => {
     await writePlan();
@@ -331,5 +378,24 @@ test("eject --yes leaves a folder at the plan's path for an interactive approval
     await writeFile(join(APPLY_PLAN_PATH, "inside.txt"), "mine\n");
     await cli(["eject", "--yes"]);
     assert.equal(await readFile(join(APPLY_PLAN_PATH, "inside.txt"), "utf8"), "mine\n");
+  });
+});
+
+// Merge-gate review of PR #1457: the artifact-cache block hides the plan's path, so it stays while
+// eject --yes leaves something there, as it stays for a linked cache (ADR-0017, Amendment 2).
+test("eject --yes keeps the artifact-cache block while it leaves a folder at the plan's path", async () => {
+  await inProject([GOAL], async () => {
+    await callMcpTool("apply_recipe", { recipe: recipeWith([GOAL]), noInstall: true }, registry());
+    assert.match(await readFile(".gitignore", "utf8"), /\.calavera\/apply-plan\.json\n/);
+    await mkdir(APPLY_PLAN_PATH);
+    await writeFile(join(APPLY_PLAN_PATH, "inside.txt"), "mine\n");
+
+    await cli(["eject", "--yes"]);
+
+    assert.equal(await readFile(join(APPLY_PLAN_PATH, "inside.txt"), "utf8"), "mine\n");
+    assert.match(
+      await readFile(".gitignore", "utf8"),
+      /# calavera:artifact-cache:start\n[^]*\.calavera\/apply-plan\.json\n[^]*# calavera:artifact-cache:end\n/,
+    );
   });
 });

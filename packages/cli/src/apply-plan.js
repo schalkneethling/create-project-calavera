@@ -153,7 +153,7 @@ export async function removeTemporaryPlanFiles() {
  * @param {unknown} error
  * @returns {Leftover}
  */
-function planLeftover(path, what, error) {
+export function planLeftover(path, what, error) {
   const code = /** @type {{ code?: unknown }} */ (error)?.code;
   return {
     path,

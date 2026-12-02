@@ -60,6 +60,7 @@ import {
   isTemporaryPlanName,
   lockHash,
   plannedArtifacts,
+  planLeftover,
   readPlanOnDisk,
   recipeHash,
   writeApplyPlan,
@@ -6916,31 +6917,51 @@ async function clean(options) {
   const result = await cleanManagedItems(options, outcome);
   if (outcome.cancelled) return result;
 
-  const onDisk = await readPlanOnDisk();
+  // ADR-0024, Decision 4: like apply, clean reports what it cannot read or remove and still
+  // finishes, because it has already removed the stale items and written the state by now.
+  /** @type {TemporaryFolderLeftover[]} */
+  let leftovers = [];
+  /** @type {import("./apply-plan.js").PlanOnDisk} */
+  let onDisk;
+  try {
+    onDisk = await readPlanOnDisk();
+  } catch (error) {
+    onDisk = { kind: "missing" };
+    if (!options.dryRun) {
+      leftovers.push(
+        planLeftover(resolve(APPLY_PLAN_PATH), "the plan an earlier dry run wrote", error),
+      );
+    }
+  }
   // A file or a link is the plan, which clean removes; anything else at its path stays.
   const removable = onDisk.kind === "file" || onDisk.kind === "link";
   /** @type {string | undefined} */
   let removedPlanPath;
-  /** @type {TemporaryFolderLeftover[]} */
-  let leftovers = [];
   if (options.dryRun) {
     if (removable) removedPlanPath = resolve(APPLY_PLAN_PATH);
   } else {
     const hadTemporaryFiles = await hasTemporaryPlanFiles();
     const removal = await deleteApplyPlan(onDisk);
-    // ADR-0024, Decision 4: like apply, clean reports what it cannot remove and still finishes,
-    // because it has already removed the stale items and written the state by now.
-    leftovers = removal.leftovers;
+    leftovers = [...leftovers, ...removal.leftovers];
     removedPlanPath = removal.removedPath;
     // A first dry run can have created `.calavera/` only to hold the plan (#606). rmdir removes
     // only an empty folder, so nothing else is ever removed.
     if (removedPlanPath !== undefined || hadTemporaryFiles) {
-      await rmdir(dirname(STATE_FILE)).catch((/** @type {NodeJS.ErrnoException} */ error) => {
+      try {
+        await rmdir(dirname(STATE_FILE));
+      } catch (error) {
         // A folder that still holds something, or is already gone, stays as it is.
-        if (error.code !== "ENOTEMPTY" && error.code !== "EEXIST" && error.code !== "ENOENT") {
-          throw error;
+        const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+        if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") {
+          leftovers.push(
+            planLeftover(
+              resolve(dirname(STATE_FILE)),
+              "the .calavera folder the plan left empty",
+              error,
+            ),
+          );
         }
-      });
+      }
     }
   }
   const withLeftovers =

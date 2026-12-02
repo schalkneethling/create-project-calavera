@@ -1876,16 +1876,17 @@ export function selectEjectItems(plan, { assumeYes }) {
   const unapproved = plan.items.filter(({ matchesRecords }) => !matchesRecords);
   const leftKinds = new Set(unapproved.map(({ kind }) => kind));
   // ADR-0017 Amendment 2: the block keeps the cache out of `git status`, so it stays while a
-  // linked cache does. The state stays while a block that it records stays, and the block stays
-  // while the state does, so the records left behind still describe the project.
-  const linkedCache = leftKinds.has("cache");
+  // linked cache does, and while anything else at the plan's path stays, which the block also
+  // hides (ADR-0024, Decision 5). The state stays while a block that it records stays, and the
+  // block stays while the state does, so the records left behind still describe the project.
+  const hiddenPathStays = leftKinds.has("cache") || leftKinds.has("apply-plan");
   const blockStays = plan.items.some(
     ({ kind, matchesRecords }) =>
-      kind === "artifact-cache-block" && (!matchesRecords || linkedCache),
+      kind === "artifact-cache-block" && (!matchesRecords || hiddenPathStays),
   );
   const keepState = leftKinds.has("base-skill") || blockStays;
   // The state also stays when --yes cannot check it, such as a symbolic link in its place.
-  const keepBlock = linkedCache || keepState || leftKinds.has("state");
+  const keepBlock = hiddenPathStays || keepState || leftKinds.has("state");
   const keepLock = leftKinds.has("package-folder");
   const leaves = (/** @type {EjectItem} */ item) =>
     !item.matchesRecords ||
