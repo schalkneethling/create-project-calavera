@@ -4,7 +4,7 @@
 // file that pins it. Each test runs the real CLI or the MCP tools.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -61,7 +61,7 @@ const harnessFiles = {
 const warning = (path, pinned, written = true) =>
   `${path} pins the Calavera MCP server to create-project-calavera@${pinned}, earlier than this release, ${version}. An agent that applies a recipe through that server runs ${pinned}, which can undo what this release does, such as keeping the package.json scripts you changed. ${
     written
-      ? `To update the pin to ${version}, run: npm create project-calavera -- --init --mcp-harness ${harnessOf[path]}`
+      ? `To update the pin to ${version}, run: npm create project-calavera -- --init --mcp-harness ${harnessOf[path]} --config calavera.config.json`
       : `Change create-project-calavera@${pinned} in that entry to create-project-calavera@${version}.`
   }`;
 
@@ -84,6 +84,14 @@ async function inProject(files, callback) {
   } finally {
     process.chdir(originalDirectory);
   }
+}
+
+/** @param {string} path */
+async function exists(path) {
+  return access(path).then(
+    () => true,
+    () => false,
+  );
 }
 
 /** @param {string[]} args */
@@ -342,40 +350,71 @@ async function runPrinted(command) {
 /** The remedy a pin warning prints, after its "run: ". @param {string} message */
 const printedRemedy = (message) => message.slice(message.indexOf("run: ") + "run: ".length);
 
-// Review of PR #1446: the --init remedy runs as printed under apply-at-ancestor, in the dry run
-// and after a completed apply, because the file that pins lies in the ancestor.
-for (const dryRun of [true, false]) {
-  test(`under apply-at-ancestor, the ${dryRun ? "dry run's" : "completed apply's"} --init remedy runs as printed and updates the ancestor's pin`, async () => {
-    await belowAnAncestor({ ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async (root) => {
-      const result = JSON.parse(
-        await cli([
-          "apply",
-          dryRun ? "--dry-run" : "--no-install",
-          ...(dryRun ? [] : ["--yes"]),
-          "--json",
-          "--manifest-choice",
-          "apply-at-ancestor",
-        ]),
-      );
-      const [finding] = pinFindings(result.projectInspection.findings);
-      assert.ok(
-        finding?.message.startsWith("../.mcp.json pins the Calavera MCP server"),
-        finding?.message,
-      );
-      const command = printedRemedy(finding.message);
-      assert.equal(
-        command,
-        "cd .. && npm create project-calavera -- --init --mcp-harness claude-code",
-      );
-
-      await runPrinted(command);
-      assert.match(
-        await readFile(`${root}/.mcp.json`, "utf8"),
-        new RegExp(`create-project-calavera@${version.replaceAll(".", "\\.")}"`),
-      );
-    });
+// Review of PR #1446: under apply-at-ancestor the file that pins lies in the ancestor. Before the
+// apply, --init there would make the ancestor a managed project, where apply-at-ancestor stops, so
+// the dry run names the edit by hand. After a completed apply, the --init remedy runs as printed.
+test("under apply-at-ancestor, the dry run names the pin to change by hand, and apply-at-ancestor still runs", async () => {
+  await belowAnAncestor({ ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async (root) => {
+    const result = JSON.parse(
+      await cli(["apply", "--dry-run", "--json", "--manifest-choice", "apply-at-ancestor"]),
+    );
+    const [finding] = pinFindings(result.projectInspection.findings);
+    assert.ok(
+      finding?.message.startsWith("../.mcp.json pins the Calavera MCP server"),
+      finding?.message,
+    );
+    assert.ok(
+      finding.message.endsWith(
+        `Change create-project-calavera@6.2.1 in that entry to create-project-calavera@${version}.`,
+      ),
+      finding.message,
+    );
+    await cli(["apply", "--no-install", "--yes", "--manifest-choice", "apply-at-ancestor"]);
+    assert.equal(await exists(`${root}/.calavera/state.json`), true);
   });
-}
+});
+
+test("under apply-at-ancestor, the completed apply's --init remedy runs as printed and updates the ancestor's pin", async () => {
+  await belowAnAncestor({ ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async (root) => {
+    const result = JSON.parse(
+      await cli([
+        "apply",
+        "--no-install",
+        "--yes",
+        "--json",
+        "--manifest-choice",
+        "apply-at-ancestor",
+      ]),
+    );
+    const [finding] = pinFindings(result.projectInspection.findings);
+    const command = printedRemedy(finding.message);
+    assert.equal(
+      command,
+      "cd .. && npm create project-calavera -- --init --mcp-harness claude-code --config sub/calavera.config.json",
+    );
+
+    await runPrinted(command);
+    assert.match(
+      await readFile(`${root}/.mcp.json`, "utf8"),
+      new RegExp(`create-project-calavera@${version.replaceAll(".", "\\.")}"`),
+    );
+  });
+});
+
+// Merge-gate review of PR #1446: the remedy passes --config, so --init follows the recipe for the
+// base skill (ADR-0026, Decision 1) and installs no skill the recipe does not select.
+test("the --init remedy runs as printed and installs no skill the recipe does not select", async () => {
+  await inProject({ ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async () => {
+    const result = JSON.parse(await cli(["apply", "--dry-run", "--json"]));
+    const [finding] = pinFindings(result.projectInspection.findings);
+    await runPrinted(printedRemedy(finding.message));
+    assert.match(
+      await readFile(".mcp.json", "utf8"),
+      new RegExp(`create-project-calavera@${version.replaceAll(".", "\\.")}"`),
+    );
+    assert.equal(await exists(".agents/skills/calavera"), false);
+  });
+});
 
 // Review of PR #1446: the reader does not follow a link out of the project, so neither a file there
 // nor a device is read, and --init, which refuses such a link, is not offered.

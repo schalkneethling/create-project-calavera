@@ -399,7 +399,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @typedef {{ severity: "info" | "warning" | "error", kind: string, message: string, path?: string, script?: string }} ProjectInspectionFinding
  * @typedef {{ packageManager?: PackageManager, files: string[], findings: ProjectInspectionFinding[], vitePlus: VitePlusDetection }} ProjectInspection
  * @typedef {{ status: VitePlusDetection["status"], signalConflict: boolean, lines: string[] }} VitePlusReport
- * @typedef {{ reownManagedFiles?: string[], reownPackageScripts?: string[], managedFilePlans?: { path: string, contents: string }[], packageTestFindings?: ProjectInspectionFinding[], packageScriptPlan?: PackageScriptPlan, commandDirectory?: string }} ProjectInspectionOptions `managedFilePlans` holds the managed files with the text apply would write, formatted by the project's formatter; without it, inspection compares the unformatted text, so it never runs the formatter. `packageTestFindings` holds the findings apply already planned with the package manager it resolved, so inspection reports them instead of planning them again. `packageScriptPlan` holds the scripts apply classified, so inspection reports their findings instead of planning scripts of its own (ADR-0025, Decision 6). `commandDirectory` is where the person ran the command, when apply runs in another directory, so the paths and commands in the MCP pin findings work from there (Decision 9).
+ * @typedef {{ reownManagedFiles?: string[], reownPackageScripts?: string[], managedFilePlans?: { path: string, contents: string }[], packageTestFindings?: ProjectInspectionFinding[], packageScriptPlan?: PackageScriptPlan, mcpPinRemedy?: McpPinRemedy }} ProjectInspectionOptions `managedFilePlans` holds the managed files with the text apply would write, formatted by the project's formatter; without it, inspection compares the unformatted text, so it never runs the formatter. `packageTestFindings` holds the findings apply already planned with the package manager it resolved, so inspection reports them instead of planning them again. `packageScriptPlan` holds the scripts apply classified, so inspection reports their findings instead of planning scripts of its own (ADR-0025, Decision 6). `mcpPinRemedy` says where the person ran apply and with which recipe, so the paths and commands in the MCP pin findings work from there (Decision 9); without it, they work from the working directory with the default recipe path.
  * @typedef {{ scripts: Record<string, string>, omittedScripts: ScriptOmission[], omittedQualitySteps: QualityStepOmission[], earlierQualityValues: string[] }} ScriptPlan earlierQualityValues are the values a release before #230 wrote for a recipe whose quality the plan now omits, which the dry run names when the project's value matches one and the state file predates the quality record (#230, #937, ADR-0025)
  * @typedef {{ type: string, path: string, action?: "write" | "update" | "scaffold" | "merge", ownership?: "calavera" | "project", from?: string, category?: "ai", aiType?: string, name?: string, reason?: string, skipReasons?: CleanSkipReason[], scripts?: string[], omittedScripts?: ScriptOmission[], removedDefaultTestScript?: boolean, removedQualityScript?: string, renamedScripts?: ScriptRename[], omittedQualitySteps?: QualityStepOmission[], formatting?: string, warning?: string }} Change
  * @typedef {{ script: string, value: string, previous?: unknown, renamedFrom?: string }} ScriptChange A package.json script apply adds, changes from `previous`, or renames from `renamedFrom`, whose value was `previous`.
@@ -2757,35 +2757,46 @@ async function planPackageScripts({
 }
 
 /**
+ * Where the `--init` remedy of an MCP pin warning runs from: `directory`, where the person ran the
+ * command; `config`, the absolute path of the recipe file they named, which the remedy passes so
+ * `--init` follows the recipe for the base skill (ADR-0026, Decision 1); and `byHand`, when running
+ * `--init` now would stop the apply the person is previewing, so the warning names the edit to make
+ * instead.
+ *
+ * @typedef {{ directory: string, config: string, byHand: boolean }} McpPinRemedy
+ */
+
+/**
  * A warning for each project MCP configuration that pins the Calavera MCP server to a release
  * earlier than this one, whose `apply_recipe` replaces the scripts this release keeps as the
  * person's, and for each one that exists but cannot be read, so that check cannot run (ADR-0025,
  * Decision 9). Each path, and each `--init` command, is written as it works from
- * `commandDirectory`, where the person ran the command; under apply-at-ancestor, the files lie in
- * the ancestor, the working directory now.
+ * `remedy.directory`; under apply-at-ancestor, the files lie in the ancestor, the working directory
+ * now.
  *
  * @param {unknown} recipe The recipe, whose package manager runs the `--init` command.
- * @param {string} [commandDirectory]
+ * @param {McpPinRemedy} remedy
  * @returns {Promise<ProjectInspectionFinding[]>}
  */
-async function earlierMcpPinFindings(recipe, commandDirectory = process.cwd()) {
+async function earlierMcpPinFindings(recipe, remedy) {
   const { pins, unreadable } = await earlierMcpPins(packageJson.version, mcpLaunchCommands());
   /** @param {string} path */
-  const shown = (path) => relative(commandDirectory, resolve(path));
+  const shown = (path) => relative(remedy.directory, resolve(path));
   const cd =
-    commandDirectory === process.cwd()
+    remedy.directory === process.cwd()
       ? ""
-      : `cd ${quoteShellToken(relative(commandDirectory, process.cwd()))} && `;
+      : `cd ${quoteShellToken(relative(remedy.directory, process.cwd()))} && `;
   return [
     ...pins.map((pin) => ({
       severity: /** @type {const} */ ("warning"),
       kind: "mcp-server-pin-earlier",
       path: pin.path,
       message: earlierMcpPinMessage(
-        pin,
+        remedy.byHand ? { ...pin, calaveraWritten: false } : pin,
         packageJson.version,
-        // --init writes the MCP configuration only for the harness it is given or asked for.
-        `${cd}${calaveraCommand(recipe, CONFIG_FILE, [], ["--init", "--mcp-harness", pin.harness])}`,
+        // --init writes the MCP configuration only for the harness it is given or asked for, and
+        // keeps --config whatever its value, as ADR-0026, Decision 4, does.
+        `${cd}${calaveraCommand(recipe, CONFIG_FILE, [], ["--init", "--mcp-harness", pin.harness, "--config", relative(process.cwd(), remedy.config)])}`,
         shown(pin.path),
       ),
     })),
@@ -2796,6 +2807,16 @@ async function earlierMcpPinFindings(recipe, commandDirectory = process.cwd()) {
       message: unreadableMcpConfigMessage(file, shown(file.path)),
     })),
   ];
+}
+
+/**
+ * The `--init` remedy of a run in the working directory, with the recipe at `config`.
+ *
+ * @param {string | undefined} config
+ * @returns {McpPinRemedy}
+ */
+function mcpPinRemedyHere(config) {
+  return { directory: process.cwd(), config: resolve(config ?? CONFIG_FILE), byHand: false };
 }
 
 /**
@@ -2974,7 +2995,9 @@ export async function inspectProject(recipe, options = {}) {
         })()
       : undefined);
   findings.push(...(packageScriptPlan?.findings ?? []));
-  findings.push(...(await earlierMcpPinFindings(recipe, options.commandDirectory)));
+  findings.push(
+    ...(await earlierMcpPinFindings(recipe, options.mcpPinRemedy ?? mcpPinRemedyHere(undefined))),
+  );
 
   // Inspection is read-only and does not resolve inputs, so a recipe that does not record
   // defaultBranch yet (#844) cannot plan the repository-controls files; say so instead of stopping.
@@ -3812,7 +3835,15 @@ async function applyRecipeHere(
     managedFilePlans,
     packageTestFindings: packageTestInspection,
     packageScriptPlan,
-    commandDirectory: applyOptions.commandOrigin?.directory,
+    mcpPinRemedy: {
+      directory: applyOptions.commandOrigin?.directory ?? process.cwd(),
+      config: applyOptions.commandOrigin?.config ?? resolve(applyOptions.config ?? CONFIG_FILE),
+      // Before an apply-at-ancestor, --init in the ancestor would make it a managed project, where
+      // apply-at-ancestor stops.
+      byHand:
+        applyOptions.dryRun === true &&
+        applyOptions.commandOrigin?.manifestChoice === "apply-at-ancestor",
+    },
   });
   const { scriptPlan, renames, classification } = packageScriptPlan;
   const { omittedScripts, omittedQualitySteps, earlierQualityValues } = scriptPlan;
@@ -7086,7 +7117,10 @@ export async function doctor(options, services = {}) {
   // can undo what this release does. Doctor reads no file while an eject transaction is pending,
   // because its rollback may still be changing these files.
   if (!pending) {
-    for (const { message } of await earlierMcpPinFindings(recipe)) {
+    for (const { message } of await earlierMcpPinFindings(
+      recipe,
+      mcpPinRemedyHere(options.config),
+    )) {
       issues.push({ level: "warning", check: "project", message });
     }
   }
