@@ -843,7 +843,9 @@ script replaces the `package.json` scripts a later release keeps as your own
 and drops their record. `apply --dry-run`, the
 apply summary, and `doctor` warn when a project MCP config pins a release
 earlier than the CLI that runs them, naming the file, the version, and how to
-update it.
+update it. They read only a regular file of at most 1 MiB inside the project,
+and never follow a link out of it. When such a file exists but cannot be read,
+they say so with the reason, such as `EACCES`, and print none of its text.
 
 Use the package manager declared by the target project's `package.json`.
 When configuring MCP manually, choose the matching command and put the first

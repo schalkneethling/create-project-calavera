@@ -5,17 +5,21 @@
 // scripts the person changed. No release can stop an earlier one from writing, so the dry run, the
 // apply summary, and `doctor` warn once, naming the pinned version and the file that pins it.
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
 
 import { parse as parseJsonc } from "jsonc-parser";
 import semver from "semver";
 import { parse as parseToml } from "smol-toml";
 
+import { isPathInside } from "./utils/fs.js";
 import { isPlainObject } from "./utils/guards.js";
 import { withoutBom } from "./utils/json-edit.js";
+import { repeatedKeyProblem } from "./utils/json-rewrite.js";
 import {
   calaveraMcpEntries,
+  findCalaveraCodexLines,
   isCalaveraMcpEntry,
+  isOpenCodeServerContainer,
   openCodeEntriesIn,
   openCodeMcpLocations,
   projectMcpConfigPath,
@@ -27,6 +31,8 @@ import {
  * @typedef {{ path: string, harness: PinnedHarness, version: string, calaveraWritten: boolean }} EarlierMcpPin
  *   `calaveraWritten` is true when the entry is one a Calavera release wrote, in a file `--init`
  *   rewrites, so `--init --mcp-harness <harness>` updates its pin.
+ * @typedef {{ path: string, reason: string }} UnreadableMcpConfig A file that exists but could
+ *   not be read, with why: an error code, or that it is larger than the cap.
  */
 
 /** The harnesses whose project MCP configuration `--init` writes, in the order `eject` reads them. */
@@ -35,31 +41,72 @@ const PIN = /^create-project-calavera@(.+)$/;
 // Far above any configuration --init writes, so a large or endless file is not read whole.
 const MAX_CONFIG_BYTES = 1024 * 1024;
 
+const LARGER_THAN_CAP = "larger than 1 MiB";
+
 /**
- * The text of a regular file of at most `MAX_CONFIG_BYTES`, or undefined. The file is opened
- * without blocking and checked before it is read, so a named pipe or a device in its place cannot
- * hang the dry run or `doctor`, as `eject` checks before it reads these files.
+ * The code of a file system error, such as `EACCES`, which names the failure without any text from
+ * the file.
+ *
+ * @param {unknown} error
+ */
+function errorCode(error) {
+  const code =
+    isPlainObject(error) || error instanceof Error ? Reflect.get(error, "code") : undefined;
+  return typeof code === "string" && /^E[A-Z0-9]+$/.test(code) ? code : "an unexpected error";
+}
+
+/**
+ * The text of the regular file at `path`, read only when it stays inside the project, as
+ * `--init` writes only there (review of PR #1446). A missing file, a link that leads nowhere or out
+ * of the project, and anything that is not a regular file, such as a folder, a named pipe, or a
+ * device, are skipped without being opened. The file is opened without following a link and
+ * without blocking, checked to be the file just examined, and read up to `MAX_CONFIG_BYTES`, a cap
+ * that holds while it reads, so a file that grows cannot be read whole. A file that cannot be read,
+ * or is larger than the cap, is `unreadable`.
  *
  * @param {string} path
- * @returns {Promise<string | undefined>}
+ * @param {string} projectRoot The project directory, with every link resolved.
+ * @returns {Promise<{ text: string } | { unreadable: string } | undefined>}
  */
-async function readConfigText(path) {
-  /** @type {import("node:fs/promises").FileHandle} */
+async function readConfigText(path, projectRoot) {
+  let real;
+  try {
+    real = await realpath(path);
+  } catch (error) {
+    const code = errorCode(error);
+    return code === "ENOENT" || code === "ENOTDIR" ? undefined : { unreadable: code };
+  }
+  if (!isPathInside(projectRoot, real)) return undefined;
+
+  /** @type {import("node:fs/promises").FileHandle | undefined} */
   let handle;
   try {
-    handle = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-  } catch {
-    return undefined;
-  }
-  try {
-    const stats = await handle.stat();
-    return stats.isFile() && stats.size <= MAX_CONFIG_BYTES
-      ? await handle.readFile("utf8")
-      : undefined;
-  } catch {
-    return undefined;
+    const examined = await lstat(real);
+    if (!examined.isFile()) return undefined;
+    handle = await open(
+      real,
+      constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0),
+    );
+    const opened = await handle.stat();
+    // Replaced since it was examined, by a link or by anything else.
+    if (!opened.isFile() || opened.dev !== examined.dev || opened.ino !== examined.ino) {
+      return undefined;
+    }
+    if (opened.size > MAX_CONFIG_BYTES) return { unreadable: LARGER_THAN_CAP };
+    const buffer = Buffer.alloc(MAX_CONFIG_BYTES + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    return length > MAX_CONFIG_BYTES
+      ? { unreadable: LARGER_THAN_CAP }
+      : { text: buffer.toString("utf8", 0, length) };
+  } catch (error) {
+    return { unreadable: errorCode(error) };
   } finally {
-    await handle.close();
+    await handle?.close();
   }
 }
 
@@ -68,8 +115,11 @@ async function readConfigText(path) {
  * as `--init` reads the file: `.mcp.json` and `.cursor/mcp.json` as JSON under `mcpServers`,
  * `opencode.json` as JSON or, as OpenCode allows, with comments, under `mcp.servers` or, as 6.2.1
  * and earlier wrote it, directly under `mcp`, and `.codex/config.toml` as TOML under
- * `mcp_servers`. A file that does not parse holds none. `--init` does not rewrite an
- * `opencode.json` with comments, so no entry there counts as one it updates.
+ * `mcp_servers`. A file that does not parse holds none. An entry counts as one `--init` updates
+ * only where `--init` would rewrite it: not in a JSON file with a repeated key, not in an
+ * `opencode.json` with comments, a repeated key, an edited `calavera` entry beside it, or an
+ * `mcp.servers` that is not an object of servers, and in `.codex/config.toml` only when its table
+ * holds exactly the lines a release wrote (`findCalaveraCodexLines`).
  *
  * @param {PinnedHarness} harness
  * @param {string} text
@@ -84,12 +134,23 @@ function calaveraEntries(harness, text, launches) {
       : [];
   try {
     if (harness === "codex") {
-      return entryIn(parseToml(text).mcp_servers, calaveraMcpEntries(harness, launches));
+      const entries = calaveraMcpEntries(harness, launches);
+      return entryIn(parseToml(text).mcp_servers, entries).map(({ entry, calaveraWritten }) => ({
+        entry,
+        calaveraWritten:
+          calaveraWritten && findCalaveraCodexLines(text.split("\n"), entry, entries) !== undefined,
+      }));
     }
     if (harness !== "opencode") {
       const config = JSON.parse(withoutBom(text));
+      const repeated = repeatedKeyProblem(withoutBom(text)) !== undefined;
       return isPlainObject(config)
-        ? entryIn(config.mcpServers, calaveraMcpEntries(harness, launches))
+        ? entryIn(config.mcpServers, calaveraMcpEntries(harness, launches)).map(
+            ({ entry, calaveraWritten }) => ({
+              entry,
+              calaveraWritten: calaveraWritten && !repeated,
+            }),
+          )
         : [];
     }
   } catch {
@@ -108,10 +169,20 @@ function calaveraEntries(harness, text, launches) {
   } catch {
     commented = true;
   }
-  return openCodeEntriesIn(config, openCodeMcpLocations(launches)).map(({ location, entry }) => ({
-    entry,
-    calaveraWritten: !commented && isCalaveraMcpEntry(entry, location.entries),
-  }));
+  const found = openCodeEntriesIn(config, openCodeMcpLocations(launches)).map(
+    ({ location, entry }) => ({ entry, written: isCalaveraMcpEntry(entry, location.entries) }),
+  );
+  const rewrites =
+    !commented &&
+    repeatedKeyProblem(withoutBom(text)) === undefined &&
+    found.every(({ written }) => written) &&
+    !(
+      isPlainObject(config) &&
+      isPlainObject(config.mcp) &&
+      Object.hasOwn(config.mcp, "servers") &&
+      !isOpenCodeServerContainer(config.mcp.servers)
+    );
+  return found.map(({ entry }) => ({ entry, calaveraWritten: rewrites }));
 }
 
 /**
@@ -134,36 +205,50 @@ function pinnedVersions(entry) {
 
 /**
  * The project MCP configuration files that pin the Calavera MCP server to a release earlier than
- * `version`, each with the earliest version it pins. A file that is missing, is not a regular file,
- * cannot be read, or does not parse pins nothing here; `--init` and `eject` report such files.
+ * `version`, each with the earliest version it pins, and the files that exist but could not be
+ * read. A file that is missing, is not a regular file, lies outside the project, does not parse,
+ * or cannot be evaluated, such as one nested too deep, pins nothing here, so no file can stop a
+ * run; `--init` and `eject` report such files.
  *
  * @param {string} version The release running now.
  * @param {McpLaunchCommand[]} launches The launch command for each supported package manager.
- * @returns {Promise<EarlierMcpPin[]>}
+ * @returns {Promise<{ pins: EarlierMcpPin[], unreadable: UnreadableMcpConfig[] }>}
  */
 export async function earlierMcpPins(version, launches) {
   /** @type {EarlierMcpPin[]} */
   const pins = [];
+  /** @type {UnreadableMcpConfig[]} */
+  const unreadable = [];
+  const projectRoot = await realpath(".");
   for (const harness of HARNESSES) {
     const path = /** @type {string} */ (projectMcpConfigPath(harness));
-    const text = await readConfigText(path);
-    if (text === undefined) continue;
-    const [earliest] = calaveraEntries(harness, text, launches)
-      .flatMap(({ entry, calaveraWritten }) =>
-        pinnedVersions(entry).map((pinned) => ({ pinned, calaveraWritten })),
-      )
-      .filter(({ pinned }) => semver.lt(pinned, version))
-      .sort((a, b) => semver.compare(a.pinned, b.pinned));
-    if (earliest !== undefined) {
-      pins.push({
-        path,
-        harness,
-        version: earliest.pinned,
-        calaveraWritten: earliest.calaveraWritten,
-      });
+    const read = await readConfigText(path, projectRoot);
+    if (read === undefined) continue;
+    if ("unreadable" in read) {
+      unreadable.push({ path, reason: read.unreadable });
+      continue;
+    }
+    try {
+      const [earliest] = calaveraEntries(harness, read.text, launches)
+        .flatMap(({ entry, calaveraWritten }) =>
+          pinnedVersions(entry).map((pinned) => ({ pinned, calaveraWritten })),
+        )
+        .filter(({ pinned }) => semver.lt(pinned, version))
+        .sort((a, b) => semver.compare(a.pinned, b.pinned));
+      if (earliest !== undefined) {
+        pins.push({
+          path,
+          harness,
+          version: earliest.pinned,
+          calaveraWritten: earliest.calaveraWritten,
+        });
+      }
+    } catch {
+      // A file that cannot be evaluated, such as one nested deeper than a parser can walk, is
+      // skipped like one that does not parse (review of PR #1446).
     }
   }
-  return pins;
+  return { pins, unreadable };
 }
 
 /**
@@ -172,11 +257,23 @@ export async function earlierMcpPins(version, launches) {
  *
  * @param {EarlierMcpPin} pin
  * @param {string} version The release running now.
- * @param {string} initCommand `--init --mcp-harness <harness>` for the pin's harness.
+ * @param {string} initCommand `--init --mcp-harness <harness>` for the pin's harness, as it runs
+ *   from where the person ran the command.
+ * @param {string} shownPath The file's path from where the person ran the command.
  */
-export function earlierMcpPinMessage(pin, version, initCommand) {
+export function earlierMcpPinMessage(pin, version, initCommand, shownPath) {
   const remedy = pin.calaveraWritten
     ? `To update the pin to ${version}, run: ${initCommand}`
     : `Change create-project-calavera@${pin.version} in that entry to create-project-calavera@${version}.`;
-  return `${pin.path} pins the Calavera MCP server to create-project-calavera@${pin.version}, earlier than this release, ${version}. An agent that applies a recipe through that server runs ${pin.version}, which can undo what this release does, such as keeping the package.json scripts you changed. ${remedy}`;
+  return `${shownPath} pins the Calavera MCP server to create-project-calavera@${pin.version}, earlier than this release, ${version}. An agent that applies a recipe through that server runs ${pin.version}, which can undo what this release does, such as keeping the package.json scripts you changed. ${remedy}`;
+}
+
+/**
+ * The warning for a file that could not be read, without any of its text.
+ *
+ * @param {UnreadableMcpConfig} file
+ * @param {string} shownPath The file's path from where the person ran the command.
+ */
+export function unreadableMcpConfigMessage(file, shownPath) {
+  return `Calavera could not read ${shownPath} (${file.reason}), so it cannot tell whether that file pins the Calavera MCP server to a release earlier than this one.`;
 }

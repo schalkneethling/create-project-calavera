@@ -502,7 +502,7 @@ const CODEX_TABLE_HEADER = "[mcp_servers.calavera]";
  * @param {unknown[]} entries From `calaveraMcpEntries`.
  * @returns {{ start: number, end: number } | undefined} `end` is exclusive.
  */
-function findCalaveraCodexLines(lines, entry, entries) {
+export function findCalaveraCodexLines(lines, entry, entries) {
   if (!isCalaveraMcpEntry(entry, entries)) return undefined;
   const range = findTomlTableRange(lines.join("\n"), CODEX_TABLE_HEADER);
   if (range === undefined) return undefined;

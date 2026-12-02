@@ -4,6 +4,8 @@
 // file that pins it. Each test runs the real CLI or the MCP tools.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -17,7 +19,7 @@ import {
   createMcpServersJsonConfig,
   createOpenCodeMcpJsonConfig,
 } from "../src/utils/mcp-config.js";
-import { createTemporaryFixture } from "./vite-plus-fixtures.mjs";
+import { createTemporaryFixture, plainViteManifest } from "./vite-plus-fixtures.mjs";
 
 const execFileAsync = promisify(execFile);
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -146,13 +148,32 @@ test("opencode.json's earlier layout, with calavera directly under mcp, is read 
   };
   await inProject({ "opencode.json": json(earlierLayout) }, async () => {
     const inspection = await callMcpTool("inspect_project", { recipe });
-    // 6.2.1 wrote this layout without `enabled`, so the entry is not one a release wrote as it is;
-    // the remedy names the pin to change either way.
-    assert.equal(pinFindings(inspection.findings).length, 1);
-    assert.ok(
-      pinFindings(inspection.findings)[0].message.startsWith(
-        `opencode.json pins the Calavera MCP server to create-project-calavera@6.2.1, earlier than this release, ${version}.`,
-      ),
+    // Releases 2.2.0 to 6.2.1 wrote this layout with `enabled: true`, so an entry without it is
+    // not one a release wrote, and the remedy names the pin to change.
+    assert.deepEqual(
+      pinFindings(inspection.findings).map(({ message }) => message),
+      [warning("opencode.json", "6.2.1", false)],
+    );
+  });
+});
+
+test("opencode.json's earlier layout as 2.2.0 to 6.2.1 wrote it, with enabled, gets the --init remedy", async () => {
+  // createEarlierOpenCodeMcpEntry: --init moves this entry to mcp.servers (ADR-0022, Decision 8).
+  const written = {
+    $schema: "https://opencode.ai/config.json",
+    mcp: {
+      calavera: {
+        type: "local",
+        command: ["npx", ...launch("6.2.1").args],
+        enabled: true,
+      },
+    },
+  };
+  await inProject({ "opencode.json": json(written) }, async () => {
+    const inspection = await callMcpTool("inspect_project", { recipe });
+    assert.deepEqual(
+      pinFindings(inspection.findings).map(({ message }) => message),
+      [warning("opencode.json", "6.2.1")],
     );
   });
 });
@@ -168,6 +189,16 @@ for (const [name, path, text] of /** @type {const} */ ([
     "an opencode.json with comments, which --init does not rewrite",
     "opencode.json",
     `// mine\n${harnessFiles["opencode.json"]("6.2.1")}`,
+  ],
+  [
+    "a .mcp.json with a repeated key, which --init leaves unchanged",
+    ".mcp.json",
+    `{"mcpServers":{"calavera":{"command":"mine"},"calavera":${JSON.stringify(launch("6.2.1"))}}}\n`,
+  ],
+  [
+    "a Codex table written in another layout, which --init does not rewrite",
+    ".codex/config.toml",
+    `mcp_servers.calavera.command = "npx"\nmcp_servers.calavera.args = ${JSON.stringify(launch("6.2.1").args).replaceAll(",", ", ")}\n`,
   ],
 ])) {
   test(`for ${name}, the warning names the pin to change instead of --init`, async () => {
@@ -240,3 +271,193 @@ for (const [name, files] of /** @type {const} */ ([
     });
   });
 }
+
+/** Brackets nested `depth` deep, which a recursive parser or JSON.stringify cannot walk. */
+const nested = (/** @type {number} */ depth) => `${"[".repeat(depth)}${"]".repeat(depth)}`;
+
+// Review of PR #1446: no configuration file can stop a run, so a file nested too deep to evaluate
+// is skipped like one that does not parse.
+for (const [path, text] of Object.entries({
+  ".mcp.json": `{"mcpServers":{"calavera":{"command":"npx","args":${JSON.stringify(launch("6.2.1").args)},"x":${nested(5000)}}}}\n`,
+  ".cursor/mcp.json": `{"mcpServers":{"calavera":{"type":"stdio","command":"npx","args":${JSON.stringify(launch("6.2.1").args)},"x":${nested(5000)}}}}\n`,
+  "opencode.json": `${nested(5000)}\n`,
+  ".codex/config.toml": `[mcp_servers.calavera]\ncommand = "npx"\nargs = ${JSON.stringify(launch("6.2.1").args)}\nx = ${nested(5000)}\n`,
+})) {
+  test(`a ${path} nested 5,000 deep stops neither the dry run, apply, doctor, nor the MCP tools`, async () => {
+    await inProject({ [path]: text }, async () => {
+      JSON.parse(await cli(["apply", "--dry-run", "--json"]));
+      await callMcpTool("inspect_project", { recipe });
+      await callMcpTool("dry_run_apply", { recipe });
+      await execFileAsync(process.execPath, [cliPath, "doctor", "--json"]);
+      await cli(["apply", "--no-install", "--yes"]);
+    });
+  });
+}
+
+test("an opencode.json whose calavera entry is nested 5,000 deep is skipped too", async () => {
+  const text = `{"mcp":{"servers":{"calavera":{"type":"local","command":${JSON.stringify(["npx", ...launch("6.2.1").args])},"x":${nested(5000)}}}}}\n`;
+  await inProject({ "opencode.json": text }, async () => {
+    const dryRun = JSON.parse(await cli(["apply", "--dry-run", "--json"]));
+    assert.deepEqual(pinFindings(dryRun.projectInspection.findings), []);
+  });
+});
+
+/**
+ * Runs `callback` in `sub/`, a folder with the recipe and no package.json, below a plain Vite
+ * project that holds `files`.
+ *
+ * @param {Record<string, string>} files
+ * @param {(root: string) => Promise<void>} callback
+ */
+async function belowAnAncestor(files, callback) {
+  await using fixture = await createTemporaryFixture("mcp-pin-ancestor", {
+    "package.json": json(plainViteManifest),
+    "sub/calavera.config.json": json(recipe),
+    ...files,
+  });
+  await mkdir(`${fixture.root}/.git`);
+  const originalDirectory = process.cwd();
+  process.chdir(`${fixture.root}/sub`);
+  try {
+    await callback(fixture.root);
+  } finally {
+    process.chdir(originalDirectory);
+  }
+}
+
+/**
+ * Runs a printed `--init` command as printed, from the working directory, through this
+ * repository's CLI instead of the published package.
+ *
+ * @param {string} command
+ */
+async function runPrinted(command) {
+  assert.match(command, /npm create project-calavera -- --init /);
+  return execFileAsync("sh", [
+    "-c",
+    command.replace("npm create project-calavera --", `"${process.execPath}" "${cliPath}"`),
+  ]);
+}
+
+/** The remedy a pin warning prints, after its "run: ". @param {string} message */
+const printedRemedy = (message) => message.slice(message.indexOf("run: ") + "run: ".length);
+
+// Review of PR #1446: the --init remedy runs as printed under apply-at-ancestor, in the dry run
+// and after a completed apply, because the file that pins lies in the ancestor.
+for (const dryRun of [true, false]) {
+  test(`under apply-at-ancestor, the ${dryRun ? "dry run's" : "completed apply's"} --init remedy runs as printed and updates the ancestor's pin`, async () => {
+    await belowAnAncestor({ ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async (root) => {
+      const result = JSON.parse(
+        await cli([
+          "apply",
+          dryRun ? "--dry-run" : "--no-install",
+          ...(dryRun ? [] : ["--yes"]),
+          "--json",
+          "--manifest-choice",
+          "apply-at-ancestor",
+        ]),
+      );
+      const [finding] = pinFindings(result.projectInspection.findings);
+      assert.ok(
+        finding?.message.startsWith("../.mcp.json pins the Calavera MCP server"),
+        finding?.message,
+      );
+      const command = printedRemedy(finding.message);
+      assert.equal(
+        command,
+        "cd .. && npm create project-calavera -- --init --mcp-harness claude-code",
+      );
+
+      await runPrinted(command);
+      assert.match(
+        await readFile(`${root}/.mcp.json`, "utf8"),
+        new RegExp(`create-project-calavera@${version.replaceAll(".", "\\.")}"`),
+      );
+    });
+  });
+}
+
+// Review of PR #1446: the reader does not follow a link out of the project, so neither a file there
+// nor a device is read, and --init, which refuses such a link, is not offered.
+for (const [name, setup] of /** @type {const} */ ([
+  [
+    "a .mcp.json linked to a file outside the project",
+    async (/** @type {string} */ outside) => {
+      await writeFile(join(outside, "mcp.json"), harnessFiles[".mcp.json"]("6.2.1"));
+      await symlink(join(outside, "mcp.json"), ".mcp.json");
+    },
+  ],
+  [
+    "a .cursor folder linked to a folder outside the project",
+    async (/** @type {string} */ outside) => {
+      await writeFile(join(outside, "mcp.json"), harnessFiles[".cursor/mcp.json"]("6.2.1"));
+      await symlink(outside, ".cursor");
+    },
+  ],
+  ["a .mcp.json linked to a device", async () => symlink("/dev/zero", ".mcp.json")],
+])) {
+  test(`nothing is read through ${name}`, async () => {
+    await using outside = await createTemporaryFixture("mcp-pin-outside", {});
+    await inProject({}, async () => {
+      await setup(outside.root);
+      const dryRun = JSON.parse(await cli(["apply", "--dry-run", "--json"]));
+      assert.deepEqual(pinFindings(dryRun.projectInspection.findings), []);
+      assert.deepEqual(unreadableFindings(dryRun.projectInspection.findings), []);
+    });
+  });
+}
+
+test("a .mcp.json linked to a file inside the project is read", async () => {
+  await inProject({ "config/mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async () => {
+    await symlink("config/mcp.json", ".mcp.json");
+    const inspection = await callMcpTool("inspect_project", { recipe });
+    assert.deepEqual(
+      pinFindings(inspection.findings).map(({ message }) => message),
+      [warning(".mcp.json", "6.2.1")],
+    );
+  });
+});
+
+/** @param {{ kind: string }[]} findings */
+const unreadableFindings = (findings) =>
+  findings.filter(({ kind }) => kind === "mcp-server-config-unreadable");
+
+// Review of PR #1446: a configuration file that cannot be read is named once, without its text.
+test("a configuration file that cannot be read is named once, in the dry run, the apply summary, and doctor", async () => {
+  if (process.getuid?.() === 0) return;
+  await inProject({ ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async () => {
+    await chmod(".mcp.json", 0);
+    const expected =
+      "Calavera could not read .mcp.json (EACCES), so it cannot tell whether that file pins the Calavera MCP server to a release earlier than this one.";
+
+    const dryRun = JSON.parse(await cli(["apply", "--dry-run", "--json"]));
+    assert.deepEqual(
+      unreadableFindings(dryRun.projectInspection.findings).map(({ severity, message }) => ({
+        severity,
+        message,
+      })),
+      [{ severity: "warning", message: expected }],
+    );
+    const count = (/** @type {string} */ output) =>
+      output.split("\n").filter((line) => line.includes(expected)).length;
+    assert.equal(count(await cli(["apply", "--dry-run"])), 1);
+    assert.equal(count(await cli(["apply", "--no-install", "--yes"])), 1);
+    const doctor = await execFileAsync(process.execPath, [cliPath, "doctor"]);
+    assert.equal(count(`${doctor.stdout}${doctor.stderr}`), 1);
+  });
+});
+
+// Review of PR #1446: the 1 MiB cap holds while reading, not only when the file is opened.
+test("a .mcp.json over 1 MiB is not read, even with a pin at its start", async () => {
+  const large = `${harnessFiles[".mcp.json"]("6.2.1").trimEnd()}${" ".repeat(1024 * 1024)}\n`;
+  await inProject({ ".mcp.json": large }, async () => {
+    const inspection = await callMcpTool("inspect_project", { recipe });
+    assert.deepEqual(pinFindings(inspection.findings), []);
+    assert.deepEqual(
+      unreadableFindings(inspection.findings).map(({ message }) => message),
+      [
+        "Calavera could not read .mcp.json (larger than 1 MiB), so it cannot tell whether that file pins the Calavera MCP server to a release earlier than this one.",
+      ],
+    );
+  });
+});

@@ -58,6 +58,7 @@ const FINDINGS_IN_PROJECT_GROUP = new Set([
 const FINDINGS_IN_APPLY_SUMMARY = new Set([
   "project-owned-package-script",
   "mcp-server-pin-earlier",
+  "mcp-server-config-unreadable",
 ]);
 
 /**
@@ -169,7 +170,7 @@ function projectLines(result) {
  * The inspection findings a completed apply prints, although the dry run already showed them: the
  * line that names each script apply kept as the person's, with the command that hands it back
  * (ADR-0025, Decision 6), and the warning that the MCP configuration pins an earlier release
- * (Decision 9). The apply summary and `init --apply` both print them.
+ * (Decision 9), or that one cannot be read. The apply summary and `init --apply` both print them.
  *
  * @param {ApplyResult} result
  * @returns {SummaryLine[]}
