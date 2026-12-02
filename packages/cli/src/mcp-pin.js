@@ -5,7 +5,7 @@
 // scripts the person changed. No release can stop an earlier one from writing, so the dry run, the
 // apply summary, and `doctor` warn once, naming the pinned version and the file that pins it.
 import { constants } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { open, realpath } from "node:fs/promises";
 
 import { parse as parseJsonc } from "jsonc-parser";
 import semver from "semver";
@@ -57,12 +57,14 @@ function errorCode(error) {
 
 /**
  * The text of the regular file at `path`, read only when it stays inside the project, as
- * `--init` writes only there (review of PR #1446). A missing file, a link that leads nowhere or out
- * of the project, and anything that is not a regular file, such as a folder, a named pipe, or a
- * device, are skipped without being opened. The file is opened without following a link and
- * without blocking, checked to be the file just examined, and read up to `MAX_CONFIG_BYTES`, a cap
- * that holds while it reads, so a file that grows cannot be read whole. A file that cannot be read,
- * or is larger than the cap, is `unreadable`.
+ * `--init` writes only there (review of PR #1446). A missing file and a link that leads nowhere or
+ * out of the project are skipped without being opened. The resolved path is opened without
+ * following a link and without blocking, and the opened file itself is checked, so nothing can
+ * replace it between a check and the read: anything that is not a regular file, such as a folder,
+ * a named pipe, or a device, and a link put in its place since the path was resolved, are skipped
+ * without being read. A regular file is read up to `MAX_CONFIG_BYTES`, a cap that holds while it
+ * reads, so a file that grows cannot be read whole. A file that cannot be read, or is larger than
+ * the cap, is `unreadable`.
  *
  * @param {string} path
  * @param {string} projectRoot The project directory, with every link resolved.
@@ -81,17 +83,19 @@ async function readConfigText(path, projectRoot) {
   /** @type {import("node:fs/promises").FileHandle | undefined} */
   let handle;
   try {
-    const examined = await lstat(real);
-    if (!examined.isFile()) return undefined;
-    handle = await open(
-      real,
-      constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0),
-    );
-    const opened = await handle.stat();
-    // Replaced since it was examined, by a link or by anything else.
-    if (!opened.isFile() || opened.dev !== examined.dev || opened.ino !== examined.ino) {
-      return undefined;
+    try {
+      handle = await open(
+        real,
+        constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0),
+      );
+    } catch (error) {
+      // ELOOP: a link was put in its place after realpath, which a link is never followed past.
+      const code = errorCode(error);
+      if (code === "ELOOP" || code === "ENOENT") return undefined;
+      throw error;
     }
+    const opened = await handle.stat();
+    if (!opened.isFile()) return undefined;
     if (opened.size > MAX_CONFIG_BYTES) return { unreadable: LARGER_THAN_CAP };
     const buffer = Buffer.alloc(MAX_CONFIG_BYTES + 1);
     let length = 0;
