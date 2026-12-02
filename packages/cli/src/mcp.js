@@ -73,12 +73,24 @@ const reownManagedFilesSchema = z
   .optional()
   .describe(recipeToolInputDescriptions.reownManagedFiles);
 
+/** The dry run a refusal of the apply plan, or of a planned artifact version, names (ADR-0024). */
+const DRY_RUN_TOOL = "dry_run_apply";
+
 const toolAnnotations = {
   read: {
     readOnlyHint: true,
     destructiveHint: false,
     idempotentHint: true,
     openWorldHint: false,
+  },
+  // ADR-0024, Decision 6 (owner decision of 2026-12-01 on #613): the dry run writes one file, the
+  // apply plan, when the recipe selects an artifact, and replaces it, so it is not read-only and
+  // not idempotent, but it destroys nothing. It resolves unlocked artifacts from the registry.
+  dryRun: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: true,
   },
   // #1052: reads the project like `read`, but a call with `checkUpdates` contacts the npm registry
   // (ADR-0018 Decision 3).
@@ -101,7 +113,7 @@ const toolAnnotations = {
  *   description: string,
  *   inputSchema: z.ZodObject,
  *   outputSchema?: z.ZodObject,
- *   annotations: typeof toolAnnotations.read | typeof toolAnnotations.readRegistry | typeof toolAnnotations.apply,
+ *   annotations: typeof toolAnnotations.read | typeof toolAnnotations.dryRun | typeof toolAnnotations.readRegistry | typeof toolAnnotations.apply,
  * }} ToolConfig
  */
 
@@ -202,9 +214,15 @@ const toolConfigs = {
           .describe(
             "Selected artifacts without a lock entry, which apply installs and locks before it applies the recipe.",
           ),
+        planPath: z
+          .string()
+          .optional()
+          .describe(
+            "The absolute path of .calavera/apply-plan.json, the one file the dry run wrote, which records the artifact versions apply_recipe installs; present only when the recipe selects an artifact.",
+          ),
       }),
     }),
-    annotations: toolAnnotations.read,
+    annotations: toolAnnotations.dryRun,
   },
   artifact_status: {
     description: recipeToolDescriptions.artifact_status,
@@ -375,25 +393,32 @@ async function explainRecipeTool(args) {
 async function dryRunApplyTool(args, artifactServices) {
   const recipe = assertRecipeInput(args.recipe);
   const writeConfig = args.writeConfig !== false;
+  const result = await applyRecipeObject(
+    recipe,
+    {
+      dryRun: true,
+      json: true,
+      noInstall: true,
+      assumeYes: true,
+      packageManager: /** @type {PackageManager | undefined} */ (args.packageManager),
+      reownManagedFiles: optionalReownManagedFiles(args.reownManagedFiles),
+      manifestChoice: optionalManifestChoice(args.manifestChoice),
+      config: await projectConfigPath(args.config),
+      writeConfig,
+      applyPlan: true,
+      approvalDryRun: DRY_RUN_TOOL,
+    },
+    artifactServices,
+  );
 
   return {
+    // ADR-0024, Decision 6: the plan records the last dry run, not necessarily the one the user
+    // reviewed, so the text says which versions apply_recipe installs.
     approvalBoundary:
-      "Review this dry-run result with the user before calling apply_recipe. No files were changed.",
-    result: await applyRecipeObject(
-      recipe,
-      {
-        dryRun: true,
-        json: true,
-        noInstall: true,
-        assumeYes: true,
-        packageManager: /** @type {PackageManager | undefined} */ (args.packageManager),
-        reownManagedFiles: optionalReownManagedFiles(args.reownManagedFiles),
-        manifestChoice: optionalManifestChoice(args.manifestChoice),
-        config: await projectConfigPath(args.config),
-        writeConfig,
-      },
-      artifactServices,
-    ),
+      result.planPath === undefined
+        ? "Review this dry-run result with the user before calling apply_recipe. No files were changed."
+        : `Review this dry-run result with the user before calling apply_recipe. The dry run wrote only ${result.planPath}, which records the artifact versions it resolved. apply_recipe installs exactly the artifact versions the last dry run recorded, which are this result's unless a later dry run replaced the plan, or stops and asks for a new dry run when the recipe or the artifact lock changed since then.`,
+    result,
   };
 }
 
@@ -433,6 +458,8 @@ async function applyRecipeTool(args, artifactServices) {
       manifestChoice: optionalManifestChoice(args.manifestChoice),
       config,
       writeConfig,
+      applyPlan: true,
+      approvalDryRun: DRY_RUN_TOOL,
     },
     artifactServices,
   );

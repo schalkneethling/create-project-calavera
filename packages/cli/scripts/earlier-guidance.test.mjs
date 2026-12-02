@@ -272,15 +272,19 @@ async function inDirectory(directory, callback) {
 }
 
 test("Given a Vite+ project whose AGENTS.md is an earlier template, when --init runs, then vp fmt --check passes for it", async () => {
-  // The first release wrote no blank line after the marker, so vp fmt --check rejects its text.
-  const { id } = olderGuidanceEpochs[olderGuidanceEpochs.length - 1];
+  // Earlier releases wrote no blank line after the marker, so vp fmt --check rejects their text.
+  // The newest such template is used, because a newer one, such as 6.1.0, passes the check, and the
+  // test needs one that fails it.
   await using project = await copyReleaseFixture("library");
-  await writeFile(join(project.root, "AGENTS.md"), await guidanceText(id));
-  assert.notEqual(
-    vpFmt(project.root, ["--check", "AGENTS.md"]).status,
-    0,
-    "the earlier template must fail the check, or this test proves nothing",
-  );
+  let rejected;
+  for (const { id } of [...olderGuidanceEpochs].reverse()) {
+    await writeFile(join(project.root, "AGENTS.md"), await guidanceText(id));
+    if (vpFmt(project.root, ["--check", "AGENTS.md"]).status !== 0) {
+      rejected = id;
+      break;
+    }
+  }
+  assert.ok(rejected, "an earlier template must fail the check, or this test proves nothing");
 
   await inDirectory(project.root, () =>
     agentBootstrap({ ...bootstrapOptions, packageManager: "pnpm", assumeYes: true }),

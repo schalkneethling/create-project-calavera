@@ -119,7 +119,7 @@ const dispatcherSummary =
 
 /** The artifact cache block's lines, as the summary quotes them. */
 const cacheLines =
-  '".calavera/cache/", ".calavera/artifact-transaction.lock", ".calavera/artifact-transaction.lock.*.tmp", ".calavera/artifact-transaction.lock.*.takeover"';
+  '".calavera/cache/", ".calavera/artifact-transaction.lock", ".calavera/artifact-transaction.lock.*.tmp", ".calavera/artifact-transaction.lock.*.takeover", ".calavera/apply-plan.json", ".calavera/apply-plan.json.*.tmp"';
 
 const notes = [
   "Notes:",

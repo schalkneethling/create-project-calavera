@@ -22,7 +22,11 @@ import { aiArtifactOutputPaths } from "../src/ai/artifacts.js";
 import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { callMcpTool } from "../src/mcp.js";
 import { aiArtifactRecipeItems, buildRecipe, validateRecipe } from "../src/recipe.js";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import {
+  assertOnlyApplyPlanWritten,
+  expectedApplyPlan,
+  snapshotDirectory,
+} from "./project-snapshot.mjs";
 
 const execFileAsync = promisify(execFile);
 const artifactPackagesRoot = fileURLToPath(new URL("../../artifacts/", import.meta.url));
@@ -288,7 +292,21 @@ test("a first apply of a Composer-built recipe with artifacts installs them thro
       new RegExp(`^ {2}Would lock ${id} ${escapeRegExp(packed.version)}( and write[ :]|; )`, "m"),
     );
   }
-  assert.deepEqual(await snapshotDirectory(projectDirectory), before, "the dry run wrote files");
+  // ADR-0024, Decision 8: the recipe selects artifacts, so the dry run writes the apply plan, with
+  // the recipe's hash, no lock, and the packed versions it resolved, and nothing else.
+  await assertOnlyApplyPlanWritten(
+    before,
+    await snapshotDirectory(projectDirectory),
+    expectedApplyPlan({
+      recipe,
+      artifacts: ids.map((id) => {
+        const packed = packedArtifacts.get(id);
+        assert.ok(packed);
+        return { id, version: packed.version, tag: "latest", integrity: packed.integrity };
+      }),
+    }),
+    projectDirectory,
+  );
 
   const applied = await runCli(["apply", "--yes", "--no-install"]);
   for (const id of ids) {
@@ -324,7 +342,15 @@ test("a first apply of a Composer-built recipe with artifacts installs them thro
       preview.result.autoInstalledArtifacts.map(({ id, version }) => ({ id, version })),
       ids.map((id) => ({ id, version: packedArtifacts.get(id)?.version })),
     );
-    assert.deepEqual(await snapshotDirectory(), before, "dry_run_apply wrote files");
+    // ADR-0024, Decision 8: the apply plan is the dry run's only write.
+    await assertOnlyApplyPlanWritten(
+      before,
+      await snapshotDirectory(),
+      expectedApplyPlan({
+        recipe: preview.result.recipe,
+        artifacts: preview.result.autoInstalledArtifacts,
+      }),
+    );
 
     const applied = await callMcpTool(
       "apply_recipe",

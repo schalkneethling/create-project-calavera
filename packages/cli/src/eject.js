@@ -114,13 +114,18 @@ import {
 // Decision 7). Apply removes only the old copies of locked packages that releases before #988 left
 // here (ADR-0017, Amendment 4).
 import { STAGING_ROOT } from "./staging-leftovers.js";
+import { APPLY_PLAN_PATH, isTemporaryPlanName } from "./apply-plan.js";
 
 const CALAVERA_ROOT = ".calavera";
 // The folder that holds the MCP setup notes. `eject` removes it once removing the notes has left
 // it empty (ADR-0017, Decision 2).
 const MCP_NOTES_ROOT = dirname(AGENT_BOOTSTRAP_MCP_FILE);
 
-/** The entries of `.calavera/` that belong to the footprint; any other entry is the person's. */
+/**
+ * The entries of `.calavera/` that belong to the footprint; any other entry is the person's. The
+ * temporary files a dry run writes the apply plan through belong to it too (ADR-0024), by the
+ * pattern their names follow.
+ */
 const CALAVERA_ENTRIES = new Set(
   [
     STATE_PATH,
@@ -130,17 +135,19 @@ const CALAVERA_ENTRIES = new Set(
     STAGING_ROOT,
     TRANSACTION_ROOT,
     TRANSACTION_PATH,
+    APPLY_PLAN_PATH,
   ].map((path) => path.slice(`${CALAVERA_ROOT}/`.length)),
 );
 
 const CANNOT_DETECT = "edits cannot be detected";
 
 /**
- * @typedef {"state" | "lock" | "recipe" | "cache" | "transient" | "base-skill" | "artifact-cache-block" | "package-folder" | "guidance-file" | "guidance-section" | "fallback-guidance" | "mcp-notes" | "mcp-entry" | "coderabbit-config"} EjectItemKind
+ * @typedef {"state" | "lock" | "recipe" | "cache" | "transient" | "apply-plan" | "base-skill" | "artifact-cache-block" | "package-folder" | "guidance-file" | "guidance-section" | "fallback-guidance" | "mcp-notes" | "mcp-entry" | "coderabbit-config"} EjectItemKind
  *   `guidance-file` is `AGENTS.md` written as a whole file, `guidance-section` the marked section
  *   in an existing `AGENTS.md`, `fallback-guidance` is `AGENTS.calavera.md`, `mcp-notes` is
  *   `.agents/calavera/mcp.md`, `mcp-entry` is the `calavera` entry in an MCP harness file, and
- *   `coderabbit-config` is a `.coderabbit.yaml` that Calavera created whole.
+ *   `coderabbit-config` is a `.coderabbit.yaml` that Calavera created whole. `apply-plan` is the
+ *   plan a dry run wrote, `.calavera/apply-plan.json`, or a temporary file it left (ADR-0024).
  *
  * @typedef {object} EjectItem One footprint item `eject` removes.
  * @property {EjectItemKind} kind
@@ -1645,6 +1652,22 @@ async function planPackageFolders(lockEntries, lockProblem) {
 }
 
 /**
+ * The names of the regular files in `.calavera/` that match `apply-plan.json.*.tmp`, the temporary
+ * files an interrupted dry run can leave (ADR-0024, Decision 2).
+ *
+ * @returns {Promise<string[]>}
+ */
+async function temporaryPlanNames() {
+  if (!(await present(CALAVERA_ROOT)) || !(await isRealDirectory(CALAVERA_ROOT))) return [];
+  /** @type {string[]} */
+  const names = [];
+  for (const name of (await readdir(CALAVERA_ROOT)).filter(isTemporaryPlanName)) {
+    if ((await lstat(`${CALAVERA_ROOT}/${name}`)).isFile()) names.push(name);
+  }
+  return names;
+}
+
+/**
  * The entries of `.calavera/` that are not part of the footprint. `eject` keeps them, so it keeps
  * `.calavera/` too.
  *
@@ -1652,8 +1675,9 @@ async function planPackageFolders(lockEntries, lockProblem) {
  */
 async function unnamedCalaveraEntries() {
   if (!(await present(CALAVERA_ROOT)) || !(await isRealDirectory(CALAVERA_ROOT))) return [];
+  const temporaryPlans = new Set(await temporaryPlanNames());
   return (await readdir(CALAVERA_ROOT))
-    .filter((name) => !CALAVERA_ENTRIES.has(name))
+    .filter((name) => !CALAVERA_ENTRIES.has(name) && !temporaryPlans.has(name))
     .map((name) => `${CALAVERA_ROOT}/${name}`);
 }
 
@@ -1706,8 +1730,10 @@ export async function planEject({ dryRun, config = CONFIG_FILE, guidance, loadFo
    * @param {EjectItemKind} kind
    * @param {string} path
    * @param {Partial<EjectItem>} [extra]
+   * @param {{ linkMatchesRecords?: boolean }} [link] With `linkMatchesRecords`, a link at `path`
+   *   needs no interactive approval.
    */
-  const own = async (kind, path, extra = {}) => {
+  const own = async (kind, path, extra = {}, { linkMatchesRecords = false } = {}) => {
     if (!(await present(path))) return;
     // A symbolic link where Calavera keeps its own file or folder leads to content no record
     // covers, wherever it points, so it needs an interactive approval, as a link in place of a
@@ -1719,7 +1745,7 @@ export async function planEject({ dryRun, config = CONFIG_FILE, guidance, loadFo
         action: "delete",
         ...extra,
         edits: "cannot-detect",
-        matchesRecords: false,
+        matchesRecords: linkMatchesRecords,
         seen: await entryIdentity(path),
         reason: `${path} is a symbolic link, which no record covers; ${CANNOT_DETECT}. eject removes only the link, not what it leads to.`,
       });
@@ -1744,6 +1770,30 @@ export async function planEject({ dryRun, config = CONFIG_FILE, guidance, loadFo
   await own("cache", CACHE_ROOT);
   await own("transient", STAGING_ROOT);
   await own("transient", TRANSACTION_ROOT);
+  // ADR-0024, Decision 4: the apply plan, and the temporary plan files an interrupted dry run left,
+  // are removed with no edit check, like the cache. A link at the plan's path holds nothing the
+  // plan does, so it is removed itself, as clean removes it, without an interactive approval.
+  // Anything else at the plan's path, such as a folder, is not the plan, so it needs an
+  // interactive approval, as `clean` leaves it.
+  if (await present(APPLY_PLAN_PATH)) {
+    const entry = await lstat(APPLY_PLAN_PATH);
+    if (entry.isFile() || entry.isSymbolicLink()) {
+      await own("apply-plan", APPLY_PLAN_PATH, {}, { linkMatchesRecords: true });
+    } else {
+      items.push({
+        kind: "apply-plan",
+        path: APPLY_PLAN_PATH,
+        action: "delete",
+        edits: "cannot-detect",
+        matchesRecords: false,
+        seen: await entryIdentity(APPLY_PLAN_PATH),
+        reason: `${APPLY_PLAN_PATH} is not a file, so it is not a plan a dry run wrote; ${CANNOT_DETECT}.`,
+      });
+    }
+  }
+  for (const name of await temporaryPlanNames()) {
+    await own("apply-plan", `${CALAVERA_ROOT}/${name}`);
+  }
   if (await present(config)) {
     items.push({
       kind: "recipe",
@@ -1826,16 +1876,17 @@ export function selectEjectItems(plan, { assumeYes }) {
   const unapproved = plan.items.filter(({ matchesRecords }) => !matchesRecords);
   const leftKinds = new Set(unapproved.map(({ kind }) => kind));
   // ADR-0017 Amendment 2: the block keeps the cache out of `git status`, so it stays while a
-  // linked cache does. The state stays while a block that it records stays, and the block stays
-  // while the state does, so the records left behind still describe the project.
-  const linkedCache = leftKinds.has("cache");
+  // linked cache does, and while anything else at the plan's path stays, which the block also
+  // hides (ADR-0024, Decision 5). The state stays while a block that it records stays, and the
+  // block stays while the state does, so the records left behind still describe the project.
+  const hiddenPathStays = leftKinds.has("cache") || leftKinds.has("apply-plan");
   const blockStays = plan.items.some(
     ({ kind, matchesRecords }) =>
-      kind === "artifact-cache-block" && (!matchesRecords || linkedCache),
+      kind === "artifact-cache-block" && (!matchesRecords || hiddenPathStays),
   );
   const keepState = leftKinds.has("base-skill") || blockStays;
   // The state also stays when --yes cannot check it, such as a symbolic link in its place.
-  const keepBlock = linkedCache || keepState || leftKinds.has("state");
+  const keepBlock = hiddenPathStays || keepState || leftKinds.has("state");
   const keepLock = leftKinds.has("package-folder");
   const leaves = (/** @type {EjectItem} */ item) =>
     !item.matchesRecords ||
@@ -1862,6 +1913,9 @@ export function selectEjectItems(plan, { assumeYes }) {
  */
 const STEP_ORDER = {
   cache: 0,
+  // The `artifact-cache` block also hides the apply plan and its temporary files (ADR-0024), so
+  // they go before the block too.
+  "apply-plan": 0,
   "artifact-cache-block": 1,
   recipe: 2,
   "base-skill": 2,
@@ -1932,6 +1986,7 @@ async function currentlySeen(item) {
     case "lock":
     case "cache":
     case "transient":
+    case "apply-plan":
     case "recipe":
       return entryIdentity(item.path);
     case "artifact-cache-block":

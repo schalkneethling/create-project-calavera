@@ -12,7 +12,11 @@ import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
 import { isolateGitConfiguration } from "./git-isolation.mjs";
-import { snapshotDirectory as snapshot } from "./project-snapshot.mjs";
+import {
+  assertOnlyApplyPlanWritten,
+  expectedApplyPlan,
+  snapshotDirectory as snapshot,
+} from "./project-snapshot.mjs";
 
 // #846: the default is the repository's default branch. These repositories start on main with no
 // commits, which is that default only where Git's own default branch is main, so the tests set it
@@ -122,7 +126,13 @@ test("dry_run_apply shows the wiring and the warnings, returns the recipe with t
     const warnings = result.wiringWarnings.join("\n");
     assert.match(warnings, /only the Vite\+ hook dispatcher runs the scripts in \.vite-hooks/);
     assert.match(warnings, /You are on main, the branch skill-protected-branch-guard protects/);
-    assert.deepEqual(await snapshot(), before);
+    // ADR-0024, Decision 8: the recipe selects the guard, so the dry run writes the apply plan,
+    // with the hash of the recipe holding the filled-in value, and nothing else.
+    await assertOnlyApplyPlanWritten(
+      before,
+      await snapshot(),
+      expectedApplyPlan({ recipe: result.recipe, artifacts: result.autoInstalledArtifacts }),
+    );
   });
 });
 

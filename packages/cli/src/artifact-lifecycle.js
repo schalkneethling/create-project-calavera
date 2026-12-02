@@ -40,6 +40,7 @@ import {
   resolveAiArtifacts,
 } from "./ai/artifacts.js";
 import { assertFirstSelection, assertNoLegacyEntryNeedsWiring } from "./ai/recipe-items.js";
+import { APPLY_PLAN_PATH, APPLY_PLAN_TEMPORARY_PATTERN } from "./apply-plan.js";
 import { GITIGNORE_PATH, planGitignoreBlocks } from "./ignore-lines.js";
 import { formatterFailure } from "./phase-managed-files.js";
 import { phaseLine, phaseNotes, unrecordedFileEntries } from "./phase-lines.js";
@@ -112,7 +113,8 @@ export const ARTIFACT_CACHE_REASON =
 export const ARTIFACT_CACHE_POINTER = `${ARTIFACT_CACHE_IGNORED} in .gitignore, ${ARTIFACT_CACHE_REASON}`;
 
 /**
- * The `.gitignore` block that keeps the artifact cache out of Git. It is planned while the recipe
+ * The `.gitignore` block that keeps the artifact cache, and the apply plan a dry run writes with
+ * its temporary files (ADR-0024), out of Git. It is planned while the recipe
  * selects an artifact package, because apply and the `artifacts` commands then resolve packages
  * through the cache, while the command resolves packages for another reason, such as
  * `artifacts status --check-updates` checking lock entries the recipe no longer selects, and while
@@ -127,11 +129,18 @@ export async function artifactCacheIgnoreLines(recipe, { resolvesPackages = fals
     resolvesPackages ||
     normalizePackageSelections(recipe.ai).length > 0 ||
     (await fileExists(CACHE_ROOT));
+  // ADR-0024, Decision 5: the apply plan a dry run writes, and the temporary files it writes it
+  // through, stay out of Git with the cache.
   return needed
     ? [
         {
           integration: ARTIFACT_CACHE_BLOCK,
-          lines: [`${CACHE_ROOT}/`, ...TRANSACTION_LOCK_IGNORE_LINES],
+          lines: [
+            `${CACHE_ROOT}/`,
+            ...TRANSACTION_LOCK_IGNORE_LINES,
+            APPLY_PLAN_PATH,
+            APPLY_PLAN_TEMPORARY_PATTERN,
+          ],
         },
       ]
     : [];
@@ -502,7 +511,12 @@ export async function pendingRollbackFiles() {
  * @param {boolean} dryRun
  * @param {ArtifactServices} [services]
  * @param {(sources: Map<string, string>) => Promise<unknown>} [preflight] Checks the complete set of sources before the install commits.
- * @param {ArtifactLockEntry[]} [approved] Entries a dry run reported; an unlocked selection listed here installs at exactly that version and tag instead of resolving its tag again.
+ * @param {{ entries?: ArtifactLockEntry[], dryRunCommand?: string, afterCommit?: () => Promise<void> }} [approval]
+ *   `entries` are the artifacts a dry run reported; an unlocked selection listed there installs at
+ *   exactly that version and tag, with that integrity, instead of resolving its tag again.
+ *   `dryRunCommand` is the dry run a refusal of an approved version tells the person to run again.
+ *   `afterCommit` runs right after the install's artifact transaction commits, before anything
+ *   else, so apply can delete the plan it installed from (ADR-0024, Decision 4).
  * @returns {Promise<{ sources: Map<string, string>, installed: ArtifactLockEntry[], changes: AiChange[], restore: () => Promise<void>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
  */
 export async function prepareArtifactSources(
@@ -510,7 +524,7 @@ export async function prepareArtifactSources(
   dryRun,
   services = {},
   preflight,
-  approved = [],
+  approval = {},
 ) {
   await recoverArtifactTransaction({ readOnly: dryRun });
   const selections = normalizePackageSelections(recipe.ai);
@@ -556,7 +570,11 @@ export async function prepareArtifactSources(
       dryRun,
       artifactRegistry(services),
       preflight && ((stagedSources) => preflight(new Map([...locked.sources, ...stagedSources]))),
-      new Map(approved.map((entry) => [entry.id, entry])),
+      {
+        byId: new Map((approval.entries ?? []).map((entry) => [entry.id, entry])),
+        dryRunCommand: approval.dryRunCommand,
+        afterCommit: approval.afterCommit,
+      },
       artifactFormatterLoader(services),
     );
     // A dry run leaves the lock untouched, so the staged install supplies the unlocked sources.
@@ -598,7 +616,9 @@ export async function prepareArtifactSources(
  * @param {boolean} dryRun
  * @param {ArtifactRegistry} registry
  * @param {((sources: Map<string, string>) => Promise<unknown>) | undefined} preflight
- * @param {Map<string, ArtifactLockEntry>} approvedById Selections to install at an approved version.
+ * @param {{ byId: Map<string, ArtifactLockEntry>, dryRunCommand?: string, afterCommit?: () => Promise<void> }} approval
+ *   Selections to install at an approved version, the dry run a refusal of one of them names, and
+ *   what runs right after the install commits.
  * @param {() => Promise<ProjectFormatter>} loadFormatter Formats the state and lock the install writes.
  */
 async function installUnlockedArtifacts(
@@ -607,7 +627,7 @@ async function installUnlockedArtifacts(
   dryRun,
   registry,
   preflight,
-  approvedById,
+  approval,
   loadFormatter,
 ) {
   const createdDirectories = [".calavera", CACHE_ROOT, CACHE_PATH, TRANSACTION_ROOT];
@@ -645,7 +665,8 @@ async function installUnlockedArtifacts(
       { ai: unlocked },
       unlocked,
       {
-        approvedById,
+        approvedById: approval.byId,
+        afterCommit: approval.afterCommit,
         advanceIds: new Set(),
         dryRun,
         keptEntries: lock.artifacts,
@@ -671,7 +692,12 @@ async function installUnlockedArtifacts(
       : `Could not ${dryRun ? "preview installing" : "install"} the unlocked artifacts this recipe selects (${ids})`;
     // Not "were not changed": under create-here, apply has already recorded the package.json it
     // created in the state before this step (#1085).
-    const message = `${stopped}, so this step did not change the artifact lock, artifact outputs, or Calavera state. ${reason} Review the install with create-project-calavera artifacts install --dry-run.`;
+    // ADR-0024, Decision 4: `artifacts install --dry-run` resolves the tag again, so it cannot show
+    // what was approved; a refused approved version names the dry run that approves it instead.
+    const remedy = refusesApprovedVersion(error)
+      ? `Check that the registry is the one you expect, then run ${approval.dryRunCommand ?? "the dry run"} again and review the versions it shows before you apply.`
+      : "Review the install with create-project-calavera artifacts install --dry-run.";
+    const message = `${stopped}, so this step did not change the artifact lock, artifact outputs, or Calavera state. ${reason} ${remedy}`;
     // #611: a journal this install did not create, and the staging folders beside it, belong to
     // another transaction, so the install leaves them, and the folders around them, as they are.
     if (!dryRun && !stoppedAtForeignJournal(error)) {
@@ -999,6 +1025,18 @@ export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registr
       cache,
       offline: true,
     });
+    // #1364: the payload hash below catches a changed payload, but not the other files of the
+    // tarball, such as its package.json, so the integrity is compared first, before the package
+    // is extracted, as `assertLockedIntegrity` compares it for `artifacts install`.
+    if (resolution.integrity !== entry.integrity) {
+      // The rebuild has no recipe path, so the remedy names the update command's flags in words.
+      throw Object.assign(
+        new Error(
+          `${integrityMismatch(resolution, entry, "the artifact lock records")}, so Calavera stopped before it rebuilt the locked package ${entry.id}, which is missing from, or changed in, ${PACKAGE_PATH}. A published version does not change, so the project's artifact cache in ${CACHE_PATH}, the registry, or the npm configuration that selects it may have changed. Check that the registry is the one you expect. To lock what it serves on purpose, run create-project-calavera artifacts update ${[entry.id, ...artifactTagFlags(entry.tag)].join(" ")}, with --config when the recipe is not calavera.config.json, which resolves the artifact again and locks what the registry serves.`,
+        ),
+        { code: INTEGRITY_MISMATCH },
+      );
+    }
     const extracted = await registry.extract(resolution, stage, packageJson.version);
     if (extracted.payloadHash !== entry.payloadHash) {
       throw new Error(`Locked payload hash mismatch for ${entry.id}.`);
@@ -1899,8 +1937,9 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
  *
  * @param {{ ai?: unknown }} recipe
  * @param {ArtifactSelection[]} selections
- * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
- *   `loadFormatter` formats the state and the lock the transaction commits (#838).
+ * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, afterCommit?: () => Promise<void>, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
+ *   `loadFormatter` formats the state and the lock the transaction commits (#838). `afterCommit`
+ *   runs right after the commit, before anything else, and only apply's install passes it.
  * @param {ArtifactRegistry} registry
  * @returns {Promise<{ entries: ArtifactLockEntry[], changes: AiChange[], sourcePaths: Map<string, string>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
  */
@@ -1930,15 +1969,36 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
     const resolutions = [];
     for (const selection of selections) {
       const locked = lockedPlan?.byId.get(selection.id);
-      const pinned = locked ?? approvedById?.get(selection.id);
+      const approved = locked ? undefined : approvedById?.get(selection.id);
+      const pinned = locked ?? approved;
       const shouldAdvance = advanceIds.has(selection.id);
-      const resolution = await registry.resolve({
+      const request = {
         id: selection.id,
         tag: shouldAdvance ? (artifactTag ?? "latest") : (pinned?.tag ?? artifactTag ?? "latest"),
         version: shouldAdvance ? undefined : pinned?.version,
         cache,
-      });
+      };
+      const resolution = approved
+        ? await registry.resolve(request).catch((/** @type {unknown} */ error) => {
+            // ADR-0024, Decision 3: the version the dry run approved is named, with the cause.
+            const reason = error instanceof Error ? error.message : String(error);
+            throw new ApprovedVersionRefusal(
+              `Could not resolve ${selection.id} ${approved.version}, the version the dry run approved: ${reason}`,
+              { cause: error },
+            );
+          })
+        : await registry.resolve(request);
       collected.add(resolution);
+      // #1364: an approved version must arrive with the integrity the dry run reported, checked
+      // here, before anything is downloaded, as a locked version is checked below.
+      if (approved && resolution.integrity !== approved.integrity) {
+        throw Object.assign(
+          new ApprovedVersionRefusal(
+            `${integrityMismatch(resolution, approved, "the dry run that approved it reported")}, so Calavera stopped before it downloaded the package. A published version does not change, so the registry, or the npm configuration that selects it, may have changed since the dry run.`,
+          ),
+          { code: INTEGRITY_MISMATCH },
+        );
+      }
       // #1369: an advancing selection whose tag resolves to the locked version keeps that version,
       // so it is checked as well, unless the person named it in `artifacts update <id>`.
       const keepsLockedVersion = !shouldAdvance || resolution.version === locked?.version;
@@ -2028,6 +2088,9 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
       commitStarted = true;
       await commitArtifactTransaction(stagingRoot, operations);
       commitStarted = false;
+      // ADR-0024, Decision 4: apply deletes its plan here, so no later step can fail between the
+      // commit and the deletion. It reports a plan it cannot delete instead of throwing.
+      await plan.afterCommit?.();
     }
     return {
       entries: nextEntries,
@@ -2062,8 +2125,48 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
 function assertLockedIntegrity(locked, resolution, updateCommand) {
   if (resolution.integrity === locked.integrity) return;
   throw new Error(
-    `The registry ${resolution.registry.origin} served ${locked.package}@${locked.version} with integrity ${resolution.integrity}, but the artifact lock records ${locked.integrity} for that version, so Calavera stopped before it changed the lock or the installed artifact ${locked.id}. A published version does not change, so the registry, or the npm configuration that selects it, may have changed. To update the artifact on purpose, check that the registry is the one you expect, then run ${updateCommand(locked.id, resolution.tag)}, which resolves the ${resolution.tag} tag and locks what the registry serves.`,
+    `${integrityMismatch(resolution, locked, "the artifact lock records")}, so Calavera stopped before it changed the lock or the installed artifact ${locked.id}. A published version does not change, so the registry, or the npm configuration that selects it, may have changed. To update the artifact on purpose, check that the registry is the one you expect, then run ${updateCommand(locked.id, resolution.tag)}, which resolves the ${resolution.tag} tag and locks what the registry serves.`,
   );
+}
+
+/**
+ * The first half of every integrity refusal: which registry served which package version with
+ * which integrity, and what `expected` records. Only the registry's origin is named, because its
+ * path or query, and the tarball URL, can hold a token.
+ *
+ * @param {{ integrity: string, registry: { origin: string } }} resolution
+ * @param {{ package: string, version: string, integrity: string }} expected
+ * @param {string} source Who recorded the expected integrity, such as "the artifact lock records".
+ */
+function integrityMismatch(resolution, expected, source) {
+  return `The registry ${resolution.registry.origin} served ${expected.package}@${expected.version} with integrity ${resolution.integrity}, but ${source} ${expected.integrity} for that version`;
+}
+
+/**
+ * A refusal of an approved artifact version: the registry serves it with an integrity other than
+ * the one the dry run reported (#1364), or no longer serves it. Its remedy is a new dry run, so the
+ * install step names the dry-run command instead of `artifacts install --dry-run`, which resolves
+ * the tag again (ADR-0024, Decision 4).
+ */
+class ApprovedVersionRefusal extends Error {}
+
+/**
+ * The error code of an integrity refusal, so a caller that reports only an error's code, such as
+ * the staging-leftover check, still says why (#1364).
+ */
+const INTEGRITY_MISMATCH = "EINTEGRITY";
+
+/**
+ * Whether `error`, or an error it wraps, refuses an approved version. A refusal can arrive wrapped,
+ * for example in the AggregateError that also names a staging folder the install could not remove.
+ *
+ * @param {unknown} error
+ */
+function refusesApprovedVersion(error) {
+  for (let current = error; current instanceof Error; current = current.cause) {
+    if (current instanceof ApprovedVersionRefusal) return true;
+  }
+  return false;
 }
 
 /**

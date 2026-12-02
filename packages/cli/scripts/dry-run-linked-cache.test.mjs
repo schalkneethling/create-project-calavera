@@ -36,7 +36,11 @@ import { CACHE_PATH, CacheCopyError, cacheCopyLeavesOut } from "../src/artifact-
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import {
+  assertOnlyApplyPlanWritten,
+  expectedApplyPlan,
+  snapshotDirectory,
+} from "./project-snapshot.mjs";
 import { STAGING_ROOT } from "../src/staging-leftovers.js";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -673,7 +677,19 @@ test("apply --dry-run through the CLI rebuilds a locked package offline from a c
         inodesBefore,
         "the lookup rewrote a file in the link target",
       );
-      assert.deepEqual(await snapshotDirectory(project), projectBefore);
+      // ADR-0024, Decision 8: this test postdates the ADR's list, and it is a Group 1 test, a CLI
+      // dry run of a recipe that selects an artifact followed by a whole-project comparison. Every
+      // artifact is locked, so the plan records the lock's digest and no artifact, and it is the
+      // dry run's only write.
+      await assertOnlyApplyPlanWritten(
+        projectBefore,
+        await snapshotDirectory(project),
+        expectedApplyPlan({
+          recipe: JSON.parse(dryRun.stdout).recipe,
+          lock: await readFile(join(project, ".calavera/artifacts.lock.json")),
+        }),
+        project,
+      );
     });
   } finally {
     await registry.close();

@@ -42,6 +42,9 @@ The CLI can compose without prompts: `init --yes --profile <id> --tool <id> --ai
 
 - Twelve discover, compose, or explain: `inspect_project`, `list_profiles`, `list_integrations`, `describe_integration`, `list_ai_artifacts`, `list_baseline_targets`, `describe_baseline_target`, `search_baseline_features`, `recommend_baseline_target`, `compose_recipe`, `validate_recipe`, and `explain_recipe`.
 - `dry_run_apply` previews a write and changes no files. It and the twelve tools above carry `readOnlyHint: true`.
+
+  > **Note (2026-12-02, #613):** ADR-0024 replaces this statement. When the recipe selects an artifact, `dry_run_apply` writes one file, `.calavera/apply-plan.json`, which records the artifact versions `apply_recipe` installs, and writes nothing otherwise. It no longer carries the shared read annotations: it carries `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, and `openWorldHint: true` (ADR-0024, Decision 6).
+
 - `apply_recipe` writes, and it carries `readOnlyHint: false` and `destructiveHint: true`.
 
 Each handler translates its input into calls to the core. `dry_run_apply` and `apply_recipe` both call `applyRecipeObject`, the function the CLI's `apply` uses (`mcp.js`, `dryRunApplyTool` and `applyRecipeTool`). `compose_recipe` also reports three things that need Node.js and the project directory: the inputs each selected artifact declares, the integration options Calavera suggests a value for, and whether the project uses Vite+ (`reportVitePlus`). `explain_recipe` reports the Vite+ result too. The server runs one tool call at a time, because the tools read the working directory and `apply_recipe` may change it when it applies the recipe in a parent directory's project (#430).

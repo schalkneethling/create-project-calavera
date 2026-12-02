@@ -7,7 +7,8 @@
 // carries its own reason and remedy, so the summary leaves out the sentence the `--json` message
 // adds about kept items. The `--json` result keeps its shape and text.
 import { hookGroupChangeLine, settingsLayoutLine } from "./hook-group-lines.js";
-import { DETAIL, ITEM, info, pushGroup, tense } from "./summary-lines.js";
+import { DETAIL, ITEM, info, pushGroup, tense, warn } from "./summary-lines.js";
+import { temporaryFolderLeftoverLine } from "./utils/cleanup.js";
 import { quoteScriptValue } from "./utils/text.js";
 
 /**
@@ -38,6 +39,15 @@ export function cleanHeadline({ dryRun, removed, wiringFiles, kept }) {
 }
 
 /**
+ * The line that says clean removed the apply plan an earlier dry run left (ADR-0024, Decision 4).
+ *
+ * @param {boolean} dryRun
+ */
+export function cleanPlanLine(dryRun) {
+  return `${dryRun ? "Would remove" : "Removed"} .calavera/apply-plan.json, the plan an earlier dry run wrote.`;
+}
+
+/**
  * The lines `clean --dry-run` and `clean` print for `result`, in order. A result with nothing to
  * list, such as a cancelled clean or a project without state, prints its message alone.
  *
@@ -46,9 +56,14 @@ export function cleanHeadline({ dryRun, removed, wiringFiles, kept }) {
  * @returns {SummaryLine[]}
  */
 export function cleanSummaryLines(result, dryRun) {
+  // ADR-0024: the apply plan or a temporary plan file that clean could not remove; it finished.
+  const leftovers = (result.temporaryFolderLeftovers ?? []).map((leftover) =>
+    warn(temporaryFolderLeftoverLine(leftover)),
+  );
   // A wiring change always comes with the change to its file, so no changes means nothing to list.
+  // The message then already says that clean removed the apply plan.
   if (result.changes.length === 0) {
-    return [info(result.message)];
+    return [info(result.message), ...leftovers];
   }
 
   const wiringFileChanges = result.changes.filter(isWiringFileChange);
@@ -79,6 +94,8 @@ export function cleanSummaryLines(result, dryRun) {
       .filter((change) => change.category === "ai")
       .map((change) => itemLine(change, dryRun)),
   );
+  if (result.removedPlanPath !== undefined) lines.push(info(cleanPlanLine(dryRun)));
+  lines.push(...leftovers);
 
   return lines;
 }
