@@ -510,19 +510,15 @@ test("a plan left by an apply stopped between its commit and the deletion stops 
  */
 function leaveTransactionPending(t) {
   const rename = fsPromises.rename;
-  const remove = fsPromises.rm;
+  // The commit fails at its move into .agents/skills/code-review. The rollback then fails as it
+  // moves the package folder aside into the transaction folder (#612), which it does before it
+  // restores or removes any target.
   t.mock.method(fsPromises, "rename", (/** @type {string} */ from, /** @type {string} */ to) =>
     String(to).endsWith(join(".agents", "skills", "code-review"))
       ? Promise.reject(new Error("ENOSPC: no space left on device"))
-      : rename(from, to),
-  );
-  t.mock.method(
-    fsPromises,
-    "rm",
-    (/** @type {string} */ path, /** @type {import("node:fs").RmOptions} */ options) =>
-      String(path).endsWith(join(".calavera", "packages", "skill-code-review", "0.3.0"))
+      : String(from).endsWith(join(".calavera", "packages", "skill-code-review", "0.3.0"))
         ? Promise.reject(new Error("EBUSY: resource busy"))
-        : remove(path, options),
+        : rename(from, to),
   );
   syncBuiltinESMExports();
   return () => {

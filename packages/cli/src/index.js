@@ -525,6 +525,8 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  *   of the workspace, relative to this one, which `eject` names and does not remove (Decision 8).
  * @property {EjectedBlockResult} [ejectedBlock] The block that marks the project as ejected,
  *   when this run plans it (ADR-0017, Amendment 5).
+ * @property {RolledBackTransaction} [rolledBackTransaction] Present when eject first rolled back an
+ *   artifact transaction that an interrupted command left (#612), as apply reports it.
  *
  * @typedef {Pick<import("./eject.js").EjectedBlockPlan, "path" | "type" | "lines"> & { outcome: "planned" | "written" | "left" | "skipped" | "failed", error?: string }} EjectedBlockResult
  *   The `ejected` block and what this run did with it: `planned` before the removal, `written`,
@@ -7266,11 +7268,15 @@ async function cleanManagedItems(options, outcome) {
 }
 
 /**
- * The start of an eject summary when eject first finished an artifact transaction that an earlier
- * command left pending, so the person knows what that change was.
+ * The start of an eject summary when eject first rolled back an artifact transaction that an
+ * earlier command left pending, naming what the rollback restored and removed (#612), so the
+ * person knows what that change was.
+ *
+ * @param {RolledBackTransaction | undefined} rolledBack
  */
-const EJECT_RECOVERED_PREFIX =
-  "eject recovered the pending artifact transaction first, as every artifacts command does. ";
+function ejectRolledBackPrefix(rolledBack) {
+  return rolledBack === undefined ? "" : `eject first ${rolledBackTransactionClause(rolledBack)}. `;
+}
 
 /**
  * What the headline adds when a run plans the `ejected` block (ADR-0017, Amendment 5). It does not
@@ -7310,7 +7316,10 @@ export async function ejectProject(options, runtime = {}) {
     ...found,
     packageJson: await ejectPackageJsonReport(packageJSON),
     elsewhere: await ejectFootprintElsewhere(packageJSON.manifest),
+    ...(rolledBack === undefined ? {} : { rolledBackTransaction: rolledBack }),
   });
+  /** @type {RolledBackTransaction | undefined} */
+  let rolledBack;
 
   // A refused run writes nothing, so it cannot recover a pending artifact transaction, and
   // without that recovery it cannot list the footprint (Decision 7).
@@ -7331,6 +7340,7 @@ export async function ejectProject(options, runtime = {}) {
     guidance,
     loadFormatter,
   });
+  rolledBack = plan.rolledBackTransaction;
   /**
    * The `ejected` block as the result shows it.
    *
@@ -7386,12 +7396,12 @@ export async function ejectProject(options, runtime = {}) {
     plan.items.filter((item) => yesLeaves.has(item)),
     false,
   )}.`;
-  const recovered = pendingTransaction && !options.dryRun;
+  const recovered = ejectRolledBackPrefix(rolledBack);
 
   if (plan.nothingToDo) {
     return result(
       "nothing-to-do",
-      `${recovered ? EJECT_RECOVERED_PREFIX : ""}eject found no Calavera footprint to remove here.`,
+      `${recovered}eject found no Calavera footprint to remove here.`,
       [],
       found,
     );
@@ -7425,9 +7435,9 @@ export async function ejectProject(options, runtime = {}) {
     if (!approved) {
       return result(
         "cancelled",
-        recovered
-          ? "eject cancelled. It recovered the pending artifact transaction first, as every artifacts command does, and changed nothing else."
-          : "eject cancelled. Nothing was changed.",
+        rolledBack === undefined
+          ? "eject cancelled. Nothing was changed."
+          : `eject cancelled. It first ${rolledBackTransactionClause(rolledBack)}, and changed nothing else.`,
         planned,
         found,
       );
@@ -7460,7 +7470,7 @@ export async function ejectProject(options, runtime = {}) {
   const finished = { ...found, ...(block === undefined ? {} : { ejectedBlock: block }) };
   const notRemoved = outcome.failed.length + outcome.skipped.length;
   const blockNotAdded = block?.outcome === "failed" || block?.outcome === "skipped";
-  const removed = `${recovered ? EJECT_RECOVERED_PREFIX : ""}Removed ${pluralizeCount(outcome.removed.length, "item")}${block?.outcome === "written" ? EJECT_ADDED_BLOCK : ""}${yesSummary(leave, true)}.`;
+  const removed = `${recovered}Removed ${pluralizeCount(outcome.removed.length, "item")}${block?.outcome === "written" ? EJECT_ADDED_BLOCK : ""}${yesSummary(leave, true)}.`;
   const approveLeft =
     leave.length > 0 ? " Run eject in a terminal to review and approve what is left." : "";
   if (notRemoved > 0 || blockNotAdded) {

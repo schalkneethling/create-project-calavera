@@ -137,14 +137,20 @@ for (let moves = 0; moves <= RENAMES; moves++) {
 
 // #612, gap 4: recovery returns what it rolled back, in the journal's order, so apply, the
 // artifacts commands, and apply_recipe can report it. A target the stopped commit never reached is
-// neither restored nor removed, so it is not named.
+// neither restored nor removed, so it is not named. The folders the commit created and the rollback
+// removed come last, deepest first.
 for (const { moves, restored, removed } of [
   { moves: 1, restored: [".gitignore"], removed: [] },
   { moves: 3, restored: [".gitignore", ".agents/skills/kept"], removed: [] },
   {
+    moves: 4,
+    restored: [".gitignore", ".agents/skills/kept"],
+    removed: [".codex/agents", ".codex"],
+  },
+  {
     moves: RENAMES,
     restored: [".gitignore", ".agents/skills/kept"],
-    removed: [".codex/agents/reviewer.toml"],
+    removed: [".codex/agents/reviewer.toml", ".codex/agents", ".codex"],
   },
 ]) {
   test(`recovery reports the paths it restored and removed after ${moves} moves`, async (t) => {
@@ -179,7 +185,16 @@ test("the commit flushes the staged files, the journal, and its folder before th
   await inProject(async ({ project, root, operations }) => {
     /** @type {string[]} */
     const events = [];
-    const { open, rename, rm } = fsPromises;
+    const { link, open, rename, rm } = fsPromises;
+    t.mock.method(
+      fsPromises,
+      "link",
+      /** @param {[string, string]} args */
+      async (...args) => {
+        if (resolve(args[1]) === resolve(TRANSACTION_PATH)) events.push("link journal");
+        return link(...args);
+      },
+    );
     t.mock.method(
       fsPromises,
       "open",
@@ -228,9 +243,14 @@ test("the commit flushes the staged files, the journal, and its folder before th
       assert.notEqual(index, -1, `${event} is missing from ${events.join(", ")}`);
       return index;
     };
-    const journalFlush = events.indexOf(`flush ${join(TRANSACTION_PATH)}`);
+    // The journal's bytes reach the disk before its name does, so a power loss never leaves an
+    // empty journal that no command can read.
+    const journalFlush = events.findIndex((event) =>
+      /^flush \.calavera[\\/]artifact-transaction\.json\.\d+\.[0-9a-f-]+\.tmp$/.test(event),
+    );
     assert.notEqual(journalFlush, -1, `the journal is never flushed: ${events.join(", ")}`);
-    assert.ok(journalFlush < firstMove, events.join(", "));
+    assert.ok(journalFlush < at("link journal"), events.join(", "));
+    assert.ok(at("link journal") < firstMove, events.join(", "));
     for (const staged of [
       ".calavera/.transactions/t/gitignore",
       ".calavera/.transactions/t/skill/SKILL.md",
@@ -242,7 +262,7 @@ test("the commit flushes the staged files, the journal, and its folder before th
     assert.ok(lastMove < removal, events.join(", "));
     if (process.platform === "win32") return;
     const journalFolder = `flush ${dirname(TRANSACTION_PATH)}`;
-    assert.ok(events.indexOf(journalFolder) > journalFlush, events.join(", "));
+    assert.ok(events.indexOf(journalFolder) > at("link journal"), events.join(", "));
     assert.ok(events.indexOf(journalFolder) < firstMove, events.join(", "));
     for (const folder of [
       ".",
@@ -440,7 +460,132 @@ test("recovery stops when it cannot remove an empty created folder, and the next
     restoreFileSystem(t);
     await readFile(TRANSACTION_PATH, "utf8");
 
-    assert.deepEqual(await recoverArtifactTransaction(), { restored: [], removed: [] });
+    // The first recovery already rolled every target back, so the retry removes only the folders.
+    assert.deepEqual(await recoverArtifactTransaction(), {
+      restored: [],
+      removed: [".codex/agents", ".codex"],
+    });
     assert.deepEqual(await projectOutsideCalavera(project), before);
   });
 });
+
+/**
+ * Makes the `count + 1`th call to `rename`, `rm`, or `rmdir`, counted together, throw as if the
+ * process had stopped there. A recursive `rm` of a folder that holds something first removes one
+ * entry, as a removal that a stop cuts short would. Returns the error, and a function that gives
+ * the number of calls so far.
+ *
+ * @param {import("node:test").TestContext} t
+ * @param {number} count
+ */
+function stopRecoveryAt(t, count) {
+  const stopped = new Error(`stopped at call ${count}`);
+  const { readdir, rename, rm, rmdir } = fsPromises;
+  let calls = 0;
+  // The transaction lock's own files are left out: the lock is #611's, and its tests cover it.
+  const step = async (
+    /** @type {string} */ path,
+    /** @type {() => Promise<unknown>} */ partway,
+  ) => {
+    if (String(path).includes("artifact-transaction.lock")) return;
+    if (calls++ !== count) return;
+    await partway();
+    throw stopped;
+  };
+  t.mock.method(
+    fsPromises,
+    "rename",
+    /** @param {[string, string]} args */
+    async (...args) => {
+      await step(args[0], async () => {});
+      return rename(...args);
+    },
+  );
+  t.mock.method(
+    fsPromises,
+    "rm",
+    /** @param {[string, { recursive?: boolean, force?: boolean }?]} args */
+    async (...args) => {
+      await step(args[0], async () => {
+        const [path, options] = args;
+        if (!options?.recursive) return;
+        const entries = await readdir(path).catch(() => []);
+        if (entries.length > 0) await rm(join(path, entries[0]), { recursive: true, force: true });
+      });
+      return rm(...args);
+    },
+  );
+  t.mock.method(
+    fsPromises,
+    "rmdir",
+    /** @param {[string]} args */
+    async (...args) => {
+      await step(args[0], async () => {});
+      return rmdir(...args);
+    },
+  );
+  syncBuiltinESMExports();
+  return { stopped, calls: () => calls };
+}
+
+// #612 review: a recovery can stop part way too, at any of its own moves or removals, even inside
+// the removal of a replaced folder. The next recovery must still finish the rollback and restore
+// the project, never refuse the half-removed folder as the person's edit and block every command.
+test("a recovery that stops at any of its own steps leaves a rollback the next recovery finishes", async (t) => {
+  t.after(() => restoreFileSystem(t));
+  let steps = 0;
+  await inProject(async ({ root, operations }) => {
+    const stopped = stopAt(t, "rm", 0, (path) => resolve(path) === resolve(TRANSACTION_PATH));
+    await assert.rejects(commitArtifactTransaction(root, operations), stopped);
+    restoreFileSystem(t);
+    const counter = stopRecoveryAt(t, Number.POSITIVE_INFINITY);
+    await recoverArtifactTransaction();
+    steps = counter.calls();
+    restoreFileSystem(t);
+  });
+  assert.ok(steps > 0);
+  for (let step = 0; step < steps; step++) {
+    await inProject(async ({ project, root, operations }) => {
+      const before = await projectOutsideCalavera(project);
+      const commitStop = stopAt(t, "rm", 0, (path) => resolve(path) === resolve(TRANSACTION_PATH));
+      await assert.rejects(commitArtifactTransaction(root, operations), commitStop);
+      restoreFileSystem(t);
+      const { stopped } = stopRecoveryAt(t, step);
+      await assert.rejects(recoverArtifactTransaction(), stopped, `step ${step}`);
+      restoreFileSystem(t);
+
+      await recoverArtifactTransaction();
+
+      assert.deepEqual(await projectOutsideCalavera(project), before, `step ${step}`);
+      await assert.rejects(readFile(TRANSACTION_PATH), { code: "ENOENT" });
+    });
+  }
+});
+
+// The rollback moves a target aside to its backup's path plus `.discarded`, so a journal whose
+// backups overlap each other, or that place, is refused before anything changes: the move aside
+// would otherwise replace another operation's backup.
+for (const { name, backup } of [
+  { name: "the same backup", backup: (/** @type {string} */ other) => other },
+  { name: "a backup where another target moves aside", backup: (other) => `${other}.discarded` },
+  { name: "a backup inside another", backup: (other) => join(other, "inner") },
+]) {
+  test(`recovery refuses a journal with ${name}, and changes nothing`, async (t) => {
+    t.after(() => restoreFileSystem(t));
+    await inProject(async ({ project, root, operations }) => {
+      const stopped = stopAt(t, "rm", 0, (path) => resolve(path) === resolve(TRANSACTION_PATH));
+      await assert.rejects(commitArtifactTransaction(root, operations), stopped);
+      restoreFileSystem(t);
+      const journal = JSON.parse(await readFile(TRANSACTION_PATH, "utf8"));
+      journal.operations[1].backup = backup(journal.operations[0].backup);
+      await writeFile(TRANSACTION_PATH, JSON.stringify(journal));
+      const before = await snapshotDirectory(project);
+
+      await assert.rejects(recoverArtifactTransaction(), {
+        message:
+          /^Artifact transaction journal operations 0 and 1 keep their backups at \.calavera[\\/]\.transactions[\\/]t[\\/]backups[\\/]0 and .+, which overlap\. Calavera does not roll this journal back\./,
+      });
+      assert.deepEqual(await snapshotDirectory(project), before);
+    });
+  });
+}

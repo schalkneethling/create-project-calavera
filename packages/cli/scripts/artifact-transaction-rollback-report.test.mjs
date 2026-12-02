@@ -278,3 +278,80 @@ test("an artifacts command run in this process that fails after a rollback keeps
     );
   });
 });
+
+// #612 review, finding 1: apply rolls back before it reads the state and .gitignore (ADR-0024,
+// Decision 3), so the files it then writes start from what the rollback restored. Here apply
+// rewrites .gitignore to remove the `ejected` block, and the transaction's own line must not come
+// back with it.
+test("apply plans from the files the rollback restored, so the restore lasts", async () => {
+  await inProjectWithPendingTransaction(async (project) => {
+    const block =
+      "# calavera:ejected:start\n# create-project-calavera eject removed Calavera's records from this project.\n# calavera:ejected:end\n";
+    const transactionRoot = join(project, ".calavera/.transactions/pending");
+    await mkdir(join(transactionRoot, "backups"), { recursive: true });
+    await writeFile(".gitignore", `node_modules\n.calavera/cache/\n${block}`);
+    await writeFile(join(transactionRoot, "backups/0"), `node_modules\n${block}`);
+    await writeFile(
+      JOURNAL,
+      `${JSON.stringify({
+        schemaVersion: 1,
+        transactionRoot,
+        operations: [
+          {
+            staged: join(transactionRoot, "staged/0"),
+            target: join(project, ".gitignore"),
+            backup: join(transactionRoot, "backups/0"),
+            hadTarget: true,
+            writtenHash: await writtenFingerprint(join(project, ".gitignore")),
+          },
+        ],
+        createdFolders: [],
+      })}\n`,
+    );
+
+    const ran = runCli(["apply", "--yes", "--no-install"]);
+
+    assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
+    assert.ok(
+      `${ran.stdout}${ran.stderr}`.includes(
+        "Calavera first rolled back an interrupted artifact transaction, which restored .gitignore.",
+      ),
+      ran.stdout,
+    );
+    assert.equal(await readFile(".gitignore", "utf8"), "node_modules\n");
+  });
+});
+
+// #612 review, finding 4: eject rolls back a pending transaction as every artifacts command does,
+// and reports it the same way, in its message and its JSON result.
+test("eject says what it rolled back in its message and its JSON result", async () => {
+  await inProjectWithPendingTransaction(async () => {
+    await writePendingTransaction();
+    const text = runCli(["eject", "--yes"]);
+    assert.equal(text.status, 0, `${text.stdout}\n${text.stderr}`);
+    assert.ok(
+      text.stdout.includes(
+        "eject first rolled back an interrupted artifact transaction, which restored .gitignore and removed .agents/skills/new.",
+      ),
+      text.stdout,
+    );
+    await assertRolledBack();
+  });
+  await inProjectWithPendingTransaction(async () => {
+    await writePendingTransaction();
+    const json = runCli(["eject", "--yes", "--json"]);
+    assert.equal(json.status, 0, `${json.stdout}\n${json.stderr}`);
+    const result = JSON.parse(json.stdout);
+    assert.deepEqual(result.rolledBackTransaction, REPORT);
+    assert.match(result.message, /^eject first rolled back an interrupted artifact transaction, /);
+
+    // Without a pending transaction, the result has no report and the message none.
+    await writeFile(
+      "calavera.config.json",
+      `${JSON.stringify(buildRecipe("minimal", [], "npm"), null, 2)}\n`,
+    );
+    const again = JSON.parse(runCli(["eject", "--yes", "--json"]).stdout);
+    assert.equal(Object.hasOwn(again, "rolledBackTransaction"), false);
+    assert.doesNotMatch(again.message, /rolled back/);
+  });
+});
