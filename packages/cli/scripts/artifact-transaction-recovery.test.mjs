@@ -589,3 +589,37 @@ for (const { name, backup } of [
     });
   });
 }
+
+// The journal's bytes are flushed before it gets its name. A flush that fails stops the commit
+// before the journal exists or anything moves, and leaves no temporary file behind.
+test("a journal that cannot be flushed stops the commit before it is named or anything moves", async (t) => {
+  t.after(() => restoreFileSystem(t));
+  await inProject(async ({ project, root, operations }) => {
+    const before = await snapshotDirectory(project);
+    const failure = Object.assign(new Error("EIO: flush"), { code: "EIO" });
+    const { open } = fsPromises;
+    t.mock.method(
+      fsPromises,
+      "open",
+      /** @param {[string, ...unknown[]]} args */
+      async (...args) => {
+        const handle =
+          await /** @type {(...args: unknown[]) => Promise<import("node:fs/promises").FileHandle>} */ (
+            open
+          )(...args);
+        if (/artifact-transaction\.json\.\d+\.[0-9a-f-]+\.tmp$/.test(String(args[0]))) {
+          handle.sync = async () => {
+            throw failure;
+          };
+        }
+        return handle;
+      },
+    );
+    syncBuiltinESMExports();
+
+    await assert.rejects(commitArtifactTransaction(root, operations), failure);
+    restoreFileSystem(t);
+
+    assert.deepEqual(await snapshotDirectory(project), before);
+  });
+});

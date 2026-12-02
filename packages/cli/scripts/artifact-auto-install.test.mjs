@@ -964,22 +964,16 @@ test("a locked payload that cannot be restored stops apply before an unlocked ar
  */
 function failCommitPartway(t, options = {}) {
   const rename = fsPromises.rename;
-  const remove = fsPromises.rm;
+  // With `failRollback`, the rollback fails too, as it moves the package folder aside into the
+  // transaction folder (#612), which it does before it restores or removes any target.
   t.mock.method(fsPromises, "rename", (/** @type {string} */ from, /** @type {string} */ to) =>
     String(to).endsWith(join(".agents", "skills", "code-review"))
       ? Promise.reject(new Error("ENOSPC: no space left on device"))
-      : rename(from, to),
+      : options.failRollback &&
+          String(from).endsWith(join(".calavera", "packages", "skill-code-review", "0.3.0"))
+        ? Promise.reject(new Error("EBUSY: resource busy"))
+        : rename(from, to),
   );
-  if (options.failRollback) {
-    t.mock.method(
-      fsPromises,
-      "rm",
-      (/** @type {string} */ path, /** @type {import("node:fs").RmOptions} */ rmOptions) =>
-        String(path).endsWith(join(".calavera", "packages", "skill-code-review", "0.3.0"))
-          ? Promise.reject(new Error("EBUSY: resource busy"))
-          : remove(path, rmOptions),
-    );
-  }
   syncBuiltinESMExports();
   t.after(() => {
     t.mock.restoreAll();
