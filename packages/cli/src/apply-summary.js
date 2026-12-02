@@ -18,6 +18,7 @@ import {
   ARTIFACT_CACHE_IGNORED,
   ARTIFACT_CACHE_POINTER,
   ARTIFACT_CACHE_REASON,
+  rolledBackTransactionClause,
 } from "./artifact-lifecycle.js";
 import { EJECTED_BLOCK } from "./ejected-marker.js";
 import { GITIGNORE_PATH } from "./ignore-lines.js";
@@ -102,6 +103,13 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
   const { dryRun } = result;
   /** @type {SummaryLine[]} */
   const lines = [];
+
+  // #612: a rollback of an interrupted artifact transaction changed files before apply planned.
+  if (result.rolledBackTransaction) {
+    lines.push(
+      warn(`Calavera first ${rolledBackTransactionClause(result.rolledBackTransaction)}.`),
+    );
+  }
 
   if (
     dryRun &&

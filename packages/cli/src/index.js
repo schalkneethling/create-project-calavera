@@ -45,12 +45,12 @@ import {
   artifactRegistry,
   LOCK_PATH,
   normalizePackageSelections,
-  pendingRollbackFiles,
   pendingTransactionRemedy,
   prepareArtifactSources,
   readLock,
   recoverArtifactTransaction,
   refuseLinkedArtifactFolders,
+  rolledBackTransactionClause,
   runArtifactCommand,
   withArtifactTransactionLock,
 } from "./artifact-lifecycle.js";
@@ -421,6 +421,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {StagingLeftover[]} stagingLeftovers Each entry of `.calavera/.staging/` (#1034): an old copy of a locked package that apply removes, or anything else, which apply keeps and reports.
  * @property {TemporaryFolderLeftover[]} temporaryFolderLeftovers Each temporary folder the command could not remove once it no longer needed it (#1033), with the error's code and the remedy. The command still finishes.
  * @property {Recipe} recipe The recipe apply used, with every artifact input filled in. After a dry run, pass this recipe to apply, so the values cannot change between approval and apply.
+ * @property {RolledBackTransaction} [rolledBackTransaction] Present when apply first rolled back an artifact transaction that an interrupted command left (#612): the project paths the rollback restored from their backups, and those it removed because they did not exist before that transaction.
  * @property {ManifestDecision} [manifestDecision] Present when the directory has no package.json of its own but a manifest above it was found (#430): the choices, and `choice` once the person made one. Without a choice, or with abandon, nothing is planned and `changes` is empty.
  * @property {string} [planPath] The absolute path of the apply plan a dry run wrote (ADR-0024), which records the artifact versions the next apply installs; present only when the dry run wrote one.
  * @property {string} [consumedPlanPath] The absolute path of the apply plan this apply installed from and deleted (ADR-0024).
@@ -3144,8 +3145,8 @@ export async function applyRecipeObject(recipeInput, options = {}, artifactServi
   // on after such a failure, so a later step that fails names them with its own error.
   /** @type {unknown[]} */
   const leftoverFailures = [];
-  /** @type {{ files?: string[], createdPackageJSON?: boolean }} */
-  const rollback = {};
+  /** @type {ApplyRollback} */
+  const rollback = { report: null };
   try {
     return await planAndApplyRecipe(
       recipeInput,
@@ -3155,33 +3156,41 @@ export async function applyRecipeObject(recipeInput, options = {}, artifactServi
       rollback,
     );
   } catch (error) {
-    const reported = rollback.files ? errorAfterRollback(error, rollback) : error;
+    const reported = rollback.report
+      ? errorAfterRollback(error, rollback.report, rollback.createdPackageJSON === true)
+      : error;
     throw errorWithLeftovers(reported, leftoverFailures);
   }
 }
 
 /**
+ * @typedef {{ report: RolledBackTransaction | null, createdPackageJSON?: boolean }} ApplyRollback
+ *   What the rollback of an interrupted artifact transaction changed once apply has run it, or
+ *   null while it has not run one (#612), and whether apply created package.json under
+ *   create-here after it (ADR-0024, Decision 3).
+ * @typedef {import("./artifact-lifecycle.js").RolledBackTransaction} RolledBackTransaction
+ */
+
+/**
  * ADR-0024, Decision 3: apply rolls back an interrupted artifact transaction before its refusals,
  * so a refusal that follows can no longer say that Calavera wrote nothing. The error says first
- * that apply rolled back the transaction and which files that restored, and, under create-here,
- * that apply then created package.json, and the refusal's own "stopped before writing anything"
- * becomes "anything else". How a rollback is reported in the result belongs to #612. The refusal
- * stays the cause, with its code and any errors it aggregates, for diagnostics; its message is
- * rewritten the same way, so the error chain does not repeat the claim it replaces.
+ * what the rollback restored and removed (#612), and, under create-here, that apply then created
+ * package.json, and the refusal's own "stopped before writing anything" becomes "anything else".
+ * The refusal stays the cause, with its code and any errors it aggregates, for diagnostics; its
+ * message is rewritten the same way, so the error chain does not repeat the claim it replaces.
  *
  * @param {unknown} error
- * @param {{ files?: string[], createdPackageJSON?: boolean }} rollback What apply restored, and
- *   whether it created package.json after that.
+ * @param {RolledBackTransaction} report What the rollback changed.
+ * @param {boolean} createdPackageJSON Whether apply created package.json after the rollback.
  */
-function errorAfterRollback(error, { files = [], createdPackageJSON = false }) {
+function errorAfterRollback(error, report, createdPackageJSON) {
   /** @param {string} text */
   const rewrite = (text) =>
     text
       .replaceAll("stopped before writing anything", "then stopped before writing anything else")
       .replaceAll("stop before writing anything", "stop before writing anything else");
-  const restored = files.length > 0 ? `, which restored ${files.join(", ")}` : "";
   const created = createdPackageJSON ? ", and then created package.json" : "";
-  const prefix = `Apply first rolled back an interrupted artifact transaction${restored}${created}.`;
+  const prefix = `Apply first ${rolledBackTransactionClause(report)}${created}.`;
   if (!(error instanceof Error)) return new Error(`${prefix} ${rewrite(String(error))}`);
   error.message = rewrite(error.message);
   return new Error(`${prefix} ${error.message}`, { cause: error });
@@ -3193,8 +3202,7 @@ function errorAfterRollback(error, { files = [], createdPackageJSON = false }) {
  * @param {ArtifactServices} artifactServices
  * @param {unknown[]} leftoverFailures Receives each failure to remove a temporary folder after the
  *   last planning step.
- * @param {{ files?: string[], createdPackageJSON?: boolean }} rollback Receives the files apply restored when it rolled back an
- *   interrupted artifact transaction, and whether apply then created package.json under create-here.
+ * @param {ApplyRollback} rollback Receives what apply rolled back, once it has.
  * @returns {Promise<ApplyResult>}
  */
 async function planAndApplyRecipe(
@@ -3261,9 +3269,7 @@ async function planAndApplyRecipe(
  * @param {ManifestDecision | undefined} manifestDecision
  * @param {ArtifactServices} artifactServices
  * @param {unknown[]} leftoverFailures
- * @param {{ files?: string[], createdPackageJSON?: boolean }} rollback Receives the files apply
- *   restored when it rolled back an interrupted artifact transaction, and whether apply then created
- *   package.json under create-here.
+ * @param {ApplyRollback} rollback
  * @returns {Promise<ApplyResult>}
  */
 async function applyRecipeHere(
@@ -3279,11 +3285,7 @@ async function applyRecipeHere(
   // recipe, before every refusal below, before the state is read, because the rollback restores
   // the state, and before the plan check, because it restores the lock the plan records. A dry run
   // still refuses a pending transaction instead, when it prepares the artifact sources.
-  if (!applyOptions.dryRun) {
-    const restored = await pendingRollbackFiles();
-    await recoverArtifactTransaction();
-    if (restored !== null) rollback.files = restored;
-  }
+  if (!applyOptions.dryRun) rollback.report = await recoverArtifactTransaction();
   // A recipe that cannot apply in this directory stops before anyone is asked for an input value.
   // These checks read only the selections and the package manager, which inputs do not change.
   const integrations = resolveRecipeIntegrations(recipeInput);
@@ -4038,6 +4040,7 @@ async function applyRecipeHere(
     ...(planReport.removedPlanPath === undefined
       ? {}
       : { removedPlanPath: planReport.removedPlanPath }),
+    ...(rollback.report ? { rolledBackTransaction: rollback.report } : {}),
   };
   return result;
 }
@@ -7977,6 +7980,12 @@ function printResult(result, asJSON = false, { dryRun: commandDryRun = false, no
     printSummaryLines(applySummaryLines(result, { noInstall }));
     return;
   }
+
+  // #612: an artifacts command that rolled back an interrupted transaction says so first.
+  const rolledBack = /** @type {RolledBackTransaction | undefined} */ (
+    result.command.startsWith("artifacts ") ? result.rolledBackTransaction : undefined
+  );
+  if (rolledBack) logger.warn(`Calavera first ${rolledBackTransactionClause(rolledBack)}.`);
 
   if (result.command === "artifacts status" || result.command === "artifacts doctor") {
     const report = /** @type {import("./artifact-status-report.js").ArtifactStatusReport} */ (
