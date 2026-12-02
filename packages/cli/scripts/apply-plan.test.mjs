@@ -365,6 +365,21 @@ test("a symbolic link at the plan's path is replaced by the dry run, and refused
   });
 });
 
+// Merge-gate review of PR #1456: a dry run cannot replace a folder, so the remedy is to delete it.
+test("a folder at the plan's path stops apply_recipe with a remedy that deletes it, and stays", async () => {
+  await inProject(async () => {
+    const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
+    const recipe = recipeWith([GOAL]);
+    await mkdir(APPLY_PLAN_PATH, { recursive: true });
+
+    await assertStopsOnPlan(
+      () => callMcpTool("apply_recipe", { recipe, noInstall: true }, registry),
+      [/is not a regular file/, /A dry run cannot replace it/, /Delete it, then run/],
+    );
+    assert.equal((await lstat(APPLY_PLAN_PATH)).isDirectory(), true, "the folder stays");
+  });
+});
+
 test("a planned version the registry serves with other bytes stops apply_recipe before it downloads anything, and the plan stays (#1364)", async () => {
   await inProject(async () => {
     const releases = new Map([[GOAL, "0.1.0"]]);

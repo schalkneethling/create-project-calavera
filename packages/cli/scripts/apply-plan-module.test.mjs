@@ -377,6 +377,18 @@ test("apply refuses a plan that is not a plan object, lacks a field, or names an
     );
 });
 
+// Merge-gate review of PR #1456: the parser's error stays the cause, so its position survives.
+test("a plan that is not valid JSON keeps the parser's error as the cause", () => {
+  assert.throws(
+    () => plannedArtifacts(file("{"), expected),
+    (/** @type {Error} */ error) => {
+      assert.match(error.message, /is not valid JSON, so apply cannot use it/);
+      assert.ok(error.cause instanceof SyntaxError, String(error.cause));
+      return true;
+    },
+  );
+});
+
 test("apply refuses planned artifacts in another order, or none where the recipe has unlocked ones, and names both lists", () => {
   const two = { ...expected, unlockedIds: ["skill-project-goal", "skill-code-review"] };
   assert.throws(

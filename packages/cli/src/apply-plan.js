@@ -261,21 +261,31 @@ export async function readPlanOnDisk() {
 export function plannedArtifacts(onDisk, expected) {
   if (onDisk.kind === "missing") return undefined;
   const remedy = `Run ${expected.dryRunCommand} again, which replaces it, and review what it shows, or delete ${APPLY_PLAN_PATH} to apply without it.`;
-  /** @param {string} problem */
-  const unusable = (problem) =>
+  /**
+   * @param {string} problem
+   * @param {unknown} [cause]
+   */
+  const unusable = (problem, cause) =>
     new Error(
       `${APPLY_PLAN_PATH} ${problem}, so apply cannot use it, and Calavera stopped before writing anything. ${remedy}`,
+      cause === undefined ? undefined : { cause },
     );
   if (onDisk.kind === "link") {
     throw unusable(`is a symbolic link to ${onDisk.target}, not a regular file`);
   }
-  if (onDisk.kind === "other") throw unusable("is not a regular file");
+  if (onDisk.kind === "other") {
+    // A dry run renames its plan into place, which cannot replace a folder (merge-gate review of
+    // PR #1456), so the remedy deletes it first.
+    throw new Error(
+      `${APPLY_PLAN_PATH} is not a regular file, so apply cannot use it, and Calavera stopped before writing anything. A dry run cannot replace it either. Delete it, then run ${expected.dryRunCommand} again and review what it shows, or apply without a plan.`,
+    );
+  }
 
   let plan;
   try {
     plan = JSON.parse(onDisk.bytes.toString("utf8"));
-  } catch {
-    throw unusable("is not valid JSON");
+  } catch (error) {
+    throw unusable("is not valid JSON", error);
   }
   if (plan === null || typeof plan !== "object" || Array.isArray(plan)) {
     throw unusable("does not hold a plan object");
