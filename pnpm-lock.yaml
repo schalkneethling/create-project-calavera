@@ -3270,8 +3270,8 @@ packages:
     resolution: {integrity: sha512-qtbgXJqE9xdWqlE520y+vG4c1lgqWrDHN7Y2YcrV1XudLuc2Y5aMXhAyPBGl57h8MNoprvL/mAJiISUIadvS9w==}
     engines: {node: '>= 18.6.0'}
 
-  tar@7.5.22:
-    resolution: {integrity: sha512-MFO/QzvtAOmJbkhOaCTvbGcFN9L9b+JunIsDwaKljSOdcLMea3NJ1k9Usz/rjdfSXTq4dfzfeS7W4p4YOAAHeA==}
+  tar@7.5.24:
+    resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
     engines: {node: '>=18'}
 
   tinyexec@1.3.1:
@@ -5671,7 +5671,7 @@ snapshots:
       nopt: 10.0.1
       proc-log: 7.0.0
       semver: 7.8.6
-      tar: 7.5.22
+      tar: 7.5.24
       tinyglobby: 0.2.17
       undici: 8.12.3
       which: 7.0.0
@@ -5875,7 +5875,7 @@ snapshots:
       proc-log: 7.0.0
       sigstore: 5.0.0(supports-color@10.2.2)
       ssri: 14.0.0
-      tar: 7.5.22
+      tar: 7.5.24
     transitivePeerDependencies:
       - kerberos
       - supports-color
@@ -6146,7 +6146,7 @@ snapshots:
   skills@1.9.1:
     dependencies:
       nostics: 1.4.0
-      tar: 7.5.22
+      tar: 7.5.24
       yaml: 2.9.1
 
   slash@5.1.0: {}
@@ -6307,7 +6307,7 @@ snapshots:
       yaml: 2.9.1
       yaml-types: 0.3.0(yaml@2.9.1)
 
-  tar@7.5.22:
+  tar@7.5.24:
     dependencies:
       '@isaacs/fs-minipass': 4.0.1
       chownr: 3.0.0

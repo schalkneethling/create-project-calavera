@@ -834,6 +834,27 @@ Project-local config targets:
 - Cursor: `.cursor/mcp.json`
 - OpenCode: `opencode.json`
 
+The config pins the MCP server to the release that wrote it. When you update
+the CLI, update that pin too, for example with `--init --mcp-harness <host>`,
+which updates a pin Calavera wrote. An agent whose MCP server is pinned to an
+earlier release applies recipes with that release, which can undo what a later
+release does: a release from before Calavera recorded who owns each generated
+script replaces the `package.json` scripts a later release keeps as your own
+and drops their record. `apply --dry-run`, the
+apply summary, and `doctor` warn when a project MCP config pins a release
+earlier than the CLI that runs them, naming the file, the version, and how to
+update it. The remedy is the `--init --mcp-harness <host> --config <recipe>`
+command, which installs no skill the recipe does not select, when `--init` can
+update the pin. Otherwise it is the pin to change by hand: for an entry Calavera
+did not write, or that `--init` cannot rewrite without changing other settings;
+when the folder of that file, `.agents`, `.calavera`, or a folder below them that
+`--init` writes into is a symbolic link, which `--init` does not write through;
+without a recipe file `--init --config` can read, unless the apply writes one;
+and in a dry run
+under `apply-at-ancestor`, where `--init` in the ancestor would stop that apply. They read only a regular file of at most 1 MiB inside the project,
+and never follow a link out of it. When such a file exists but cannot be read,
+they say so with the reason, such as `EACCES`, and print none of its text.
+
 Use the package manager declared by the target project's `package.json`.
 When configuring MCP manually, choose the matching command and put the first
 word in the MCP `command` field and the remaining words in `args`:
@@ -1114,13 +1135,16 @@ workspace root, the test step is `vp run -r test`, which runs each member's
 projects keep a `quality` script without `vp` when it runs two or more of
 Calavera's scripts. With only one, such as `npm run knip`, Calavera does not
 generate `quality`, because it would only repeat that script. Apply records
-the `quality` value it writes in `.calavera/state.json` as `qualityScript`.
-When it writes none, it keeps a record that still equals the project's
-value, and records `null` otherwise. When it does not generate `quality`, it removes the existing
-`quality` if that record holds exactly the same value, because then Calavera
-wrote it. It keeps any other value, including one an earlier release wrote
-before this record existed, and the dry run says so; when the state file has
-no record and the value matches what an earlier release wrote for the recipe,
+each script it writes, `quality` included, in the `packageScripts` record of
+`.calavera/state.json`, with the value it wrote. When it writes no `quality`,
+it keeps a record that still equals the project's value, and records the
+script as your own when you changed it. A state file from 7.0.0 to 7.0.1 holds
+`qualityScript` instead, which apply converts once. When it does not generate
+`quality`, it removes the existing `quality` if that record holds exactly the
+same value, because then Calavera wrote it. It keeps any other value, including one an earlier release wrote
+before 7.0.0 started recording it, and the dry run says so; when the state
+file is from a release before 7.0.0, which has neither `packageScripts` nor
+`qualityScript`, and the value matches what an earlier release wrote for the recipe,
 the dry run names the match, so you can remove it. A recipe that sets
 `scripts.quality` to `false` leaves `quality` alone: apply neither writes nor
 removes it, and keeps a record that holds the project's value, so a later apply
@@ -1133,6 +1157,30 @@ exactly one Calavera wrote with Stylelint; it keeps any other value as your own,
 and never overwrites a `lint:styles` of your own. Without that state file,
 `lint` and `lint:fix` are not renamed. See
 [ADR-0013](docs/adr/0013-quality-runs-vite-plus-checks.md).
+
+A script under a name Calavera generates is yours when its value is not one
+Calavera can show it wrote, for example a `knip` you changed to
+`knip --production`, or a `lint:html` that was in `package.json` before the
+first apply. Apply keeps such a script, records it as yours in the
+`packageScripts` record of `.calavera/state.json`, and names it once in the
+dry run and once in the summary, with your value, Calavera's value, and the
+command that hands it back:
+`npm create project-calavera apply -- --reown-package-script knip`. The
+command runs as printed from the folder where you ran apply. A dry run's
+command names the recipe you passed with `--config`, even one outside the
+project, and keeps `--manifest-choice`. After a completed apply, it names the
+recipe apply wrote, and after apply-at-ancestor it first changes into the
+ancestor folder. The command `dry_run_apply` gives runs once `apply_recipe` has
+written the recipe. It names the script again only when Calavera's value for it
+changes. A script you
+delete is written again. `--reown-package-script <name>`, or
+`--reown-package-scripts <names>` for a comma-separated list, hands a script
+back, so apply replaces your value with Calavera's; save a copy first if you
+need it. The MCP tools `inspect_project`, `dry_run_apply`, and `apply_recipe`
+take the same list as `reownPackageScripts`. A name the recipe does not write
+stops the dry run and apply before anything is written. The `--json` and MCP
+results list each kept script in `keptScripts`. See
+[ADR-0025](docs/adr/0025-edited-generated-scripts-stay-project-owned.md).
 
 See [`docs/vite-plus-and-delta-mode.md`](docs/vite-plus-and-delta-mode.md) for
 the Vite+ design boundary and delta workflow guidance.

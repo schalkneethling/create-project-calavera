@@ -3765,11 +3765,25 @@ function linkedFolderRefusal(link) {
  * @param {string[]} folders Project paths of the folders the command writes into.
  */
 export async function refuseLinkedArtifactFolders(folders) {
+  const link = await firstLinkedFolder(folders);
+  if (link !== null) throw new Error(linkedFolderRefusal(link));
+}
+
+/**
+ * The first symbolic link on the path of any of `folders`, from the project folder down, or null
+ * when every folder on those paths is a real folder or does not exist yet. A folder whose name
+ * differs only in capitals on a file system that ignores them is not a link.
+ *
+ * @param {string[]} folders Project paths of the folders the command writes into.
+ * @returns {Promise<string | null>}
+ */
+export async function firstLinkedFolder(folders) {
   const projectRoot = resolve(".");
   for (const folder of folders) {
     const link = await linkedFolder(projectRoot, resolve(folder));
-    if (link !== null) throw new Error(linkedFolderRefusal(link));
+    if (link !== null) return link;
   }
+  return null;
 }
 
 /**

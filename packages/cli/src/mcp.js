@@ -72,6 +72,10 @@ const reownManagedFilesSchema = z
   .array(z.string())
   .optional()
   .describe(recipeToolInputDescriptions.reownManagedFiles);
+const reownPackageScriptsSchema = z
+  .array(z.string())
+  .optional()
+  .describe(recipeToolInputDescriptions.reownPackageScripts);
 
 /** The dry run a refusal of the apply plan, or of a planned artifact version, names (ADR-0024). */
 const DRY_RUN_TOOL = "dry_run_apply";
@@ -129,6 +133,7 @@ const toolConfigs = {
     inputSchema: z.object({
       recipe: recipeSchema.optional().describe(recipeToolInputDescriptions.recipe),
       reownManagedFiles: reownManagedFilesSchema,
+      reownPackageScripts: reownPackageScriptsSchema,
     }),
     annotations: toolAnnotations.read,
   },
@@ -192,6 +197,7 @@ const toolConfigs = {
       config: z.string().default(CONFIG_FILE).describe(recipeToolInputDescriptions.config),
       writeConfig: z.boolean().default(true).describe(recipeToolInputDescriptions.writeConfig),
       reownManagedFiles: reownManagedFilesSchema,
+      reownPackageScripts: reownPackageScriptsSchema,
       manifestChoice: manifestChoiceSchema,
     }),
     // Loose, as the integration output schema in tool-schemas.js is: the result carries more than
@@ -239,6 +245,7 @@ const toolConfigs = {
       writeConfig: z.boolean().default(true).describe(recipeToolInputDescriptions.writeConfig),
       noInstall: z.boolean().default(false).describe(recipeToolInputDescriptions.noInstall),
       reownManagedFiles: reownManagedFilesSchema,
+      reownPackageScripts: reownPackageScriptsSchema,
       manifestChoice: manifestChoiceSchema,
     }),
     annotations: toolAnnotations.apply,
@@ -279,6 +286,19 @@ function optionalReownManagedFiles(value) {
 
 /**
  * @param {unknown} value
+ * @returns {string[]}
+ */
+function optionalReownPackageScripts(value) {
+  if (value === undefined) {
+    return [];
+  }
+
+  assertStringArray("reownPackageScripts", value);
+  return value;
+}
+
+/**
+ * @param {unknown} value
  * @returns {ManifestChoice | undefined}
  */
 function optionalManifestChoice(value) {
@@ -312,6 +332,7 @@ async function inspectProjectTool(args) {
   const recipe = args.recipe === undefined ? undefined : assertRecipeInput(args.recipe);
   return inspectProject(recipe, {
     reownManagedFiles: optionalReownManagedFiles(args.reownManagedFiles),
+    reownPackageScripts: optionalReownPackageScripts(args.reownPackageScripts),
   });
 }
 
@@ -402,6 +423,7 @@ async function dryRunApplyTool(args, artifactServices) {
       assumeYes: true,
       packageManager: /** @type {PackageManager | undefined} */ (args.packageManager),
       reownManagedFiles: optionalReownManagedFiles(args.reownManagedFiles),
+      reownPackageScripts: optionalReownPackageScripts(args.reownPackageScripts),
       manifestChoice: optionalManifestChoice(args.manifestChoice),
       config: await projectConfigPath(args.config),
       writeConfig,
@@ -455,6 +477,7 @@ async function applyRecipeTool(args, artifactServices) {
       assumeYes: true,
       packageManager: /** @type {PackageManager | undefined} */ (args.packageManager),
       reownManagedFiles: optionalReownManagedFiles(args.reownManagedFiles),
+      reownPackageScripts: optionalReownPackageScripts(args.reownPackageScripts),
       manifestChoice: optionalManifestChoice(args.manifestChoice),
       config,
       writeConfig,
