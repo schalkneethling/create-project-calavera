@@ -226,3 +226,31 @@ test("a rollback that cannot remove the emptied transactions folder warns, and s
     assert.deepEqual(warnings, [WARNING]);
   });
 });
+
+// CodeRabbit review of #1469: in artifacts install, a cache block that fails stops the command
+// before the install's own cleanup runs, so the cache block removes the empty folder itself.
+test("artifacts install whose cache block fails before it commits leaves no empty transaction folder", async (t) => {
+  await inProject(async () => {
+    await applyRecipeObject(
+      buildRecipe("minimal", [], "npm"),
+      APPLY_OPTIONS,
+      stubRegistry(new Map()),
+    );
+    await writeFile("calavera.config.json", `${JSON.stringify(RECIPE, null, 2)}\n`);
+    const writeFileOriginal = fsPromises.writeFile;
+    t.mock.method(fsPromises, "writeFile", (/** @type {string} */ path, ...rest) =>
+      String(path).endsWith(join("records", "state.json"))
+        ? Promise.reject(new Error("ENOSPC: no space left on device"))
+        : writeFileOriginal(path, ...rest),
+    );
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+
+    await assert.rejects(artifactCommand("install"), /ENOSPC/);
+
+    await assertNoStagingFolders();
+  });
+});

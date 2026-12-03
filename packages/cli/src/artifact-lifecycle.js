@@ -1764,8 +1764,9 @@ function refusedRedirect(error, packageName, retryCommand) {
  * @param {{ reportsFormatFailure?: boolean, keepsTransactionRoot?: boolean }} [options] With
  *   `reportsFormatFailure`, as the status report passes it, a formatter that cannot format the
  *   state stops with a `CacheBlockFormatFailure`, so the report can name it and go on (owner
- *   decision of 2026-11-25). With `keepsTransactionRoot`, as the install passes it, the empty
- *   `.calavera/.transactions` stays for the install's own transaction, whose cleanup removes it
+ *   decision of 2026-11-25). With `keepsTransactionRoot`, as the install passes it, a block that
+ *   commits leaves the empty `.calavera/.transactions` for the install's own transaction, whose
+ *   cleanup removes it; a block that fails removes it, because the install then does not run
  *   (#606).
  * @returns {Promise<unknown[]>} Each failure to remove the transaction's staging folder after the
  *   block committed, for `temporaryFolderLeftovers`.
@@ -1821,7 +1822,12 @@ async function commitArtifactCacheBlock(
     // staging folder is removed, and a folder that stays is named after the failure that stopped
     // the command, with its remedy (#1136).
     if (!commitStarted || stoppedAtForeignJournal(error) || !(await fileExists(TRANSACTION_PATH))) {
-      throw errorWithLeftovers(error, await cleanupFailures([removeStaging]));
+      // #606: a failure stops the command, so no later transaction removes the empty
+      // `.calavera/.transactions` for it, even when the caller asked to keep it on success.
+      throw errorWithLeftovers(
+        error,
+        await cleanupFailures([() => removeStagingFolder(stagingRoot)]),
+      );
     }
     throw error;
   }
