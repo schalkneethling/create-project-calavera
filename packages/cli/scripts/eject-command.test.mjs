@@ -922,10 +922,17 @@ test("a declined run says that it recovered a pending transaction", async () => 
       ".calavera/artifact-transaction.json",
       `${JSON.stringify({ schemaVersion: 1, transactionRoot: join(root, ".calavera/.transactions/t"), operations: [] })}\n`,
     );
-    const { result } = await ejectInteractively([], false);
+    const { result, shown } = await ejectInteractively([], false);
     assert.equal(
       result.message,
-      "eject cancelled. It recovered the pending artifact transaction first, as every artifacts command does, and changed nothing else.",
+      // #612: the message names what the rollback changed, here nothing, as apply reports it.
+      "eject cancelled. It first rolled back an interrupted artifact transaction, which changed no project file, and changed nothing else.",
+    );
+    // #612 review: the rollback ran before the question, so the list that the person approves
+    // says what it changed.
+    assert.match(
+      shown,
+      /^eject first rolled back an interrupted artifact transaction, which changed no project file\. eject would remove \d+ items/,
     );
   });
 });
@@ -1053,7 +1060,7 @@ test("a run whose only footprint was a pending transaction says that it recovere
     const result = await eject(["--yes"]);
     assert.equal(
       result.message,
-      "eject recovered the pending artifact transaction first, as every artifacts command does. eject found no Calavera footprint to remove here.",
+      "eject first rolled back an interrupted artifact transaction, which changed no project file. eject found no Calavera footprint to remove here.",
     );
   });
 });
@@ -1101,7 +1108,7 @@ test("an approved run marks no removed item as a kept record, and --yes says tha
     const yes = await eject(["--yes"]);
     assert.match(
       yes.message,
-      /^eject recovered the pending artifact transaction first, as every artifacts command does\. Removed \d+ items; --yes left 1 item/,
+      /^eject first rolled back an interrupted artifact transaction, which changed no project file\. Removed \d+ items; --yes left 1 item/,
     );
   });
 });

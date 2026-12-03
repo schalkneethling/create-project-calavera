@@ -10,6 +10,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   readlink,
@@ -291,7 +292,7 @@ function registryNotes() {
  * the same way (#1227). The list of actions comes from this table, so an action cannot run without
  * also being named.
  *
- * @type {Readonly<Record<string, (options: ArtifactOptions, registry: ReturnType<typeof artifactRegistry>, loadFormatter: ReturnType<typeof artifactFormatterLoader>, services: ArtifactServices) => Promise<unknown>>>}
+ * @type {Readonly<Record<string, (options: ArtifactOptions, registry: ReturnType<typeof artifactRegistry>, loadFormatter: ReturnType<typeof artifactFormatterLoader>, services: ArtifactServices) => Promise<object>>>}
  */
 const ARTIFACT_ACTION_RUNNERS = Object.freeze({
   install: (options, registry, loadFormatter) =>
@@ -340,14 +341,22 @@ export async function runArtifactCommand(options, services = {}) {
   // recovering it, because the recovery writes files; every other action recovers it first.
   if (action === "doctor")
     return writesNothing ? runAction() : withArtifactTransactionLock(runAction);
-  if (writesNothing) {
-    await recoverArtifactTransaction();
-    return runAction();
-  }
-  return withArtifactTransactionLock(async () => {
-    await recoverArtifactTransaction();
-    return runAction();
-  });
+  // #612: the result names what the recovery rolled back, and so does an error after it.
+  const recoverThenRun = async () => {
+    const rolledBack = await recoverArtifactTransaction();
+    if (rolledBack === null) return runAction();
+    try {
+      return { ...(await runAction()), rolledBackTransaction: rolledBack };
+    } catch (error) {
+      throw new Error(
+        `Calavera first ${rolledBackTransactionClause(rolledBack)}. ${messageOf(error)}`,
+        {
+          cause: error,
+        },
+      );
+    }
+  };
+  return writesNothing ? recoverThenRun() : withArtifactTransactionLock(recoverThenRun);
 }
 
 /**
@@ -488,7 +497,7 @@ export async function pendingRollbackFiles() {
   // (#1193), so every target has its own, non-empty project path.
   const replaced = [];
   for (const operation of operations) {
-    if ((await fileExists(operation.backup)) || !operation.hadTarget) {
+    if ((await pathExists(operation.backup)) || !operation.hadTarget) {
       replaced.push(relative(resolve("."), operation.target));
     }
   }
@@ -1752,9 +1761,13 @@ function refusedRedirect(error, packageName, retryCommand) {
  * @param {ReturnType<typeof createEmptyState>} state
  * @param {() => Promise<ProjectFormatter>} loadFormatter
  * @param {boolean} dryRun
- * @param {{ reportsFormatFailure?: boolean }} [options] With `reportsFormatFailure`, as the status
- *   report passes it, a formatter that cannot format the state stops with a
- *   `CacheBlockFormatFailure`, so the report can name it and go on (owner decision of 2026-11-25).
+ * @param {{ reportsFormatFailure?: boolean, keepsTransactionRoot?: boolean }} [options] With
+ *   `reportsFormatFailure`, as the status report passes it, a formatter that cannot format the
+ *   state stops with a `CacheBlockFormatFailure`, so the report can name it and go on (owner
+ *   decision of 2026-11-25). With `keepsTransactionRoot`, as the install passes it, a block that
+ *   commits leaves the empty `.calavera/.transactions` for the install's own transaction, whose
+ *   cleanup removes it; a block that fails removes it, because the install then does not run
+ *   (#606).
  * @returns {Promise<unknown[]>} Each failure to remove the transaction's staging folder after the
  *   block committed, for `temporaryFolderLeftovers`.
  */
@@ -1763,7 +1776,7 @@ async function commitArtifactCacheBlock(
   state,
   loadFormatter,
   dryRun,
-  { reportsFormatFailure = false } = {},
+  { reportsFormatFailure = false, keepsTransactionRoot = false } = {},
 ) {
   if (!cacheBlock.writesState) return [];
   let stateText;
@@ -1788,7 +1801,8 @@ async function commitArtifactCacheBlock(
   const stagingRoot = resolve(TRANSACTION_ROOT, `${Date.now()}-${process.pid}`);
   const stagedState = join(stagingRoot, "records", "state.json");
   const stagedGitignore = join(stagingRoot, "records", "gitignore");
-  const removeStaging = () => removeTemporaryFolder(stagingRoot);
+  const removeStaging = () =>
+    keepsTransactionRoot ? removeTemporaryFolder(stagingRoot) : removeStagingFolder(stagingRoot);
   let commitStarted = false;
   try {
     await mkdir(dirname(stagedState), { recursive: true });
@@ -1808,7 +1822,12 @@ async function commitArtifactCacheBlock(
     // staging folder is removed, and a folder that stays is named after the failure that stopped
     // the command, with its remedy (#1136).
     if (!commitStarted || stoppedAtForeignJournal(error) || !(await fileExists(TRANSACTION_PATH))) {
-      throw errorWithLeftovers(error, await cleanupFailures([removeStaging]));
+      // #606: a failure stops the command, so no later transaction removes the empty
+      // `.calavera/.transactions` for it, even when the caller asked to keep it on success.
+      throw errorWithLeftovers(
+        error,
+        await cleanupFailures([() => removeStagingFolder(stagingRoot)]),
+      );
     }
     throw error;
   }
@@ -1878,6 +1897,7 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
     state,
     loadFormatter,
     options.dryRun,
+    { keepsTransactionRoot: true },
   );
   const result = await stageArtifactInstall(
     stagedRecipe,
@@ -1952,7 +1972,8 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
   const stagingRoot = dryRun
     ? await createTemporaryFolder("calavera-artifact-stage-")
     : resolve(TRANSACTION_ROOT, `${Date.now()}-${process.pid}`);
-  const dispose = () => removeTemporaryFolder(stagingRoot);
+  const dispose = () =>
+    dryRun ? removeTemporaryFolder(stagingRoot) : removeStagingFolder(stagingRoot);
   /** @type {Map<string, string>} */
   const sourcePaths = new Map();
   /** @type {ArtifactLockEntry[]} */
@@ -2353,6 +2374,13 @@ async function commitLockedTransaction(transactionRoot, operations) {
       `The artifact transaction root ${normalizedRoot} is outside ${resolve(TRANSACTION_ROOT)}.`,
     );
   }
+  // #612: the rollback removes the transaction root, so it is a folder of its own inside
+  // `.calavera/.transactions`, never that folder, which holds other transactions' staging.
+  if (!isPathBelow(resolve(TRANSACTION_ROOT), normalizedRoot)) {
+    throw new Error(
+      `The artifact transaction root ${normalizedRoot} is ${resolve(TRANSACTION_ROOT)} itself, not a folder inside it.`,
+    );
+  }
   /** @type {Map<string, number>} */
   const seenTargets = new Map();
   const journalOperations = [];
@@ -2399,7 +2427,9 @@ async function commitLockedTransaction(transactionRoot, operations) {
       staged,
       target,
       backup: join(normalizedRoot, "backups", String(index)),
-      hadTarget: await fileExists(target),
+      // `pathExists`, not `fileExists`, so a symbolic link whose destination does not resolve is
+      // backed up as the link it is (review of PR #1464).
+      hadTarget: await pathExists(target),
     });
   }
 
@@ -2411,18 +2441,46 @@ async function commitLockedTransaction(transactionRoot, operations) {
   for (const operation of journalOperations) {
     Object.assign(operation, { writtenHash: await writtenFingerprint(operation.staged) });
   }
+  const createdFolders = await missingTargetFolders(projectRoot, journalOperations);
 
+  // #612: what the moves put in place reaches the disk before the journal that names it, so after
+  // a power loss the journal never names a staged file that lost its bytes.
+  for (const operation of journalOperations) await flushTree(operation.staged);
   // #611: created exclusively, so a commit never replaces a journal it did not create. Under the
   // lock, such a journal is one an ended command left, which recovery rolls back first.
   const journal = {
     schemaVersion: 1,
     transactionRoot: normalizedRoot,
     operations: journalOperations,
+    createdFolders,
   };
-  if (!(await createFileExclusively(TRANSACTION_PATH, `${JSON.stringify(journal, null, 2)}\n`))) {
+  if (
+    !(await createFileExclusively(TRANSACTION_PATH, `${JSON.stringify(journal, null, 2)}\n`, {
+      flush: true,
+    }))
+  ) {
     throw new ForeignJournalError(
       `Calavera did not start the artifact transaction, because ${TRANSACTION_PATH} already records one that this command did not create. If another Calavera command is running in this project, wait for it to finish. Then run this command again, which rolls that transaction back before it starts its own.`,
     );
+  }
+  // #612: the journal's bytes reached the disk before its name did. Its entry in its folder, and the
+  // folder that receives the backups, each with every folder above it up to and including the
+  // project root, reach the disk before the first move. So a power loss can never keep a move and
+  // lose the journal that undoes it, leave an empty journal that no command can read, or keep a
+  // target's move into its backup and lose the backup's name, which would leave the rollback
+  // nothing to restore. This command may have created `.calavera` itself, so the project root,
+  // which holds its entry, is flushed too.
+  const backupFolders = [
+    ...new Set(
+      journalOperations.filter(({ hadTarget }) => hadTarget).map(({ backup }) => dirname(backup)),
+    ),
+  ];
+  for (const folder of backupFolders) await mkdir(folder, { recursive: true });
+  for (const folder of foldersUpToRoot(projectRoot, [
+    dirname(resolve(TRANSACTION_PATH)),
+    ...backupFolders,
+  ])) {
+    await flushFolder(folder);
   }
   for (const operation of journalOperations) {
     await mkdir(dirname(operation.target), { recursive: true });
@@ -2432,17 +2490,186 @@ async function commitLockedTransaction(transactionRoot, operations) {
     }
     await rename(operation.staged, operation.target);
   }
+  // #612: every move reaches the disk before the journal's removal does, and the removal reaches
+  // it before the caller removes the backups, so a power loss never leaves a half-moved project
+  // without its journal, or a journal whose backups are gone.
+  await flushFolders(movedFolders(journalOperations, createdFolders));
   await rm(TRANSACTION_PATH, { force: true });
+  await flushFolder(dirname(resolve(TRANSACTION_PATH)));
+}
+
+/**
+ * The folders between the project root and each target that do not exist yet, so the commit
+ * creates them, deepest first. The journal records them, so a rollback after an interrupted
+ * commit removes them again when they are still empty (#612).
+ *
+ * @param {string} projectRoot
+ * @param {{ target: string }[]} operations
+ */
+async function missingTargetFolders(projectRoot, operations) {
+  /** @type {Set<string>} */
+  const missing = new Set();
+  for (const { target } of operations) {
+    for (let folder = dirname(target); isPathBelow(projectRoot, folder); folder = dirname(folder)) {
+      if (await pathExists(folder)) break;
+      missing.add(folder);
+    }
+  }
+  return [...missing].sort((a, b) => b.length - a.length || a.localeCompare(b));
+}
+
+/**
+ * Each folder of `folders`, all inside `projectRoot`, and every folder above it up to and including
+ * `projectRoot`, each once, so a commit flushes a folder that two of them share only once.
+ *
+ * @param {string} projectRoot
+ * @param {string[]} folders
+ */
+function foldersUpToRoot(projectRoot, folders) {
+  /** @type {Set<string>} */
+  const chain = new Set();
+  for (const folder of folders) {
+    for (let current = folder; !chain.has(current); current = dirname(current)) {
+      chain.add(current);
+      if (!isPathBelow(projectRoot, current)) break;
+    }
+  }
+  return [...chain];
+}
+
+/**
+ * The folders whose entries the moves of `operations` changed: each target's, backup's, and staged
+ * path's folder, and the folder that holds each folder the commit created.
+ *
+ * @param {{ staged: string, target: string, backup: string, hadTarget: boolean }[]} operations
+ * @param {string[]} createdFolders
+ */
+function movedFolders(operations, createdFolders) {
+  return [
+    ...new Set([
+      ...operations.flatMap(({ staged, target, backup, hadTarget }) => [
+        dirname(staged),
+        dirname(target),
+        ...(hadTarget ? [dirname(backup)] : []),
+      ]),
+      ...createdFolders.map((folder) => dirname(folder)),
+    ]),
+  ].sort();
+}
+
+/**
+ * Error codes with which a file system refuses to flush a folder because it does not support it.
+ * The folder's entries are then as durable as that file system makes them.
+ */
+const UNFLUSHABLE_FOLDER_CODES = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP"]);
+
+/**
+ * Flushes the file at `path` to the disk (fsync). On macOS, fsync hands the data to the drive but
+ * does not empty the drive's own cache, which only `F_FULLFSYNC` does and Node.js does not offer,
+ * so there the flush orders the writes without forcing them past that cache. Windows flushes only a file opened for writing,
+ * and refuses to open a read-only file that way, so such a file is not flushed there.
+ *
+ * @param {string} path
+ */
+async function flushFile(path) {
+  let handle;
+  try {
+    handle = await open(path, process.platform === "win32" ? "r+" : "r");
+  } catch (error) {
+    const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+    if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) return;
+    throw error;
+  }
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Flushes the entries of the folder at `path` to the disk (fsync), so a file created, moved, or
+ * removed there stays that way after a power loss. Windows cannot open a folder, and NTFS records
+ * those changes in its own journal, so nothing is flushed there.
+ *
+ * @param {string} path
+ */
+async function flushFolder(path) {
+  if (process.platform === "win32") return;
+  const handle = await open(path, "r");
+  try {
+    await handle.sync();
+  } catch (error) {
+    if (!UNFLUSHABLE_FOLDER_CODES.has(/** @type {NodeJS.ErrnoException} */ (error).code ?? "")) {
+      throw error;
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Flushes each folder of `folders` that still exists.
+ *
+ * @param {string[]} folders
+ */
+async function flushFolders(folders) {
+  for (const folder of folders) {
+    if (await pathExists(folder)) await flushFolder(folder);
+  }
+}
+
+/**
+ * Flushes every file and folder at and below `path`, without following a symbolic link, whose own
+ * entry the flush of the folder that holds it covers.
+ *
+ * @param {string} path
+ */
+async function flushTree(path) {
+  const stats = await lstat(path);
+  if (stats.isDirectory()) {
+    for (const child of await readdir(path)) await flushTree(join(path, child));
+    await flushFolder(path);
+  } else if (stats.isFile()) {
+    await flushFile(path);
+  }
+}
+
+/**
+ * @typedef {{ restored: string[], removed: string[] }} RolledBackTransaction What the rollback of
+ *   an interrupted artifact transaction changed, as project paths in the journal's order: each
+ *   target it restored from its backup, and each target it removed because it did not exist before
+ *   the transaction (#612).
+ */
+
+/**
+ * What the rollback in `rolledBack` did, as a clause that follows "first" or "Calavera first", such
+ * as "rolled back an interrupted artifact transaction, which restored .gitignore and removed
+ * .agents/skills/review", so apply, the artifacts commands, and their errors say it the same way
+ * (#612).
+ *
+ * @param {RolledBackTransaction} rolledBack
+ */
+export function rolledBackTransactionClause({ restored, removed }) {
+  const list = (/** @type {string[]} */ paths) =>
+    new Intl.ListFormat("en", { type: "conjunction" }).format(paths);
+  const changes = [
+    ...(restored.length > 0 ? [`restored ${list(restored)}`] : []),
+    ...(removed.length > 0 ? [`removed ${list(removed)}`] : []),
+  ];
+  return `rolled back an interrupted artifact transaction, which ${changes.length > 0 ? changes.join(", and ") : "changed no project file"}`;
 }
 
 /**
  * Rolls back an artifact transaction that an interrupted command left pending, and removes its
  * journal. With `readOnly`, as in a dry run, it throws instead, because the rollback writes files.
+ * Returns what the rollback changed, or null when no transaction was pending.
  *
  * @param {{ readOnly?: boolean }} [options]
+ * @returns {Promise<RolledBackTransaction | null>}
  */
 export async function recoverArtifactTransaction(options = {}) {
-  if (!(await fileExists(TRANSACTION_PATH))) return;
+  if (!(await fileExists(TRANSACTION_PATH))) return null;
   if (options.readOnly) {
     // #611: a journal that a running command is committing needs no recovery, only time.
     const holder = await transactionLockHolder(resolve(TRANSACTION_LOCK_PATH));
@@ -2451,16 +2678,141 @@ export async function recoverArtifactTransaction(options = {}) {
   }
   // #611: only the command that holds the lock rolls a journal back, so a journal that another
   // running command is committing is never rolled back underneath it.
-  await withArtifactTransactionLock(async () => {
+  return withArtifactTransactionLock(async () => {
     // Another command may have finished its commit, and removed the journal, between this
     // command's check for the journal above and its taking the lock.
-    if (!(await fileExists(TRANSACTION_PATH))) return;
-    const { transactionRoot, operations } = await readTransactionJournal();
+    if (!(await fileExists(TRANSACTION_PATH))) return null;
+    const { transactionRoot, operations, createdFolders } = await readTransactionJournal();
     await refuseEditedRollbackTargets(resolve("."), operations);
-    await rollBackArtifactOperations(resolve("."), operations);
+    const rolledBack = await rollBackArtifactOperations(resolve("."), operations);
+    rolledBack.removed.push(...(await removeEmptyCreatedFolders(createdFolders, transactionRoot)));
+    // #612: the rollback reaches the disk before the journal's removal does, and the removal
+    // before the backups' removal, so a power loss never leaves a half-restored project without
+    // its journal, or a journal whose backups are gone.
+    await flushFolders(movedFolders(operations, createdFolders));
     await rm(TRANSACTION_PATH, { force: true });
-    await rm(transactionRoot, { recursive: true, force: true });
+    await flushFolder(dirname(resolve(TRANSACTION_PATH)));
+    // The rollback is complete once the journal is gone, so a transaction folder that stays is
+    // reported, not an error, and the report of what the rollback changed is never lost.
+    try {
+      await rm(transactionRoot, { recursive: true, force: true });
+    } catch (error) {
+      logger.warn(
+        `Calavera rolled back the interrupted artifact transaction but could not remove its folder ${relative(resolve("."), transactionRoot)}: ${messageOf(error)} The folder holds no state that Calavera reads, so you can remove it.`,
+      );
+    }
+    // #606: the folder that held the transaction goes too once it is empty.
+    await removeEmptyTransactionRoot();
+    return rolledBack;
   });
+}
+
+/**
+ * Removes each folder an interrupted commit created for its targets, deepest first, when it is
+ * empty after the rollback (#612). `rmdir` removes only an empty folder, and never a symbolic link,
+ * so a file anyone put there since keeps the folder, and its parents, in place. Returns the project
+ * paths of the folders it removed, and of each one an earlier rollback that stopped removed.
+ *
+ * Before it removes a folder that is there, it leaves an empty file at that folder's
+ * `removedFolderMarker`, whose name reaches the disk first. So a folder that is gone counts as
+ * removed only when a rollback found it, never when the stopped commit had not created it yet.
+ *
+ * @param {string[]} folders
+ * @param {string} transactionRoot
+ */
+async function removeEmptyCreatedFolders(folders, transactionRoot) {
+  const removed = [];
+  for (const [index, folder] of folders.entries()) {
+    const marker = removedFolderMarker(transactionRoot, index);
+    // Outside the `try` below, whose codes mean that the folder stays: a marker that cannot be
+    // written stops the rollback, with its journal in place, instead of keeping the folder silently.
+    if (await pathExists(folder)) {
+      // A markers folder created here gets its own entry in the transaction root flushed too.
+      if ((await mkdir(dirname(marker), { recursive: true })) !== undefined) {
+        await flushFolder(transactionRoot);
+      }
+      await writeFile(marker, "");
+      await flushFolder(dirname(marker));
+    }
+    try {
+      await rmdir(folder);
+      removed.push(relative(resolve("."), folder));
+    } catch (error) {
+      const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "";
+      if (!KEPT_FOLDER_CODES.has(code)) throw error;
+      if (code === "ENOENT") {
+        if (await pathExists(marker)) removed.push(relative(resolve("."), folder));
+      } else if (await pathExists(marker)) {
+        // The folder stays, so its marker goes: a folder the person removes before a stopped
+        // rollback resumes is then not reported as one the rollback removed.
+        await rm(marker, { force: true });
+        await flushFolder(dirname(marker));
+      }
+    }
+  }
+  return removed;
+}
+
+/**
+ * The folder in the transaction root that holds a rollback's sign for each created folder it
+ * removes. `readTransactionJournal` refuses a journal whose backups overlap it.
+ *
+ * @param {string} transactionRoot
+ */
+function removedFoldersPath(transactionRoot) {
+  return join(transactionRoot, "removed-folders");
+}
+
+/**
+ * Where the rollback leaves an empty file before it removes the created folder at `index` of the
+ * journal's created folders, so a rollback that resumes after it stopped can tell that folder was
+ * removed, not never created (#612 review).
+ *
+ * @param {string} transactionRoot
+ * @param {number} index
+ */
+function removedFolderMarker(transactionRoot, index) {
+  return join(removedFoldersPath(transactionRoot), String(index));
+}
+
+/**
+ * The codes with which `rmdir` refuses a folder that is gone, holds something, or is not a folder,
+ * such as a symbolic link: each means the folder stays, which is what the rollback wants.
+ */
+const KEPT_FOLDER_CODES = new Set(["ENOENT", "ENOTEMPTY", "EEXIST", "ENOTDIR"]);
+
+/**
+ * Removes the staging folder `stagingRoot` of a transaction inside `.calavera/.transactions`, and
+ * then that folder when nothing else is left in it, so a command leaves no empty folder of
+ * Calavera's in the project (#606). A staging folder that cannot be removed throws a
+ * `TemporaryFolderError`, which the callers report as a leftover with its remedy.
+ *
+ * @param {string} stagingRoot
+ */
+async function removeStagingFolder(stagingRoot) {
+  await removeTemporaryFolder(stagingRoot);
+  await removeEmptyTransactionRoot();
+}
+
+/**
+ * Removes `.calavera/.transactions` when it is empty (#606). `rmdir` removes only an empty folder,
+ * so the staging folder of another transaction, a pending journal's backups, or anything else put
+ * there keeps it in place. A symbolic link there is left alone, because `rmdir` removes a link to a
+ * folder on Windows. A folder that cannot be removed for another reason is named in a warning, not
+ * as a leftover: a pending journal can keep its backups in it, so the leftover's remedy, to remove
+ * the folder, would not be safe (review of #606).
+ */
+async function removeEmptyTransactionRoot() {
+  try {
+    if ((await lstat(TRANSACTION_ROOT)).isSymbolicLink()) return;
+    await rmdir(TRANSACTION_ROOT);
+  } catch (error) {
+    const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "";
+    if (KEPT_FOLDER_CODES.has(code)) return;
+    logger.warn(
+      `Calavera could not remove ${TRANSACTION_ROOT}${code === "" ? "" : ` (${code})`}. Remove it once it is empty and ${TRANSACTION_PATH} is gone.`,
+    );
+  }
 }
 
 /**
@@ -2687,14 +3039,25 @@ const NO_HARD_LINK_CODES = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", 
  * something is. The text is written to a temporary file first and then linked to `path`, which
  * fails when `path` exists, so another process never reads a partly written file. On a file system
  * without hard links, the file is created with the exclusive flag instead, which still never
- * replaces a file, but another process can then read it before its text is complete.
+ * replaces a file, but another process can then read it before its text is complete. With
+ * `flush`, the text reaches the disk before the file gets its name (#612); without hard links, the
+ * file has its name from the start, so a power loss before the flush can leave it empty.
  *
  * @param {string} path
  * @param {string} text
+ * @param {{ flush?: boolean }} [options]
  */
-async function createFileExclusively(path, text) {
+async function createFileExclusively(path, text, { flush = false } = {}) {
   const temporary = `${resolve(path)}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(temporary, text, { flag: "wx" });
+  if (flush) {
+    try {
+      await flushFile(temporary);
+    } catch (error) {
+      await removeTemporaryFile(temporary);
+      throw error;
+    }
+  }
   /** @type {unknown} */
   let linkError;
   let linked = false;
@@ -2712,11 +3075,12 @@ async function createFileExclusively(path, text) {
   }
   try {
     await writeFile(path, text, { flag: "wx" });
-    return true;
   } catch (error) {
     if (/** @type {NodeJS.ErrnoException} */ (error).code === "EEXIST") return false;
     throw error;
   }
+  if (flush) await flushFile(path);
+  return true;
 }
 
 /**
@@ -2998,7 +3362,7 @@ async function refuseEditedRollbackTargets(projectRoot, operations) {
   const unreadable = [];
   for (const operation of operations) {
     // The same test the rollback's step makes before it replaces or removes the target.
-    if (operation.hadTarget && !(await fileExists(operation.backup))) continue;
+    if (operation.hadTarget && !(await pathExists(operation.backup))) continue;
     const path = relative(projectRoot, operation.target);
     try {
       if (!(await pathExists(operation.target))) continue;
@@ -3058,12 +3422,17 @@ async function pathExists(path) {
  * Rolls back the operations of a journal that `readTransactionJournal` accepted, last first: each
  * target with a backup gets its backup back, and each target that did not exist before is
  * removed. Before each step, it stops when a folder above the target is a symbolic link, with a
- * message that says which operations it already rolled back (#1193).
+ * message that says which operations it already rolled back (#1193). Returns the targets it
+ * restored and removed, in the journal's order; a target the stopped commit never reached is in
+ * neither (#612).
  *
  * @param {string} projectRoot
  * @param {{ target: string, backup: string, hadTarget: boolean }[]} operations
+ * @returns {Promise<RolledBackTransaction>}
  */
 export async function rollBackArtifactOperations(projectRoot, operations) {
+  /** @type {RolledBackTransaction} */
+  const rolledBack = { restored: [], removed: [] };
   for (const [index, operation] of [...operations.entries()].reverse()) {
     // An earlier step may have moved a backup that is a symbolic link into place, for example on
     // a file system that treats two spellings the journal checks cannot tell apart as one name,
@@ -3092,14 +3461,57 @@ export async function rollBackArtifactOperations(projectRoot, operations) {
     }
     // A step that fails throws its own error unchanged: callers report it as the rollback failure
     // and tell the person to retry the rollback.
-    if (await fileExists(operation.backup)) {
-      await rm(operation.target, { recursive: true, force: true });
+    const path = relative(projectRoot, operation.target);
+    const discarded = discardedPath(operation.backup);
+    // A backup that is a symbolic link no longer resolves from the backups folder when its
+    // destination is relative, so it is tested without following it (review of PR #1464).
+    const restores = await pathExists(operation.backup);
+    if (!restores && operation.hadTarget) {
+      // An earlier rollback that stopped after it restored this target left the target it moved
+      // aside, or the empty file that stands for a target that was missing, so the report still
+      // names the restore.
+      if (await pathExists(discarded)) rolledBack.restored.unshift(path);
+      continue;
+    }
+    // #612: the target moves aside into the transaction folder in one rename, never removed in
+    // place, so a rollback that stops here leaves the whole target or none of it, and the next
+    // rollback goes on instead of refusing a half-removed folder as an edit. The transaction
+    // folder, and the discarded target with it, goes once the journal is gone.
+    const existed = await pathExists(operation.target);
+    if (existed) {
+      await rm(discarded, { recursive: true, force: true });
+      await mkdir(dirname(discarded), { recursive: true });
+      await rename(operation.target, discarded);
+    }
+    if (restores) {
+      // #612 review: a commit that stopped between moving the target into its backup and moving
+      // the staged path into place left no target to move aside. An empty file takes the discarded
+      // target's place, and its name reaches the disk before the restore does, so a rollback that
+      // stops after the restore still leaves the next one the sign that it restored this target.
+      if (operation.hadTarget && !existed && !(await pathExists(discarded))) {
+        await writeFile(discarded, "");
+        await flushFolder(dirname(discarded));
+      }
       await mkdir(dirname(operation.target), { recursive: true });
       await rename(operation.backup, operation.target);
-    } else if (!operation.hadTarget) {
-      await rm(operation.target, { recursive: true, force: true });
+      rolledBack.restored.unshift(path);
+    } else if (existed || (await pathExists(discarded))) {
+      // A target that is gone but moved aside was removed by an earlier rollback that stopped.
+      rolledBack.removed.unshift(path);
     }
   }
+  return rolledBack;
+}
+
+/**
+ * Where the rollback moves the target of the operation whose backup is at `backup` before it
+ * restores the backup or leaves the target removed: beside the backup, in the transaction folder.
+ * `readTransactionJournal` refuses a journal in which this path overlaps another backup.
+ *
+ * @param {string} backup
+ */
+function discardedPath(backup) {
+  return `${backup}.discarded`;
 }
 
 /**
@@ -3142,7 +3554,7 @@ async function readTransactionJournal() {
   }
   const projectRoot = resolve(".");
   const transactionRoot = resolve(journal.transactionRoot);
-  if (!isPathInside(resolve(TRANSACTION_ROOT), transactionRoot)) {
+  if (!isPathBelow(resolve(TRANSACTION_ROOT), transactionRoot)) {
     throw new Error("Invalid artifact transaction root.");
   }
   const operations = journal.operations.map((operation, index) => {
@@ -3162,8 +3574,8 @@ async function readTransactionJournal() {
     const target = resolve(operation.target);
     const backup = resolve(operation.backup);
     if (
-      !isPathInside(transactionRoot, staged) ||
-      !isPathInside(transactionRoot, backup) ||
+      !isPathBelow(transactionRoot, staged) ||
+      !isPathBelow(transactionRoot, backup) ||
       !isPathInside(projectRoot, target)
     ) {
       throw new Error("Artifact transaction journal path escapes its workspace.");
@@ -3178,6 +3590,28 @@ async function readTransactionJournal() {
     const writtenHash = operation.writtenHash;
     return { staged, target, backup, hadTarget: operation.hadTarget, writtenHash };
   });
+  // #612: a journal from a Calavera version before #612 records no created folders. Each one must
+  // be a folder strictly inside the project above one of the targets, so the rollback never
+  // removes any other folder, even an empty one.
+  const recordedFolders = journal.createdFolders ?? [];
+  if (
+    !Array.isArray(recordedFolders) ||
+    recordedFolders.some((folder) => typeof folder !== "string")
+  ) {
+    throw new Error("Invalid artifact transaction journal created folders.");
+  }
+  const createdFolders = recordedFolders.map((/** @type {string} */ folder, index) => {
+    const path = resolve(folder);
+    if (
+      !isPathBelow(projectRoot, path) ||
+      !operations.some(({ target }) => isPathBelow(path, target))
+    ) {
+      throw new Error(
+        `Artifact transaction journal created folder ${index} is not a folder above one of its targets. ${JOURNAL_REFUSAL_REMEDY}`,
+      );
+    }
+    return path;
+  });
   // A target equal to or inside another one is refused: the rollback could otherwise move a
   // backup, which may be a symbolic link, into a folder that a later step removes files through.
   for (const [index, { target }] of operations.entries()) {
@@ -3187,6 +3621,34 @@ async function readTransactionJournal() {
           `Artifact transaction journal operations ${earlier} and ${index} target ${relative(projectRoot, other.target)} and ${relative(projectRoot, target)}, the same path or one inside the other. ${JOURNAL_REFUSAL_REMEDY}`,
         );
       }
+    }
+  }
+  // #612: the rollback moves each target aside beside its backup, so no backup may equal, hold, or
+  // lie inside another backup or the place where another target moves aside.
+  for (const [index, { backup }] of operations.entries()) {
+    for (const [earlier, other] of operations.slice(0, index).entries()) {
+      if (
+        pathsOverlap(other.backup, backup) ||
+        pathsOverlap(discardedPath(other.backup), backup) ||
+        pathsOverlap(other.backup, discardedPath(backup))
+      ) {
+        throw new Error(
+          `Artifact transaction journal operations ${earlier} and ${index} keep their backups at ${relative(projectRoot, other.backup)} and ${relative(projectRoot, backup)}, which overlap. ${JOURNAL_REFUSAL_REMEDY}`,
+        );
+      }
+    }
+  }
+  // #612 review: the rollback leaves a sign in this folder for each created folder it removes, so a
+  // backup there could be taken for a sign, or a sign for a backup that a later rollback restores.
+  const removedFolders = removedFoldersPath(transactionRoot);
+  for (const [index, { backup }] of operations.entries()) {
+    if (
+      pathsOverlap(backup, removedFolders) ||
+      pathsOverlap(discardedPath(backup), removedFolders)
+    ) {
+      throw new Error(
+        `Artifact transaction journal operation ${index} keeps its backup at ${relative(projectRoot, backup)}, which overlaps ${relative(projectRoot, removedFolders)}, where the rollback records the folders it removes. ${JOURNAL_REFUSAL_REMEDY}`,
+      );
     }
   }
   const linked = await linkedJournalPath(projectRoot, transactionRoot, operations);
@@ -3203,7 +3665,7 @@ async function readTransactionJournal() {
   if (linked?.link) {
     throw new Error(journalLinkRefusal(projectRoot, linked.path, linked.link));
   }
-  return { transactionRoot, operations };
+  return { transactionRoot, operations, createdFolders };
 }
 
 /**

@@ -414,8 +414,8 @@ for (const { name, rerun, options, setup } of commands) {
         `node_modules/\n${fixtureBlock}${cacheBlock}`,
       );
       assert.equal((await stat(".gitignore")).ino, ino);
-      // The transactions leave no staging behind.
-      assert.deepEqual(await readdir(".calavera/.transactions"), []);
+      // The transactions leave no staging behind, and no empty transactions folder (#606).
+      await assert.rejects(readdir(".calavera/.transactions"), { code: "ENOENT" });
     });
   });
 

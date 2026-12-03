@@ -1647,3 +1647,20 @@ test("each entry of .calavera/.staging is one line under Files: a removal, or a 
     ],
   );
 });
+
+// #612: an apply that rolled back an interrupted artifact transaction says so first, as a warning,
+// and an apply without one says nothing about it.
+test("the summary names what apply rolled back before anything else", () => {
+  const rolledBackTransaction = { restored: [".gitignore"], removed: [".agents/skills/new"] };
+  assert.deepEqual(
+    levels(applySummaryLines(emptyResult({ dryRun: false, rolledBackTransaction }))).slice(0, 2),
+    [
+      "success Calavera apply complete.",
+      "warn Calavera first rolled back an interrupted artifact transaction, which restored .gitignore, and removed .agents/skills/new.",
+    ],
+  );
+  assert.doesNotMatch(
+    levels(applySummaryLines(emptyResult({ dryRun: false }))).join("\n"),
+    /rolled back/,
+  );
+});

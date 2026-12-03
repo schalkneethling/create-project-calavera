@@ -73,6 +73,7 @@ import {
   readLock,
   readState,
   recoverArtifactTransaction,
+  rolledBackTransactionClause,
 } from "./artifact-lifecycle.js";
 import { EJECTED_BLOCK, EJECTED_LINES } from "./ejected-marker.js";
 import {
@@ -217,6 +218,9 @@ const CANNOT_DETECT = "edits cannot be detected";
  *   and neither does the `ejected` block.
  * @property {EjectedBlockPlan} [ejectedBlock] The block this run adds, when the plan held the
  *   recipe, the state, or the lock and `.gitignore` holds no complete block yet.
+ * @property {import("./artifact-lifecycle.js").RolledBackTransaction} [rolledBackTransaction] What
+ *   the rollback of a pending artifact transaction restored and removed, when this run rolled one
+ *   back before it planned (#612).
  *
  * @typedef {object} AgentGuidanceTexts The texts the bootstrap writes now, formatted by the
  *   project's formatter, from `agentBootstrapTexts` in `index.js`.
@@ -361,13 +365,13 @@ async function assertEjectPath(item) {
 /**
  * Recovers a pending artifact transaction, the way every `artifacts` command does, unless this is
  * a dry run: recovery writes files, so a dry run refuses instead, as `apply --dry-run` does
- * (ADR-0017, Decision 7).
+ * (ADR-0017, Decision 7). Returns what the rollback changed, or null when nothing was pending.
  *
  * @param {boolean} dryRun
  */
 async function recoverPendingTransaction(dryRun) {
   try {
-    await recoverArtifactTransaction({ readOnly: dryRun });
+    return await recoverArtifactTransaction({ readOnly: dryRun });
   } catch (error) {
     throw new Error(
       dryRun
@@ -1711,8 +1715,29 @@ export function assertEjectConfig(config) {
  */
 export async function planEject({ dryRun, config = CONFIG_FILE, guidance, loadFormatter }) {
   assertEjectConfig(config);
-  await recoverPendingTransaction(dryRun);
+  const rolledBack = await recoverPendingTransaction(dryRun);
+  if (rolledBack === null) return planFootprint({ config, guidance, loadFormatter });
+  // #612: what the rollback restored and removed is reported with the plan, and before any error
+  // that stops the plan after it, because the rollback already changed files.
+  try {
+    return {
+      ...(await planFootprint({ config, guidance, loadFormatter })),
+      rolledBackTransaction: rolledBack,
+    };
+  } catch (error) {
+    throw new Error(`eject first ${rolledBackTransactionClause(rolledBack)}. ${messageOf(error)}`, {
+      cause: error,
+    });
+  }
+}
 
+/**
+ * `planEject` once the pending artifact transaction, if any, is rolled back.
+ *
+ * @param {{ config: string, guidance: AgentGuidanceTexts, loadFormatter: () => Promise<import("./utils/project-formatter.js").ProjectFormatter> }} options
+ * @returns {Promise<EjectPlan>}
+ */
+async function planFootprint({ config, guidance, loadFormatter }) {
   const hasState = await present(STATE_PATH);
   const hasLock = await present(LOCK_PATH);
   const { value: state, problem: stateProblem } = hasState

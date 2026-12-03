@@ -228,8 +228,8 @@ test("artifacts install reports no leftover when the staging folder is removed",
     );
 
     assert.deepEqual(result.temporaryFolderLeftovers, []);
-    // The transaction folder stays, and the staging folder inside it is gone.
-    assert.deepEqual(await readdir(".calavera/.transactions"), []);
+    // The staging folder is gone, and so is the transactions folder it emptied (#606).
+    await assert.rejects(readdir(".calavera/.transactions"), { code: "ENOENT" });
   });
 });
 
