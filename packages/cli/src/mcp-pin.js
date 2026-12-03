@@ -6,6 +6,7 @@
 // apply summary, and `doctor` warn once, naming the pinned version and the file that pins it.
 import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 import { parse as parseJsonc } from "jsonc-parser";
 import semver from "semver";
@@ -17,7 +18,7 @@ import { withoutBom } from "./utils/json-edit.js";
 import { repeatedKeyProblem } from "./utils/json-rewrite.js";
 import {
   calaveraMcpEntries,
-  findCalaveraCodexLines,
+  codexEntryUpdatable,
   isCalaveraMcpEntry,
   isOpenCodeServerContainer,
   openCodeEntriesIn,
@@ -66,9 +67,12 @@ function errorCode(error) {
  * reads, so a file that grows cannot be read whole. A file that cannot be read, or is larger than
  * the cap, is `unreadable`.
  *
+ * `throughLinkedFolder` is true when a folder on the way to the file is a symbolic link, through
+ * which `--init` does not write (#1193), so the warning names the edit by hand.
+ *
  * @param {string} path
  * @param {string} projectRoot The project directory, with every link resolved.
- * @returns {Promise<{ text: string } | { unreadable: string } | undefined>}
+ * @returns {Promise<{ text: string, throughLinkedFolder: boolean } | { unreadable: string } | undefined>}
  */
 async function readConfigText(path, projectRoot) {
   let real;
@@ -106,7 +110,11 @@ async function readConfigText(path, projectRoot) {
     }
     return length > MAX_CONFIG_BYTES
       ? { unreadable: LARGER_THAN_CAP }
-      : { text: buffer.toString("utf8", 0, length) };
+      : {
+          text: buffer.toString("utf8", 0, length),
+          // A link at the file itself, to a file inside the project, is one --init writes through.
+          throughLinkedFolder: (await realpath(dirname(path))) !== join(projectRoot, dirname(path)),
+        };
   } catch (error) {
     return { unreadable: errorCode(error) };
   } finally {
@@ -123,7 +131,7 @@ async function readConfigText(path, projectRoot) {
  * only where `--init` would rewrite it: not in a JSON file with a repeated key, not in an
  * `opencode.json` with comments, a repeated key, an edited `calavera` entry beside it, or an
  * `mcp.servers` that is not an object of servers, and in `.codex/config.toml` only when its table
- * holds exactly the lines a release wrote (`findCalaveraCodexLines`).
+ * holds exactly the lines a release wrote and `--init` can replace them (`codexEntryUpdatable`).
  *
  * @param {PinnedHarness} harness
  * @param {string} text
@@ -139,10 +147,12 @@ function calaveraEntries(harness, text, launches) {
   try {
     if (harness === "codex") {
       const entries = calaveraMcpEntries(harness, launches);
+      // Any launch command tells whether --init can replace the table: they differ only in values.
+      const [launch] = launches;
       return entryIn(parseToml(text).mcp_servers, entries).map(({ entry, calaveraWritten }) => ({
         entry,
         calaveraWritten:
-          calaveraWritten && findCalaveraCodexLines(text.split("\n"), entry, entries) !== undefined,
+          calaveraWritten && launch !== undefined && codexEntryUpdatable(text, entries, launch),
       }));
     }
     if (harness !== "opencode") {
@@ -244,7 +254,7 @@ export async function earlierMcpPins(version, launches) {
           path,
           harness,
           version: earliest.pinned,
-          calaveraWritten: earliest.calaveraWritten,
+          calaveraWritten: earliest.calaveraWritten && !read.throughLinkedFolder,
         });
       }
     } catch {

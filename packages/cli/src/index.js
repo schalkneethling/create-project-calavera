@@ -2780,6 +2780,15 @@ async function planPackageScripts({
  */
 async function earlierMcpPinFindings(recipe, remedy) {
   const { pins, unreadable } = await earlierMcpPins(packageJson.version, mcpLaunchCommands());
+  // `--init --config` stops on a recipe it cannot read, parse, or validate, so without a usable
+  // recipe the warning names the edit by hand (CodeRabbit review of PR #1446).
+  const byHand =
+    remedy.byHand ||
+    (pins.length > 0 &&
+      (await readConfigRecipe(remedy.config, "--init", "").then(
+        () => false,
+        () => true,
+      )));
   /** @param {string} path */
   const shown = (path) => relative(remedy.directory, resolve(path));
   const cd =
@@ -2792,7 +2801,7 @@ async function earlierMcpPinFindings(recipe, remedy) {
       kind: "mcp-server-pin-earlier",
       path: pin.path,
       message: earlierMcpPinMessage(
-        remedy.byHand ? { ...pin, calaveraWritten: false } : pin,
+        byHand ? { ...pin, calaveraWritten: false } : pin,
         packageJson.version,
         // --init writes the MCP configuration only for the harness it is given or asked for, and
         // keeps --config whatever its value, as ADR-0026, Decision 4, does.

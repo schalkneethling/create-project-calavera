@@ -4,7 +4,7 @@
 // file that pins it. Each test runs the real CLI or the MCP tools.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -499,4 +499,69 @@ test("a .mcp.json over 1 MiB is not read, even with a pin at its start", async (
       ],
     );
   });
+});
+
+// CodeRabbit review of PR #1446: --init cannot update the pin in these cases, so the warning names
+// the edit by hand instead of a command that stops.
+test("without a usable recipe file, the warning names the pin to change by hand, because --init --config would stop", async () => {
+  await inProject({ ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async () => {
+    for (const contents of [undefined, "{ not json"]) {
+      await rm("calavera.config.json", { force: true });
+      if (contents !== undefined) await writeFile("calavera.config.json", contents);
+      const inspection = await callMcpTool("inspect_project", { recipe });
+      assert.deepEqual(
+        pinFindings(inspection.findings).map(({ message }) => message),
+        [warning(".mcp.json", "6.2.1", false)],
+        String(contents),
+      );
+    }
+  });
+});
+
+test("a .codex/config.toml whose multi-line string holds the table text gets the edit by hand, because --init would refuse it", async () => {
+  const table = harnessFiles[".codex/config.toml"]("6.2.1");
+  await inProject({ ".codex/config.toml": `note = '''\n${table}'''\n\n${table}` }, async () => {
+    const inspection = await callMcpTool("inspect_project", { recipe });
+    assert.deepEqual(
+      pinFindings(inspection.findings).map(({ message }) => message),
+      [warning(".codex/config.toml", "6.2.1", false)],
+    );
+    const before = await readFile(".codex/config.toml", "utf8");
+    const init = await execFileAsync(process.execPath, [
+      cliPath,
+      "--init",
+      "--mcp-harness",
+      "codex",
+      "--config",
+      "calavera.config.json",
+    ]).then(
+      ({ stdout, stderr }) => `${stdout}${stderr}`,
+      (/** @type {{ stdout: string, stderr: string }} */ error) => `${error.stdout}${error.stderr}`,
+    );
+    assert.equal(await readFile(".codex/config.toml", "utf8"), before, init);
+  });
+});
+
+test("a harness folder that is a symbolic link inside the project gets the edit by hand, because --init does not write through it", async () => {
+  await inProject(
+    { "config-cursor/mcp.json": harnessFiles[".cursor/mcp.json"]("6.2.1") },
+    async () => {
+      await symlink("config-cursor", ".cursor");
+      const inspection = await callMcpTool("inspect_project", { recipe });
+      assert.deepEqual(
+        pinFindings(inspection.findings).map(({ message }) => message),
+        [warning(".cursor/mcp.json", "6.2.1", false)],
+      );
+      await assert.rejects(
+        execFileAsync(process.execPath, [
+          cliPath,
+          "--init",
+          "--mcp-harness",
+          "cursor",
+          "--config",
+          "calavera.config.json",
+        ]),
+      );
+    },
+  );
 });
