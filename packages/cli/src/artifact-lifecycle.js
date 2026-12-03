@@ -62,7 +62,6 @@ import {
   makeFoldersRemovable,
   removeTemporaryFolder,
   runCleanups,
-  TemporaryFolderError,
   temporaryFolderLeftovers,
 } from "./utils/cleanup.js";
 import { fileExists, isPathBelow, isPathInside, parseJSON, readJSON } from "./utils/fs.js";
@@ -1762,9 +1761,12 @@ function refusedRedirect(error, packageName, retryCommand) {
  * @param {ReturnType<typeof createEmptyState>} state
  * @param {() => Promise<ProjectFormatter>} loadFormatter
  * @param {boolean} dryRun
- * @param {{ reportsFormatFailure?: boolean }} [options] With `reportsFormatFailure`, as the status
- *   report passes it, a formatter that cannot format the state stops with a
- *   `CacheBlockFormatFailure`, so the report can name it and go on (owner decision of 2026-11-25).
+ * @param {{ reportsFormatFailure?: boolean, keepsTransactionRoot?: boolean }} [options] With
+ *   `reportsFormatFailure`, as the status report passes it, a formatter that cannot format the
+ *   state stops with a `CacheBlockFormatFailure`, so the report can name it and go on (owner
+ *   decision of 2026-11-25). With `keepsTransactionRoot`, as the install passes it, the empty
+ *   `.calavera/.transactions` stays for the install's own transaction, whose cleanup removes it
+ *   (#606).
  * @returns {Promise<unknown[]>} Each failure to remove the transaction's staging folder after the
  *   block committed, for `temporaryFolderLeftovers`.
  */
@@ -1773,7 +1775,7 @@ async function commitArtifactCacheBlock(
   state,
   loadFormatter,
   dryRun,
-  { reportsFormatFailure = false } = {},
+  { reportsFormatFailure = false, keepsTransactionRoot = false } = {},
 ) {
   if (!cacheBlock.writesState) return [];
   let stateText;
@@ -1798,7 +1800,8 @@ async function commitArtifactCacheBlock(
   const stagingRoot = resolve(TRANSACTION_ROOT, `${Date.now()}-${process.pid}`);
   const stagedState = join(stagingRoot, "records", "state.json");
   const stagedGitignore = join(stagingRoot, "records", "gitignore");
-  const removeStaging = () => removeStagingFolder(stagingRoot);
+  const removeStaging = () =>
+    keepsTransactionRoot ? removeTemporaryFolder(stagingRoot) : removeStagingFolder(stagingRoot);
   let commitStarted = false;
   try {
     await mkdir(dirname(stagedState), { recursive: true });
@@ -1888,6 +1891,7 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
     state,
     loadFormatter,
     options.dryRun,
+    { keepsTransactionRoot: true },
   );
   const result = await stageArtifactInstall(
     stagedRecipe,
@@ -2692,9 +2696,7 @@ export async function recoverArtifactTransaction(options = {}) {
       );
     }
     // #606: the folder that held the transaction goes too once it is empty.
-    await removeEmptyTransactionRoot().catch((/** @type {unknown} */ error) => {
-      logger.warn(`${messageOf(error)} The folder is empty, so you can remove it.`);
-    });
+    await removeEmptyTransactionRoot();
     return rolledBack;
   });
 }
@@ -2776,7 +2778,7 @@ const KEPT_FOLDER_CODES = new Set(["ENOENT", "ENOTEMPTY", "EEXIST", "ENOTDIR"]);
 /**
  * Removes the staging folder `stagingRoot` of a transaction inside `.calavera/.transactions`, and
  * then that folder when nothing else is left in it, so a command leaves no empty folder of
- * Calavera's in the project (#606). A folder that cannot be removed throws a
+ * Calavera's in the project (#606). A staging folder that cannot be removed throws a
  * `TemporaryFolderError`, which the callers report as a leftover with its remedy.
  *
  * @param {string} stagingRoot
@@ -2788,15 +2790,22 @@ async function removeStagingFolder(stagingRoot) {
 
 /**
  * Removes `.calavera/.transactions` when it is empty (#606). `rmdir` removes only an empty folder,
- * and never a symbolic link, so the staging folder of another transaction, a pending journal's
- * backups, or anything else put there keeps it in place.
+ * so the staging folder of another transaction, a pending journal's backups, or anything else put
+ * there keeps it in place. A symbolic link there is left alone, because `rmdir` removes a link to a
+ * folder on Windows. A folder that cannot be removed for another reason is named in a warning, not
+ * as a leftover: a pending journal can keep its backups in it, so the leftover's remedy, to remove
+ * the folder, would not be safe (review of #606).
  */
 async function removeEmptyTransactionRoot() {
   try {
+    if ((await lstat(TRANSACTION_ROOT)).isSymbolicLink()) return;
     await rmdir(TRANSACTION_ROOT);
   } catch (error) {
-    if (KEPT_FOLDER_CODES.has(/** @type {NodeJS.ErrnoException} */ (error).code ?? "")) return;
-    throw new TemporaryFolderError(resolve(TRANSACTION_ROOT), error);
+    const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "";
+    if (KEPT_FOLDER_CODES.has(code)) return;
+    logger.warn(
+      `Calavera could not remove ${TRANSACTION_ROOT}${code === "" ? "" : ` (${code})`}. Remove it once it is empty and ${TRANSACTION_PATH} is gone.`,
+    );
   }
 }
 

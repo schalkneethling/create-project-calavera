@@ -21,6 +21,7 @@ import { buildRecipe } from "../src/recipe.js";
 import { STAGING_ROOT } from "../src/staging-leftovers.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
 
+const WARNING = `Calavera could not remove ${TRANSACTION_ROOT} (EPERM). Remove it once it is empty and ${TRANSACTION_PATH} is gone.`;
 const RECIPE = { ...buildRecipe("minimal", [], "npm"), ai: [{ id: "skill-code-review" }] };
 const APPLY_OPTIONS = {
   json: true,
@@ -146,7 +147,10 @@ test("an install that fails before it commits leaves no empty transaction folder
   });
 });
 
-test("a transactions folder that cannot be removed is named as a leftover, and the install finishes", async (t) => {
+// Review of #606: a pending journal can keep its backups in .calavera/.transactions, so a folder
+// that cannot be removed is named in a warning that says when removing it is safe, never as a
+// leftover whose remedy is to remove it.
+test("a transactions folder that cannot be removed gets one warning, no leftover, and the install finishes", async (t) => {
   await inProject(async () => {
     await applyRecipeObject(
       buildRecipe("minimal", [], "npm"),
@@ -167,13 +171,15 @@ test("a transactions folder that cannot be removed is named as a leftover, and t
       t.mock.restoreAll();
       syncBuiltinESMExports();
     });
+    const warn = t.mock.method(console, "warn", () => {});
 
     const result = await artifactCommand("install");
 
     assert.ok(await exists(".agents/skills/code-review"));
+    assert.deepEqual(result.temporaryFolderLeftovers, []);
     assert.deepEqual(
-      result.temporaryFolderLeftovers.map(({ path }) => path),
-      [join(process.cwd(), TRANSACTION_ROOT)],
+      warn.mock.calls.map(({ arguments: args }) => args.join(" ")),
+      [WARNING],
     );
   });
 });
@@ -217,8 +223,6 @@ test("a rollback that cannot remove the emptied transactions folder warns, and s
 
     assert.deepEqual(report, { restored: [], removed: [".gitignore"] });
     const warnings = warn.mock.calls.map(({ arguments: args }) => args.join(" "));
-    assert.deepEqual(warnings, [
-      `Could not remove ${resolve(TRANSACTION_ROOT)} (EPERM). The folder is empty, so you can remove it.`,
-    ]);
+    assert.deepEqual(warnings, [WARNING]);
   });
 });
