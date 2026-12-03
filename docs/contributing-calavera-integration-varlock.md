@@ -278,7 +278,11 @@ script leaves out and why. Beside `changes`, the result carries
 change with the value apply writes, and for a changed script its current value
 as `previous`. A renamed script also carries `renamedFrom`, its old name, and
 `previous` is the value under that name. A script that already has the value
-apply writes is not listed.
+apply writes is not listed. `keptScripts` lists each generated script apply
+keeps as the project's own, because its value is not one Calavera wrote, with
+that value and Calavera's (ADR-0025). The `package.json` change's `scripts`
+lists the generated scripts whose value is, or becomes, Calavera's, so a kept
+script is not in it.
 
 A useful dry-run result for a fresh project would therefore include changes like:
 
