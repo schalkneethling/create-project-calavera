@@ -40,7 +40,7 @@
     "workflow:check": "uvx zizmor@1.25.2 --offline .github/workflows"
   },
   "devDependencies": {
-    "@changesets/assemble-release-plan": "^7.0.0",
+    "@changesets/assemble-release-plan": "^7.1.0",
     "@changesets/cli": "^3.1.0",
     "@changesets/config": "^4.0.1",
     "@changesets/pre": "^3.0.0",
