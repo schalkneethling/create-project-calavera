@@ -497,7 +497,7 @@ export async function pendingRollbackFiles() {
   // (#1193), so every target has its own, non-empty project path.
   const replaced = [];
   for (const operation of operations) {
-    if ((await fileExists(operation.backup)) || !operation.hadTarget) {
+    if ((await pathExists(operation.backup)) || !operation.hadTarget) {
       replaced.push(relative(resolve("."), operation.target));
     }
   }
@@ -2415,7 +2415,9 @@ async function commitLockedTransaction(transactionRoot, operations) {
       staged,
       target,
       backup: join(normalizedRoot, "backups", String(index)),
-      hadTarget: await fileExists(target),
+      // `pathExists`, not `fileExists`, so a symbolic link whose destination does not resolve is
+      // backed up as the link it is (review of PR #1464).
+      hadTarget: await pathExists(target),
     });
   }
 
@@ -2708,22 +2710,29 @@ async function removeEmptyCreatedFolders(folders, transactionRoot) {
   const removed = [];
   for (const [index, folder] of folders.entries()) {
     const marker = removedFolderMarker(transactionRoot, index);
-    try {
-      if (await pathExists(folder)) {
-        // A markers folder created here gets its own entry in the transaction root flushed too.
-        if ((await mkdir(dirname(marker), { recursive: true })) !== undefined) {
-          await flushFolder(transactionRoot);
-        }
-        await writeFile(marker, "");
-        await flushFolder(dirname(marker));
+    // Outside the `try` below, whose codes mean that the folder stays: a marker that cannot be
+    // written stops the rollback, with its journal in place, instead of keeping the folder silently.
+    if (await pathExists(folder)) {
+      // A markers folder created here gets its own entry in the transaction root flushed too.
+      if ((await mkdir(dirname(marker), { recursive: true })) !== undefined) {
+        await flushFolder(transactionRoot);
       }
+      await writeFile(marker, "");
+      await flushFolder(dirname(marker));
+    }
+    try {
       await rmdir(folder);
       removed.push(relative(resolve("."), folder));
     } catch (error) {
       const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "";
       if (!KEPT_FOLDER_CODES.has(code)) throw error;
-      if (code === "ENOENT" && (await pathExists(marker))) {
-        removed.push(relative(resolve("."), folder));
+      if (code === "ENOENT") {
+        if (await pathExists(marker)) removed.push(relative(resolve("."), folder));
+      } else if (await pathExists(marker)) {
+        // The folder stays, so its marker goes: a folder the person removes before a stopped
+        // rollback resumes is then not reported as one the rollback removed.
+        await rm(marker, { force: true });
+        await flushFolder(dirname(marker));
       }
     }
   }
@@ -3305,7 +3314,7 @@ async function refuseEditedRollbackTargets(projectRoot, operations) {
   const unreadable = [];
   for (const operation of operations) {
     // The same test the rollback's step makes before it replaces or removes the target.
-    if (operation.hadTarget && !(await fileExists(operation.backup))) continue;
+    if (operation.hadTarget && !(await pathExists(operation.backup))) continue;
     const path = relative(projectRoot, operation.target);
     try {
       if (!(await pathExists(operation.target))) continue;
@@ -3406,7 +3415,9 @@ export async function rollBackArtifactOperations(projectRoot, operations) {
     // and tell the person to retry the rollback.
     const path = relative(projectRoot, operation.target);
     const discarded = discardedPath(operation.backup);
-    const restores = await fileExists(operation.backup);
+    // A backup that is a symbolic link no longer resolves from the backups folder when its
+    // destination is relative, so it is tested without following it (review of PR #1464).
+    const restores = await pathExists(operation.backup);
     if (!restores && operation.hadTarget) {
       // An earlier rollback that stopped after it restored this target left the target it moved
       // aside, or the empty file that stands for a target that was missing, so the report still

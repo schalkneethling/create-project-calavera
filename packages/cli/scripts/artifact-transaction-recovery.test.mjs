@@ -1,7 +1,16 @@
 // Issue #612: artifact transaction recovery restores the project wherever a commit stops, flushes
 // the journal before the first move, and reports what it rolled back.
 import assert from "node:assert/strict";
-import fsPromises, { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import fsPromises, {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -134,6 +143,36 @@ for (let moves = 0; moves <= RENAMES; moves++) {
 
       assert.deepEqual(await projectOutsideCalavera(project), before);
       await assert.rejects(readFile(TRANSACTION_PATH), { code: "ENOENT" });
+    });
+  });
+}
+
+// Review of PR #1464: a target that is a symbolic link is moved into its backup as the link, where
+// a relative destination no longer resolves. The commit and the rollback test whether the target
+// or its backup is there without following it, so a link whose destination does not resolve, there
+// or from the start, is backed up and restored, never taken for a missing path and lost.
+for (const [name, destination] of [
+  ["that resolves only from its own folder", "shared/gitignore"],
+  ["whose destination does not exist", "missing/gitignore"],
+]) {
+  test(`recovery restores a .gitignore that is a symbolic link ${name}`, async (t) => {
+    t.after(() => restoreFileSystem(t));
+    await inProject(async ({ project, root, operations }) => {
+      await mkdir("shared");
+      await writeFile("shared/gitignore", "node_modules\n");
+      await rm(".gitignore");
+      await symlink(destination, ".gitignore");
+      const before = await projectOutsideCalavera(project);
+      // The first rename moves the link into its backup; the commit stops at the second.
+      const stopped = stopAt(t, "rename", 1);
+
+      await assert.rejects(commitArtifactTransaction(root, operations), stopped);
+      restoreFileSystem(t);
+      const report = await recoverArtifactTransaction();
+
+      assert.equal(await readlink(".gitignore").catch(() => "no link"), destination);
+      assert.deepEqual(await projectOutsideCalavera(project), before);
+      assert.deepEqual(report, { restored: [".gitignore"], removed: [] });
     });
   });
 }
@@ -314,6 +353,44 @@ for (const moves of [4, RENAMES]) {
     });
   });
 }
+
+// Review of PR #1464: a created folder the rollback keeps, because it holds a file, keeps no sign
+// that the rollback removed it. A person who then removes the folder before a stopped rollback
+// resumes does not see it reported as one Calavera removed.
+test("a resumed rollback does not report a kept folder the person removed after it stopped", async (t) => {
+  t.after(() => restoreFileSystem(t));
+  await inProject(async ({ root, operations }) => {
+    const journal = (/** @type {string} */ path) => resolve(path) === resolve(TRANSACTION_PATH);
+    await assert.rejects(commitArtifactTransaction(root, operations), stopAt(t, "rm", 0, journal));
+    restoreFileSystem(t);
+    await writeFile(".codex/agents/mine.toml", 'name = "mine"\n');
+    await assert.rejects(recoverArtifactTransaction(), stopAt(t, "rm", 0, journal));
+    restoreFileSystem(t);
+    await rm(".codex", { recursive: true });
+
+    const report = await recoverArtifactTransaction();
+
+    // The first rollback removed the new file, and kept both folders, which held mine.toml.
+    assert.deepEqual(report.removed, [".codex/agents/reviewer.toml"]);
+  });
+});
+
+test("a rollback that cannot record a folder it removes stops and keeps its journal", async (t) => {
+  t.after(() => restoreFileSystem(t));
+  await inProject(async ({ root, operations }) => {
+    await assert.rejects(
+      commitArtifactTransaction(root, operations),
+      stopAt(t, "rm", 0, (path) => resolve(path) === resolve(TRANSACTION_PATH)),
+    );
+    restoreFileSystem(t);
+    // A file where the rollback keeps its records of the folders it removes.
+    await writeFile(join(root, "removed-folders"), "");
+
+    await assert.rejects(recoverArtifactTransaction(), { code: "EEXIST" });
+
+    assert.ok(await readFile(TRANSACTION_PATH, "utf8"));
+  });
+});
 
 test("the journal records the folders the commit creates, deepest first", async (t) => {
   t.after(() => restoreFileSystem(t));
