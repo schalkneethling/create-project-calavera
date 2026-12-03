@@ -4,7 +4,11 @@
 // before it and the closing lines after it leave out what that summary names: the package
 // manager, each integration with its packages, each artifact, and the notes. The `--json` result
 // keeps its shape.
-import { APPLY_DRY_RUN_HEADLINE, applySummaryBody } from "./apply-summary.js";
+import {
+  APPLY_DRY_RUN_HEADLINE,
+  applySummaryBody,
+  completedApplyFindingLines,
+} from "./apply-summary.js";
 import { ITEM, info, pushGroup, warn } from "./summary-lines.js";
 import { temporaryFolderLeftoverLine } from "./utils/cleanup.js";
 import { pluralizeCount, style } from "./utils/text.js";
@@ -174,6 +178,9 @@ export function initSummaryLines(result) {
     const printed = new Set(applyDryRun.pointers);
     lines.push(
       { level: "success", text: "Calavera apply complete." },
+      // ADR-0025, Decision 6: the apply records a kept script only when it writes, so its summary
+      // names it once more, as the apply summary does.
+      ...completedApplyFindingLines(applyResult),
       ...applyResult.pointers.filter((pointer) => !printed.has(pointer)).map(info),
       // #1033: apply finished, but a temporary folder it could not remove is still named.
       ...applyResult.temporaryFolderLeftovers.map((leftover) =>

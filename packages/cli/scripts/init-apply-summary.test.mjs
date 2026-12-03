@@ -4,7 +4,7 @@
 // summary above the dry run does not name a package or a file the dry run names again.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -174,6 +174,36 @@ test("init --apply prints a pointer the dry run already printed once, not again 
   });
 });
 
+// ADR-0025, Decision 6: a kept script is named once in the dry run and once in the summary of the
+// apply that follows, each time with the command that hands it back.
+test("init --apply names a kept script once in its dry run and once after applying", async () => {
+  await inManagedProject(async (root) => {
+    const manifestPath = join(root, "package.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    manifest.scripts = { ...manifest.scripts, knip: "knip --strict" };
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    const output = runCli(root, [
+      "init",
+      "--apply",
+      "--yes",
+      "--no-install",
+      "--profile",
+      "minimal",
+      "--package-manager",
+      "pnpm",
+      "--integrations",
+      "knip",
+    ]);
+
+    const kept =
+      'Inspection warning: package.json script knip is "knip --strict", not Calavera\'s "knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: pnpm dlx create-project-calavera apply --reown-package-script knip --package-manager pnpm';
+    const [, afterApply = ""] = output.split("Calavera apply complete.");
+    assert.equal(output.split(kept).length - 1, 2, output);
+    assert.equal(afterApply.split(kept).length - 1, 1, output);
+  });
+});
+
 // The cases below build the result by hand and run in-process, so Stryker sees which test reaches
 // each branch; it cannot see into the child processes the tests above start.
 const recipe = /** @type {import("../src/index.js").Recipe} */ ({
@@ -202,6 +232,7 @@ function applyResult(pointers, temporaryFolderLeftovers = []) {
   return /** @type {import("../src/index.js").ApplyResult} */ ({
     pointers,
     temporaryFolderLeftovers,
+    projectInspection: { findings: [] },
   });
 }
 
