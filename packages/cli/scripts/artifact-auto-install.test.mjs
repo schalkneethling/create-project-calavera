@@ -793,9 +793,10 @@ test("apply that installs an unlocked artifact also restores a missing locked pa
     assert.equal((await stat(".agents/skills/code-review/SKILL.md")).isFile(), true);
     assert.equal(folders.length, 1, "apply rebuilds the missing locked package once");
     await assert.rejects(stat(folders[0]), { code: "ENOENT" });
-    assert.deepEqual(
-      await fsPromises.readdir(".calavera/.transactions"),
-      [],
+    // #606: the staging folder, and the transactions folder it emptied, are both gone.
+    await assert.rejects(
+      fsPromises.readdir(".calavera/.transactions"),
+      { code: "ENOENT" },
       "the install's staging folder was left behind",
     );
   });

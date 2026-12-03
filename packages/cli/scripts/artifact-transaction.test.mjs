@@ -225,7 +225,8 @@ for (const names of [
 
       await recoverArtifactTransaction();
 
-      assert.deepEqual(await readdir(join(project, ".calavera")), [".transactions"]);
+      // #606: the rollback removes the transactions folder it emptied.
+      assert.deepEqual(await readdir(join(project, ".calavera")), []);
       assert.deepEqual(await readdir(join(project, ".agents/skills")), []);
     });
   });
@@ -284,7 +285,8 @@ test("a commit that fails part way leaves a journal of every operation, and reco
 
     assert.equal(await readFile(replaced, "utf8"), "before\n");
     assert.deepEqual(await readdir(skills), ["replaced"]);
-    assert.deepEqual(await readdir(join(project, ".calavera")), [".transactions"]);
+    // #606: the rollback removes the transactions folder it emptied.
+    assert.deepEqual(await readdir(join(project, ".calavera")), []);
   });
 });
 

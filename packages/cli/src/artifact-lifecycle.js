@@ -62,6 +62,7 @@ import {
   makeFoldersRemovable,
   removeTemporaryFolder,
   runCleanups,
+  TemporaryFolderError,
   temporaryFolderLeftovers,
 } from "./utils/cleanup.js";
 import { fileExists, isPathBelow, isPathInside, parseJSON, readJSON } from "./utils/fs.js";
@@ -1797,7 +1798,7 @@ async function commitArtifactCacheBlock(
   const stagingRoot = resolve(TRANSACTION_ROOT, `${Date.now()}-${process.pid}`);
   const stagedState = join(stagingRoot, "records", "state.json");
   const stagedGitignore = join(stagingRoot, "records", "gitignore");
-  const removeStaging = () => removeTemporaryFolder(stagingRoot);
+  const removeStaging = () => removeStagingFolder(stagingRoot);
   let commitStarted = false;
   try {
     await mkdir(dirname(stagedState), { recursive: true });
@@ -1961,7 +1962,8 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
   const stagingRoot = dryRun
     ? await createTemporaryFolder("calavera-artifact-stage-")
     : resolve(TRANSACTION_ROOT, `${Date.now()}-${process.pid}`);
-  const dispose = () => removeTemporaryFolder(stagingRoot);
+  const dispose = () =>
+    dryRun ? removeTemporaryFolder(stagingRoot) : removeStagingFolder(stagingRoot);
   /** @type {Map<string, string>} */
   const sourcePaths = new Map();
   /** @type {ArtifactLockEntry[]} */
@@ -2689,6 +2691,10 @@ export async function recoverArtifactTransaction(options = {}) {
         `Calavera rolled back the interrupted artifact transaction but could not remove its folder ${relative(resolve("."), transactionRoot)}: ${messageOf(error)} The folder holds no state that Calavera reads, so you can remove it.`,
       );
     }
+    // #606: the folder that held the transaction goes too once it is empty.
+    await removeEmptyTransactionRoot().catch((/** @type {unknown} */ error) => {
+      logger.warn(`${messageOf(error)} The folder is empty, so you can remove it.`);
+    });
     return rolledBack;
   });
 }
@@ -2766,6 +2772,33 @@ function removedFolderMarker(transactionRoot, index) {
  * such as a symbolic link: each means the folder stays, which is what the rollback wants.
  */
 const KEPT_FOLDER_CODES = new Set(["ENOENT", "ENOTEMPTY", "EEXIST", "ENOTDIR"]);
+
+/**
+ * Removes the staging folder `stagingRoot` of a transaction inside `.calavera/.transactions`, and
+ * then that folder when nothing else is left in it, so a command leaves no empty folder of
+ * Calavera's in the project (#606). A folder that cannot be removed throws a
+ * `TemporaryFolderError`, which the callers report as a leftover with its remedy.
+ *
+ * @param {string} stagingRoot
+ */
+async function removeStagingFolder(stagingRoot) {
+  await removeTemporaryFolder(stagingRoot);
+  await removeEmptyTransactionRoot();
+}
+
+/**
+ * Removes `.calavera/.transactions` when it is empty (#606). `rmdir` removes only an empty folder,
+ * and never a symbolic link, so the staging folder of another transaction, a pending journal's
+ * backups, or anything else put there keeps it in place.
+ */
+async function removeEmptyTransactionRoot() {
+  try {
+    await rmdir(TRANSACTION_ROOT);
+  } catch (error) {
+    if (KEPT_FOLDER_CODES.has(/** @type {NodeJS.ErrnoException} */ (error).code ?? "")) return;
+    throw new TemporaryFolderError(resolve(TRANSACTION_ROOT), error);
+  }
+}
 
 /**
  * The transaction locks that the current chain of calls took, by absolute path, each with whether

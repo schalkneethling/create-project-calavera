@@ -447,7 +447,8 @@ test("recovery takes over the lock of a process that has ended, rolls back, and 
     assert.equal(await exists(".agents/skills/new/SKILL.md"), false);
     assert.equal(await exists(JOURNAL), false);
     assert.equal(await exists(LOCK), false);
-    assert.deepEqual(await readdir(".calavera"), [".transactions"]);
+    // #606: the rollback removes the transactions folder it emptied.
+    assert.deepEqual(await readdir(".calavera"), []);
     const warnings = warn.mock.calls.map(({ arguments: args }) => args.join(" "));
     assert.equal(warnings.length, 1, warnings.join("\n"));
     assert.match(warnings[0], new RegExp(`Process ${pid}, which started a Calavera command`));

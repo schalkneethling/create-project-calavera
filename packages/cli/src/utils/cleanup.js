@@ -263,19 +263,34 @@ function codeOf(error) {
  * @returns {TemporaryFolderLeftover[]}
  */
 export function temporaryFolderLeftovers(failures) {
-  return failures.map((failure) => {
-    if (!(failure instanceof TemporaryFolderError)) {
-      return {
-        path: "",
-        reason: `Calavera could not remove one of its temporary folders${codeOf(failure)}. Look for a calavera- folder in the system's temporary folder or in .calavera/.transactions/, and remove it.`,
-      };
+  // A folder two cleanups could not remove, such as `.calavera/.transactions` after both commits
+  // of `artifacts install` (#606), is named once.
+  const named = new Set();
+  return failures.flatMap((failure) => {
+    if (failure instanceof TemporaryFolderError) {
+      if (named.has(failure.path)) return [];
+      named.add(failure.path);
     }
-    const inProject = isPathInside(process.cwd(), failure.path);
-    return {
-      path: failure.path,
-      reason: `Calavera could not remove this temporary folder${codeOf(failure)}. ${LEFTOVER_REMEDY}${inProject ? ` ${IN_PROJECT_NOTE}` : ""}`,
-    };
+    return [leftoverOf(failure)];
   });
+}
+
+/**
+ * @param {unknown} failure
+ * @returns {TemporaryFolderLeftover}
+ */
+function leftoverOf(failure) {
+  if (!(failure instanceof TemporaryFolderError)) {
+    return {
+      path: "",
+      reason: `Calavera could not remove one of its temporary folders${codeOf(failure)}. Look for a calavera- folder in the system's temporary folder or in .calavera/.transactions/, and remove it.`,
+    };
+  }
+  const inProject = isPathInside(process.cwd(), failure.path);
+  return {
+    path: failure.path,
+    reason: `Calavera could not remove this temporary folder${codeOf(failure)}. ${LEFTOVER_REMEDY}${inProject ? ` ${IN_PROJECT_NOTE}` : ""}`,
+  };
 }
 
 /**
