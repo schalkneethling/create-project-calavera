@@ -2449,20 +2449,24 @@ async function commitLockedTransaction(transactionRoot, operations) {
       `Calavera did not start the artifact transaction, because ${TRANSACTION_PATH} already records one that this command did not create. If another Calavera command is running in this project, wait for it to finish. Then run this command again, which rolls that transaction back before it starts its own.`,
     );
   }
-  // #612: the journal's bytes reached the disk before its name did, and its entry in its folder
-  // does before the first move, so a power loss can never keep a move and lose the journal that
-  // undoes it, or leave an empty journal that no command can read.
-  await flushFolder(dirname(resolve(TRANSACTION_PATH)));
-  // #612: the folder that receives the backups, and each folder above it, reach the disk before the
-  // first move, so a power loss never keeps a target's move into its backup and loses the backup's
-  // name, which would leave the rollback nothing to restore.
-  for (const folder of new Set(
-    journalOperations.filter(({ hadTarget }) => hadTarget).map(({ backup }) => dirname(backup)),
-  )) {
-    await mkdir(folder, { recursive: true });
-    for (let current = folder; isPathBelow(projectRoot, current); current = dirname(current)) {
-      await flushFolder(current);
-    }
+  // #612: the journal's bytes reached the disk before its name did. Its entry in its folder, and the
+  // folder that receives the backups, each with every folder above it up to and including the
+  // project root, reach the disk before the first move. So a power loss can never keep a move and
+  // lose the journal that undoes it, leave an empty journal that no command can read, or keep a
+  // target's move into its backup and lose the backup's name, which would leave the rollback
+  // nothing to restore. This command may have created `.calavera` itself, so the project root,
+  // which holds its entry, is flushed too.
+  const backupFolders = [
+    ...new Set(
+      journalOperations.filter(({ hadTarget }) => hadTarget).map(({ backup }) => dirname(backup)),
+    ),
+  ];
+  for (const folder of backupFolders) await mkdir(folder, { recursive: true });
+  for (const folder of foldersUpToRoot(projectRoot, [
+    dirname(resolve(TRANSACTION_PATH)),
+    ...backupFolders,
+  ])) {
+    await flushFolder(folder);
   }
   for (const operation of journalOperations) {
     await mkdir(dirname(operation.target), { recursive: true });
@@ -2498,6 +2502,25 @@ async function missingTargetFolders(projectRoot, operations) {
     }
   }
   return [...missing].sort((a, b) => b.length - a.length || a.localeCompare(b));
+}
+
+/**
+ * Each folder of `folders`, all inside `projectRoot`, and every folder above it up to and including
+ * `projectRoot`, each once, so a commit flushes a folder that two of them share only once.
+ *
+ * @param {string} projectRoot
+ * @param {string[]} folders
+ */
+function foldersUpToRoot(projectRoot, folders) {
+  /** @type {Set<string>} */
+  const chain = new Set();
+  for (const folder of folders) {
+    for (let current = folder; !chain.has(current); current = dirname(current)) {
+      chain.add(current);
+      if (!isPathBelow(projectRoot, current)) break;
+    }
+  }
+  return [...chain];
 }
 
 /**
@@ -2648,7 +2671,7 @@ export async function recoverArtifactTransaction(options = {}) {
     const { transactionRoot, operations, createdFolders } = await readTransactionJournal();
     await refuseEditedRollbackTargets(resolve("."), operations);
     const rolledBack = await rollBackArtifactOperations(resolve("."), operations);
-    rolledBack.removed.push(...(await removeEmptyCreatedFolders(createdFolders, operations)));
+    rolledBack.removed.push(...(await removeEmptyCreatedFolders(createdFolders, transactionRoot)));
     // #612: the rollback reaches the disk before the journal's removal does, and the removal
     // before the backups' removal, so a power loss never leaves a half-restored project without
     // its journal, or a journal whose backups are gone.
@@ -2674,19 +2697,32 @@ export async function recoverArtifactTransaction(options = {}) {
  * so a file anyone put there since keeps the folder, and its parents, in place. Returns the project
  * paths of the folders it removed, and of each one an earlier rollback that stopped removed.
  *
+ * Before it removes a folder that is there, it leaves an empty file at that folder's
+ * `removedFolderMarker`, whose name reaches the disk first. So a folder that is gone counts as
+ * removed only when a rollback found it, never when the stopped commit had not created it yet.
+ *
  * @param {string[]} folders
- * @param {{ target: string, backup: string, hadTarget: boolean }[]} operations
+ * @param {string} transactionRoot
  */
-async function removeEmptyCreatedFolders(folders, operations) {
+async function removeEmptyCreatedFolders(folders, transactionRoot) {
   const removed = [];
-  for (const folder of folders) {
+  for (const [index, folder] of folders.entries()) {
+    const marker = removedFolderMarker(transactionRoot, index);
     try {
+      if (await pathExists(folder)) {
+        // A markers folder created here gets its own entry in the transaction root flushed too.
+        if ((await mkdir(dirname(marker), { recursive: true })) !== undefined) {
+          await flushFolder(transactionRoot);
+        }
+        await writeFile(marker, "");
+        await flushFolder(dirname(marker));
+      }
       await rmdir(folder);
       removed.push(relative(resolve("."), folder));
     } catch (error) {
       const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "";
       if (!KEPT_FOLDER_CODES.has(code)) throw error;
-      if (code === "ENOENT" && (await removedEarlier(folder, operations))) {
+      if (code === "ENOENT" && (await pathExists(marker))) {
         removed.push(relative(resolve("."), folder));
       }
     }
@@ -2695,20 +2731,25 @@ async function removeEmptyCreatedFolders(folders, operations) {
 }
 
 /**
- * Whether the created `folder`, which is gone, was removed by an earlier rollback that stopped,
- * rather than never created: a target below it that did not exist before the transaction was moved
- * aside, so the commit had created the folder for it.
+ * The folder in the transaction root that holds a rollback's sign for each created folder it
+ * removes. `readTransactionJournal` refuses a journal whose backups overlap it.
  *
- * @param {string} folder
- * @param {{ target: string, backup: string, hadTarget: boolean }[]} operations
+ * @param {string} transactionRoot
  */
-async function removedEarlier(folder, operations) {
-  for (const { target, backup, hadTarget } of operations) {
-    if (!hadTarget && isPathBelow(folder, target) && (await pathExists(discardedPath(backup)))) {
-      return true;
-    }
-  }
-  return false;
+function removedFoldersPath(transactionRoot) {
+  return join(transactionRoot, "removed-folders");
+}
+
+/**
+ * Where the rollback leaves an empty file before it removes the created folder at `index` of the
+ * journal's created folders, so a rollback that resumes after it stopped can tell that folder was
+ * removed, not never created (#612 review).
+ *
+ * @param {string} transactionRoot
+ * @param {number} index
+ */
+function removedFolderMarker(transactionRoot, index) {
+  return join(removedFoldersPath(transactionRoot), String(index));
 }
 
 /**
@@ -3368,7 +3409,8 @@ export async function rollBackArtifactOperations(projectRoot, operations) {
     const restores = await fileExists(operation.backup);
     if (!restores && operation.hadTarget) {
       // An earlier rollback that stopped after it restored this target left the target it moved
-      // aside, so the report still names the restore.
+      // aside, or the empty file that stands for a target that was missing, so the report still
+      // names the restore.
       if (await pathExists(discarded)) rolledBack.restored.unshift(path);
       continue;
     }
@@ -3383,6 +3425,14 @@ export async function rollBackArtifactOperations(projectRoot, operations) {
       await rename(operation.target, discarded);
     }
     if (restores) {
+      // #612 review: a commit that stopped between moving the target into its backup and moving
+      // the staged path into place left no target to move aside. An empty file takes the discarded
+      // target's place, and its name reaches the disk before the restore does, so a rollback that
+      // stops after the restore still leaves the next one the sign that it restored this target.
+      if (operation.hadTarget && !existed && !(await pathExists(discarded))) {
+        await writeFile(discarded, "");
+        await flushFolder(dirname(discarded));
+      }
       await mkdir(dirname(operation.target), { recursive: true });
       await rename(operation.backup, operation.target);
       rolledBack.restored.unshift(path);
@@ -3527,6 +3577,19 @@ async function readTransactionJournal() {
           `Artifact transaction journal operations ${earlier} and ${index} keep their backups at ${relative(projectRoot, other.backup)} and ${relative(projectRoot, backup)}, which overlap. ${JOURNAL_REFUSAL_REMEDY}`,
         );
       }
+    }
+  }
+  // #612 review: the rollback leaves a sign in this folder for each created folder it removes, so a
+  // backup there could be taken for a sign, or a sign for a backup that a later rollback restores.
+  const removedFolders = removedFoldersPath(transactionRoot);
+  for (const [index, { backup }] of operations.entries()) {
+    if (
+      pathsOverlap(backup, removedFolders) ||
+      pathsOverlap(discardedPath(backup), removedFolders)
+    ) {
+      throw new Error(
+        `Artifact transaction journal operation ${index} keeps its backup at ${relative(projectRoot, backup)}, which overlaps ${relative(projectRoot, removedFolders)}, where the rollback records the folders it removes. ${JOURNAL_REFUSAL_REMEDY}`,
+      );
     }
   }
   const linked = await linkedJournalPath(projectRoot, transactionRoot, operations);

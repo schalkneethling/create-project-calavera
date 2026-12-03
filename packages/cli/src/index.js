@@ -7421,8 +7421,9 @@ export async function ejectProject(options, runtime = {}) {
       ((lines) => {
         for (const { text } of lines) logger.info(text);
       });
-    // The same list the dry run prints, so the approval covers exactly what it names.
-    show(ejectSummaryLines(await result("dry-run", listed, planned, found)));
+    // The same list the dry run prints, so the approval covers exactly what it names. A rollback
+    // that planEject ran has already changed files, so the list says so before the question (#612).
+    show(ejectSummaryLines(await result("dry-run", `${recovered}${listed}`, planned, found)));
     const ask =
       runtime.confirm ??
       (async (message) => {

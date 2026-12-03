@@ -268,12 +268,14 @@ test("the commit flushes the staged files, the journal, and its folder before th
     assert.ok(events.indexOf(journalFolder) > at("link journal"), events.join(", "));
     assert.ok(events.indexOf(journalFolder) < firstMove, events.join(", "));
     // #612 review: the folder that receives the backups, and each folder above it, are flushed
-    // before the first move, so a backup's name can never be lost while its original is gone.
+    // before the first move, so a backup's name can never be lost while its original is gone. The
+    // project root is among them, because it holds `.calavera`, which this command may create.
     for (const folder of [
       ".calavera/.transactions/t/backups",
       ".calavera/.transactions/t",
       ".calavera/.transactions",
       ".calavera",
+      ".",
     ]) {
       assert.ok(at(`flush ${join(folder)}`) < firstMove, `${folder}: ${events.join(", ")}`);
     }
@@ -544,51 +546,85 @@ const FULL_REPORT = {
   removed: [".codex/agents/reviewer.toml", ".codex/agents", ".codex"],
 };
 
+/**
+ * What the rollback reports after the commit stopped after `moves` of its moves, or, at `RENAMES`,
+ * after every move and before it removed the journal. A target the commit has not reached yet is
+ * not named. The commit creates `.codex/agents` and `.codex` just before its last move, so they
+ * are named from 4 moves on.
+ *
+ * @param {number} moves
+ */
+function reportAfter(moves) {
+  return {
+    restored: [
+      ...(moves >= 1 ? [".gitignore"] : []),
+      ...(moves >= 3 ? [".agents/skills/kept"] : []),
+    ],
+    removed: [
+      ...(moves >= RENAMES ? [".codex/agents/reviewer.toml"] : []),
+      ...(moves >= 4 ? [".codex/agents", ".codex"] : []),
+    ],
+  };
+}
+
 // #612 review: a recovery can stop part way too, at any of its own moves or removals, even inside
 // the removal of a replaced folder. The next recovery must still finish the rollback, restore the
 // project, and report everything the rollback changed, never refuse the half-removed folder as the
-// person's edit and block every command.
-test("a recovery that stops at any of its own steps leaves a rollback the next recovery finishes", async (t) => {
-  t.after(() => restoreFileSystem(t));
-  let steps = 0;
-  await inProject(async ({ root, operations }) => {
-    const stopped = stopAt(t, "rm", 0, (path) => resolve(path) === resolve(TRANSACTION_PATH));
-    await assert.rejects(commitArtifactTransaction(root, operations), stopped);
-    restoreFileSystem(t);
-    const counter = stopRecoveryAt(t, Number.POSITIVE_INFINITY);
-    await recoverArtifactTransaction();
-    steps = counter.calls();
-    restoreFileSystem(t);
-  });
-  assert.ok(steps > 0);
-  for (let step = 0; step < steps; step++) {
-    await inProject(async ({ project, root, operations }) => {
-      const before = await projectOutsideCalavera(project);
-      const commitStop = stopAt(t, "rm", 0, (path) => resolve(path) === resolve(TRANSACTION_PATH));
-      await assert.rejects(commitArtifactTransaction(root, operations), commitStop);
+// person's edit and block every command. That holds wherever the commit stopped: a target that the
+// commit had moved into its backup, and not yet replaced, is restored to a missing path, and a
+// folder that the commit created before its move is empty, so the next recovery must name both.
+for (let moves = 0; moves <= RENAMES; moves++) {
+  const point =
+    moves === RENAMES
+      ? "after every move, before it removes the journal"
+      : `after ${moves} of ${RENAMES} moves`;
+  const stopCommit = (/** @type {import("node:test").TestContext} */ t) =>
+    moves === RENAMES
+      ? stopAt(t, "rm", 0, (path) => resolve(path) === resolve(TRANSACTION_PATH))
+      : stopAt(t, "rename", moves);
+  test(`a recovery that stops at any of its own steps, when the commit stopped ${point}, leaves a rollback the next recovery finishes`, async (t) => {
+    t.after(() => restoreFileSystem(t));
+    const expected = reportAfter(moves);
+    let steps = 0;
+    await inProject(async ({ root, operations }) => {
+      const stopped = stopCommit(t);
+      await assert.rejects(commitArtifactTransaction(root, operations), stopped);
       restoreFileSystem(t);
-      const { stopped } = stopRecoveryAt(t, step);
-      const first = await recoverArtifactTransaction().then(
-        (report) => ({ report }),
-        (error) => ({ error }),
-      );
+      const counter = stopRecoveryAt(t, Number.POSITIVE_INFINITY);
+      assert.deepEqual(await recoverArtifactTransaction(), expected);
+      steps = counter.calls();
       restoreFileSystem(t);
-
-      // The step that removes the transaction folder comes after the journal is gone, so the
-      // rollback is complete and returns its report; every earlier step stops it, and the next
-      // recovery reports everything both rollbacks changed, from what the first one left.
-      if ("error" in first) {
-        assert.equal(first.error, stopped, `step ${step}`);
-        assert.deepEqual(await recoverArtifactTransaction(), FULL_REPORT, `step ${step}`);
-      } else {
-        assert.deepEqual(first.report, FULL_REPORT, `step ${step}`);
-      }
-
-      assert.deepEqual(await projectOutsideCalavera(project), before, `step ${step}`);
-      await assert.rejects(readFile(TRANSACTION_PATH), { code: "ENOENT" });
     });
-  }
-});
+    assert.ok(steps > 0);
+    for (let step = 0; step < steps; step++) {
+      await inProject(async ({ project, root, operations }) => {
+        const before = await projectOutsideCalavera(project);
+        const commitStop = stopCommit(t);
+        await assert.rejects(commitArtifactTransaction(root, operations), commitStop);
+        restoreFileSystem(t);
+        const { stopped } = stopRecoveryAt(t, step);
+        const first = await recoverArtifactTransaction().then(
+          (report) => ({ report }),
+          (error) => ({ error }),
+        );
+        restoreFileSystem(t);
+
+        // The step that removes the transaction folder comes after the journal is gone, so the
+        // rollback is complete and returns its report; every earlier step stops it, and the next
+        // recovery reports everything both rollbacks changed, from what the first one left.
+        if ("error" in first) {
+          assert.equal(first.error, stopped, `step ${step}`);
+          assert.deepEqual(await recoverArtifactTransaction(), expected, `step ${step}`);
+        } else {
+          assert.deepEqual(first.report, expected, `step ${step}`);
+        }
+
+        assert.deepEqual(await projectOutsideCalavera(project), before, `step ${step}`);
+        await assert.rejects(readFile(TRANSACTION_PATH), { code: "ENOENT" });
+      });
+    }
+  });
+}
 
 // The rollback moves a target aside to its backup's path plus `.discarded`, so a journal whose
 // backups overlap each other, or that place, is refused before anything changes: the move aside
@@ -680,6 +716,16 @@ for (const { name, edit, message } of [
       journal.operations[0].backup = journal.transactionRoot;
     },
     message: /^Artifact transaction journal path escapes its workspace\.$/,
+  },
+  // #612 review: the rollback leaves a sign in `removed-folders` for each created folder it
+  // removes, so a backup there could be mistaken for a sign, or a sign for a backup.
+  {
+    name: "a backup where the rollback records the folders it removes",
+    edit: (/** @type {any} */ journal) => {
+      journal.operations[0].backup = join(journal.transactionRoot, "removed-folders/0");
+    },
+    message:
+      /^Artifact transaction journal operation 0 keeps its backup at \.calavera[\\/]\.transactions[\\/]t[\\/]removed-folders[\\/]0, which overlaps \.calavera[\\/]\.transactions[\\/]t[\\/]removed-folders, where the rollback records the folders it removes\. Calavera does not roll this journal back\./,
   },
 ]) {
   test(`recovery refuses a journal with ${name}, and changes nothing`, async (t) => {

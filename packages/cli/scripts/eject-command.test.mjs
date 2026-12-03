@@ -922,11 +922,17 @@ test("a declined run says that it recovered a pending transaction", async () => 
       ".calavera/artifact-transaction.json",
       `${JSON.stringify({ schemaVersion: 1, transactionRoot: join(root, ".calavera/.transactions/t"), operations: [] })}\n`,
     );
-    const { result } = await ejectInteractively([], false);
+    const { result, shown } = await ejectInteractively([], false);
     assert.equal(
       result.message,
       // #612: the message names what the rollback changed, here nothing, as apply reports it.
       "eject cancelled. It first rolled back an interrupted artifact transaction, which changed no project file, and changed nothing else.",
+    );
+    // #612 review: the rollback ran before the question, so the list that the person approves
+    // says what it changed.
+    assert.match(
+      shown,
+      /^eject first rolled back an interrupted artifact transaction, which changed no project file\. eject would remove \d+ items/,
     );
   });
 });
