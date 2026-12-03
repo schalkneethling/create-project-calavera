@@ -505,7 +505,8 @@ test("a .mcp.json over 1 MiB is not read, even with a pin at its start", async (
 // the edit by hand instead of a command that stops.
 test("without a usable recipe file, the warning names the pin to change by hand, because --init --config would stop", async () => {
   await inProject({ ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async () => {
-    for (const contents of [undefined, "{ not json"]) {
+    // Missing, not JSON, and JSON that is not a recipe.
+    for (const contents of [undefined, "{ not json", json({ hello: 1 })]) {
       await rm("calavera.config.json", { force: true });
       if (contents !== undefined) await writeFile("calavera.config.json", contents);
       const inspection = await callMcpTool("inspect_project", { recipe });
@@ -564,4 +565,57 @@ test("a harness folder that is a symbolic link inside the project gets the edit 
       );
     },
   );
+});
+
+// Review of PR #1446: --init refuses a link on the path of any folder it writes into, not only the
+// folder of the MCP configuration, so a linked .agents gets the edit by hand too.
+test("a linked .agents folder gets the edit by hand, because --init does not write through it", async () => {
+  await inProject(
+    { ".mcp.json": harnessFiles[".mcp.json"]("6.2.1"), "real-agents/.keep": "" },
+    async () => {
+      await symlink("real-agents", ".agents");
+      const inspection = await callMcpTool("inspect_project", { recipe });
+      assert.deepEqual(
+        pinFindings(inspection.findings).map(({ message }) => message),
+        [warning(".mcp.json", "6.2.1", false)],
+      );
+      await assert.rejects(
+        execFileAsync(process.execPath, [
+          cliPath,
+          "--init",
+          "--mcp-harness",
+          "claude-code",
+          "--config",
+          "calavera.config.json",
+        ]),
+        /symbolic link \.agents/,
+      );
+    },
+  );
+});
+
+test("a harness folder whose name differs only in capitals is not taken for a link", async (t) => {
+  await inProject({ ".Cursor/mcp.json": harnessFiles[".cursor/mcp.json"]("6.2.1") }, async () => {
+    // Only a file system that ignores capitals, such as the macOS default, finds .cursor here.
+    if (!(await exists(".cursor/mcp.json"))) {
+      t.skip("this file system tells capitals apart");
+      return;
+    }
+    const inspection = await callMcpTool("inspect_project", { recipe });
+    assert.deepEqual(
+      pinFindings(inspection.findings).map(({ message }) => message),
+      [warning(".cursor/mcp.json", "6.2.1")],
+    );
+  });
+});
+
+test("dry_run_apply without a recipe file offers --init, because the apply it approves writes the recipe", async () => {
+  await inProject({ ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async () => {
+    await rm("calavera.config.json");
+    const response = await callMcpTool("dry_run_apply", { recipe });
+    assert.deepEqual(
+      pinFindings(response.result.projectInspection.findings).map(({ message }) => message),
+      [warning(".mcp.json", "6.2.1")],
+    );
+  });
 });

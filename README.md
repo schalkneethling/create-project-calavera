@@ -847,8 +847,10 @@ update it. The remedy is the `--init --mcp-harness <host> --config <recipe>`
 command, which installs no skill the recipe does not select, when `--init` can
 update the pin. Otherwise it is the pin to change by hand: for an entry Calavera
 did not write, or that `--init` cannot rewrite without changing other settings;
-for a file in a folder that is a symbolic link, which `--init` does not write
-through; without a recipe file `--init --config` can read; and in a dry run
+when the folder of that file, `.agents`, `.calavera`, or a folder below them that
+`--init` writes into is a symbolic link, which `--init` does not write through;
+without a recipe file `--init --config` can read, unless the apply writes one;
+and in a dry run
 under `apply-at-ancestor`, where `--init` in the ancestor would stop that apply. They read only a regular file of at most 1 MiB inside the project,
 and never follow a link out of it. When such a file exists but cannot be read,
 they say so with the reason, such as `EACCES`, and print none of its text.

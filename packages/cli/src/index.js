@@ -50,6 +50,7 @@ import {
   prepareArtifactSources,
   readLock,
   recoverArtifactTransaction,
+  firstLinkedFolder,
   refuseLinkedArtifactFolders,
   runArtifactCommand,
   withArtifactTransactionLock,
@@ -2763,8 +2764,28 @@ async function planPackageScripts({
  * `--init` now would stop the apply the person is previewing, so the warning names the edit to make
  * instead.
  *
- * @typedef {{ directory: string, config: string, byHand: boolean }} McpPinRemedy
+ * @typedef {{ directory: string, config: string, byHand: boolean, recipeWritten?: boolean }} McpPinRemedy
+ *   `recipeWritten` is true when the apply writes the recipe at `config`, so `--init --config`
+ *   finds it once the apply has run, as the hand-back command assumes (`handBackCommandFor`).
  */
+
+/**
+ * The folders `--init` writes into whatever the harness, which must be real folders (#1231): the
+ * base skill's folder, the folder of the manual MCP setup notes, and the folder of the state file.
+ * The bootstrap refuses a link on the path of any of them, and the MCP pin warning names the edit
+ * by hand for the same links.
+ *
+ * @param {ReturnType<typeof agentBootstrapSkillSources>} [skillSources]
+ */
+function agentBootstrapFolders(skillSources = agentBootstrapSkillSources()) {
+  return [
+    ...resolveAiArtifacts(AGENT_BOOTSTRAP_SKILL_RECIPE, skillSources).flatMap(
+      aiArtifactOutputPaths,
+    ),
+    dirname(AGENT_BOOTSTRAP_MCP_FILE),
+    dirname(STATE_FILE),
+  ];
+}
 
 /**
  * A warning for each project MCP configuration that pins the Calavera MCP server to a release
@@ -2780,15 +2801,18 @@ async function planPackageScripts({
  */
 async function earlierMcpPinFindings(recipe, remedy) {
   const { pins, unreadable } = await earlierMcpPins(packageJson.version, mcpLaunchCommands());
-  // `--init --config` stops on a recipe it cannot read, parse, or validate, so without a usable
-  // recipe the warning names the edit by hand (CodeRabbit review of PR #1446).
+  // `--init --config` stops on a recipe it cannot read, parse, or validate, and on a link on the
+  // path of a folder it writes into, so in either case the warning names the edit by hand
+  // (reviews of PR #1446). A recipe the apply writes is usable once the apply has run.
   const byHand =
     remedy.byHand ||
     (pins.length > 0 &&
-      (await readConfigRecipe(remedy.config, "--init", "").then(
-        () => false,
-        () => true,
-      )));
+      ((await firstLinkedFolder(agentBootstrapFolders())) !== null ||
+        (!remedy.recipeWritten &&
+          (await readConfigRecipe(remedy.config, "--init", "").then(
+            () => false,
+            () => true,
+          )))));
   /** @param {string} path */
   const shown = (path) => relative(remedy.directory, resolve(path));
   const cd =
@@ -3839,6 +3863,8 @@ async function applyRecipeHere(
     await recordCreatedPackageJSON(previousState, formatted, loadFormatter);
     packageJSONTextOnDisk = formatted;
   }
+  const pinRemedyConfig =
+    applyOptions.commandOrigin?.config ?? resolve(applyOptions.config ?? CONFIG_FILE);
   const projectInspection = await inspectProject(recipe, {
     reownManagedFiles: applyOptions.reownManagedFiles,
     managedFilePlans,
@@ -3846,7 +3872,12 @@ async function applyRecipeHere(
     packageScriptPlan,
     mcpPinRemedy: {
       directory: applyOptions.commandOrigin?.directory ?? process.cwd(),
-      config: applyOptions.commandOrigin?.config ?? resolve(applyOptions.config ?? CONFIG_FILE),
+      config: pinRemedyConfig,
+      // As in handBackCommandFor, the command of a completed apply, or of a dry run that writes
+      // the recipe on the apply it approves, runs after that apply.
+      recipeWritten:
+        (!applyOptions.dryRun || applyOptions.writeConfig === true) &&
+        writtenRecipe === pinRemedyConfig,
       // Before an apply-at-ancestor, --init in the ancestor would make it a managed project, where
       // apply-at-ancestor stops.
       byHand:
@@ -5329,13 +5360,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // below, with the config itself, when --mcp-harness names the harness, and again once a prompt
   // has picked it (#1238). The base skill's folders are checked whatever the recipe selects
   // (ADR-0026, Decision 5).
-  await refuseLinkedArtifactFolders([
-    ...resolveAiArtifacts(AGENT_BOOTSTRAP_SKILL_RECIPE, skillSources).flatMap(
-      aiArtifactOutputPaths,
-    ),
-    dirname(AGENT_BOOTSTRAP_MCP_FILE),
-    dirname(STATE_FILE),
-  ]);
+  await refuseLinkedArtifactFolders(agentBootstrapFolders(skillSources));
   await assertBootstrapDirectoryAvailable(dirname(STATE_FILE));
   // #1239 (owner decision of 2026-11-30): each file the bootstrap writes outside the skill folder
   // may be a link that is followed while it leads to a file inside the project, such as AGENTS.md

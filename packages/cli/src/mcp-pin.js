@@ -6,12 +6,13 @@
 // apply summary, and `doctor` warn once, naming the pinned version and the file that pins it.
 import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 
 import { parse as parseJsonc } from "jsonc-parser";
 import semver from "semver";
 import { parse as parseToml } from "smol-toml";
 
+import { firstLinkedFolder } from "./artifact-lifecycle.js";
 import { isPathInside } from "./utils/fs.js";
 import { isPlainObject } from "./utils/guards.js";
 import { withoutBom } from "./utils/json-edit.js";
@@ -113,7 +114,9 @@ async function readConfigText(path, projectRoot) {
       : {
           text: buffer.toString("utf8", 0, length),
           // A link at the file itself, to a file inside the project, is one --init writes through.
-          throughLinkedFolder: (await realpath(dirname(path))) !== join(projectRoot, dirname(path)),
+          // Each folder is checked with lstat, as --init checks it, so a folder whose name differs
+          // only in capitals on a file system that ignores them is not taken for a link.
+          throughLinkedFolder: (await firstLinkedFolder([dirname(path)])) !== null,
         };
   } catch (error) {
     return { unreadable: errorCode(error) };
