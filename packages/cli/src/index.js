@@ -7306,6 +7306,8 @@ export async function ejectProject(options, runtime = {}) {
   assertEjectConfig(options.config);
   const packageJSON = await readEjectPackageJSON();
   const pendingTransaction = await fileExists(EJECT_TRANSACTION_PATH);
+  /** @type {RolledBackTransaction | undefined} What the rollback changed, once planEject ran it. */
+  let rolledBack;
   /** @param {EjectResult["status"]} status @param {string} message @param {EjectResultItem[]} items @param {Pick<EjectResult, "reported" | "kept" | "ejectedBlock">} [found] */
   const result = async (status, message, items, found = { reported: [], kept: [] }) => ({
     command: /** @type {const} */ ("eject"),
@@ -7318,8 +7320,6 @@ export async function ejectProject(options, runtime = {}) {
     elsewhere: await ejectFootprintElsewhere(packageJSON.manifest),
     ...(rolledBack === undefined ? {} : { rolledBackTransaction: rolledBack }),
   });
-  /** @type {RolledBackTransaction | undefined} */
-  let rolledBack;
 
   // A refused run writes nothing, so it cannot recover a pending artifact transaction, and
   // without that recovery it cannot list the footprint (Decision 7).

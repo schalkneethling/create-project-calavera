@@ -29,7 +29,7 @@ isolateGitConfiguration({ "init.defaultBranch": "main" });
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const JOURNAL = ".calavera/artifact-transaction.json";
 const ROLLED_BACK =
-  "Calavera first rolled back an interrupted artifact transaction, which restored .gitignore and removed .agents/skills/new.";
+  "Calavera first rolled back an interrupted artifact transaction, which restored .gitignore, and removed .agents/skills/new.";
 const REPORT = { restored: [".gitignore"], removed: [".agents/skills/new"] };
 
 /**
@@ -194,7 +194,7 @@ test("a refusal after apply rolled back a transaction says so, not that apply wr
           assert.ok(error instanceof Error);
           assert.ok(
             error.message.startsWith(
-              "Apply first rolled back an interrupted artifact transaction, which restored .gitignore and removed .agents/skills/new. ",
+              "Apply first rolled back an interrupted artifact transaction, which restored .gitignore, and removed .agents/skills/new. ",
             ),
             error.message,
           );
@@ -334,7 +334,7 @@ test("eject says what it rolled back in its message and its JSON result", async 
     assert.equal(text.status, 0, `${text.stdout}\n${text.stderr}`);
     assert.ok(
       text.stdout.includes(
-        "eject first rolled back an interrupted artifact transaction, which restored .gitignore and removed .agents/skills/new.",
+        "eject first rolled back an interrupted artifact transaction, which restored .gitignore, and removed .agents/skills/new.",
       ),
       text.stdout,
     );
@@ -384,7 +384,7 @@ test("eject that stops after a rollback says what it rolled back, and keeps the 
         assert.ok(error instanceof Error);
         assert.equal(
           error.message,
-          "eject first rolled back an interrupted artifact transaction, which restored .gitignore and removed .agents/skills/new. the formatter failed",
+          "eject first rolled back an interrupted artifact transaction, which restored .gitignore, and removed .agents/skills/new. the formatter failed",
         );
         assert.equal(error.cause, formatterFailure);
         return true;

@@ -19,7 +19,7 @@ import { removeTemporaryFolderAfter } from "../../../scripts/temporary-folder.mj
  * A project with three paths a transaction replaces or creates: `.gitignore`, a file, which
  * exists; `.agents/skills/kept`, a folder, which exists; and `.codex/agents/reviewer.toml`, whose
  * folders `.codex` and `.codex/agents` do not exist yet, so the commit creates them. Their
- * replacements are staged in `.calavera/.transactions/t`. The commit renames five times: a backup
+ * replacements are staged in `.calavera/.transactions/t/records` and `.../t/packages`. The commit renames five times: a backup
  * and a move for each existing target, and one move for the new one.
  *
  * @param {(paths: { project: string, root: string, operations: { staged: string, target: string }[] }) => Promise<void>} callback
@@ -35,19 +35,22 @@ async function inProject(callback) {
       await mkdir(".agents/skills/kept/references", { recursive: true });
       await writeFile(".agents/skills/kept/SKILL.md", "# Kept, before\n");
       await writeFile(".agents/skills/kept/references/guide.md", "Before.\n");
-      await mkdir(join(root, "skill/references"), { recursive: true });
-      await writeFile(join(root, "gitignore"), "node_modules\n.calavera/cache/\n");
-      await writeFile(join(root, "skill/SKILL.md"), "# Kept, after\n");
-      await writeFile(join(root, "skill/references/guide.md"), "After.\n");
-      await writeFile(join(root, "reviewer.toml"), 'name = "reviewer"\n');
+      // Staged one level down, as the commands stage records and packages, so the transaction
+      // folder itself holds only folders and is flushed for its own sake.
+      await mkdir(join(root, "packages/skill/references"), { recursive: true });
+      await mkdir(join(root, "records"), { recursive: true });
+      await writeFile(join(root, "records/gitignore"), "node_modules\n.calavera/cache/\n");
+      await writeFile(join(root, "packages/skill/SKILL.md"), "# Kept, after\n");
+      await writeFile(join(root, "packages/skill/references/guide.md"), "After.\n");
+      await writeFile(join(root, "records/reviewer.toml"), 'name = "reviewer"\n');
       await callback({
         project,
         root,
         operations: [
-          { staged: join(root, "gitignore"), target: join(project, ".gitignore") },
-          { staged: join(root, "skill"), target: join(project, ".agents/skills/kept") },
+          { staged: join(root, "records/gitignore"), target: join(project, ".gitignore") },
+          { staged: join(root, "packages/skill"), target: join(project, ".agents/skills/kept") },
           {
-            staged: join(root, "reviewer.toml"),
+            staged: join(root, "records/reviewer.toml"),
             target: join(project, ".codex/agents/reviewer.toml"),
           },
         ],
@@ -252,10 +255,10 @@ test("the commit flushes the staged files, the journal, and its folder before th
     assert.ok(journalFlush < at("link journal"), events.join(", "));
     assert.ok(at("link journal") < firstMove, events.join(", "));
     for (const staged of [
-      ".calavera/.transactions/t/gitignore",
-      ".calavera/.transactions/t/skill/SKILL.md",
-      ".calavera/.transactions/t/skill/references/guide.md",
-      ".calavera/.transactions/t/reviewer.toml",
+      ".calavera/.transactions/t/records/gitignore",
+      ".calavera/.transactions/t/packages/skill/SKILL.md",
+      ".calavera/.transactions/t/packages/skill/references/guide.md",
+      ".calavera/.transactions/t/records/reviewer.toml",
     ]) {
       assert.ok(at(`flush ${join(staged)}`) < journalFlush, events.join(", "));
     }
@@ -264,6 +267,16 @@ test("the commit flushes the staged files, the journal, and its folder before th
     const journalFolder = `flush ${dirname(TRANSACTION_PATH)}`;
     assert.ok(events.indexOf(journalFolder) > at("link journal"), events.join(", "));
     assert.ok(events.indexOf(journalFolder) < firstMove, events.join(", "));
+    // #612 review: the folder that receives the backups, and each folder above it, are flushed
+    // before the first move, so a backup's name can never be lost while its original is gone.
+    for (const folder of [
+      ".calavera/.transactions/t/backups",
+      ".calavera/.transactions/t",
+      ".calavera/.transactions",
+      ".calavera",
+    ]) {
+      assert.ok(at(`flush ${join(folder)}`) < firstMove, `${folder}: ${events.join(", ")}`);
+    }
     for (const folder of [
       ".",
       ".agents/skills",
@@ -460,11 +473,9 @@ test("recovery stops when it cannot remove an empty created folder, and the next
     restoreFileSystem(t);
     await readFile(TRANSACTION_PATH, "utf8");
 
-    // The first recovery already rolled every target back, so the retry removes only the folders.
-    assert.deepEqual(await recoverArtifactTransaction(), {
-      restored: [],
-      removed: [".codex/agents", ".codex"],
-    });
+    // The first recovery already rolled every target back and reported nothing, because it
+    // stopped; the retry reports those changes too, from the targets the first one moved aside.
+    assert.deepEqual(await recoverArtifactTransaction(), FULL_REPORT);
     assert.deepEqual(await projectOutsideCalavera(project), before);
   });
 });
@@ -528,9 +539,15 @@ function stopRecoveryAt(t, count) {
   return { stopped, calls: () => calls };
 }
 
+const FULL_REPORT = {
+  restored: [".gitignore", ".agents/skills/kept"],
+  removed: [".codex/agents/reviewer.toml", ".codex/agents", ".codex"],
+};
+
 // #612 review: a recovery can stop part way too, at any of its own moves or removals, even inside
-// the removal of a replaced folder. The next recovery must still finish the rollback and restore
-// the project, never refuse the half-removed folder as the person's edit and block every command.
+// the removal of a replaced folder. The next recovery must still finish the rollback, restore the
+// project, and report everything the rollback changed, never refuse the half-removed folder as the
+// person's edit and block every command.
 test("a recovery that stops at any of its own steps leaves a rollback the next recovery finishes", async (t) => {
   t.after(() => restoreFileSystem(t));
   let steps = 0;
@@ -551,10 +568,21 @@ test("a recovery that stops at any of its own steps leaves a rollback the next r
       await assert.rejects(commitArtifactTransaction(root, operations), commitStop);
       restoreFileSystem(t);
       const { stopped } = stopRecoveryAt(t, step);
-      await assert.rejects(recoverArtifactTransaction(), stopped, `step ${step}`);
+      const first = await recoverArtifactTransaction().then(
+        (report) => ({ report }),
+        (error) => ({ error }),
+      );
       restoreFileSystem(t);
 
-      await recoverArtifactTransaction();
+      // The step that removes the transaction folder comes after the journal is gone, so the
+      // rollback is complete and returns its report; every earlier step stops it, and the next
+      // recovery reports everything both rollbacks changed, from what the first one left.
+      if ("error" in first) {
+        assert.equal(first.error, stopped, `step ${step}`);
+        assert.deepEqual(await recoverArtifactTransaction(), FULL_REPORT, `step ${step}`);
+      } else {
+        assert.deepEqual(first.report, FULL_REPORT, `step ${step}`);
+      }
 
       assert.deepEqual(await projectOutsideCalavera(project), before, `step ${step}`);
       await assert.rejects(readFile(TRANSACTION_PATH), { code: "ENOENT" });
@@ -621,5 +649,89 @@ test("a journal that cannot be flushed stops the commit before it is named or an
     restoreFileSystem(t);
 
     assert.deepEqual(await snapshotDirectory(project), before);
+  });
+});
+
+// #612 review: the rollback removes the transaction root and moves targets aside beside their
+// backups, so the root must be a folder of its own inside .calavera/.transactions, and each staged
+// path and backup must lie strictly inside the root. The commit and recovery both refuse otherwise.
+test("the commit refuses .calavera/.transactions itself as its root, and moves nothing", async () => {
+  await inProject(async ({ project, operations }) => {
+    const before = await snapshotDirectory(project);
+    const transactions = join(project, ".calavera/.transactions");
+    await assert.rejects(commitArtifactTransaction(transactions, operations), {
+      message: `The artifact transaction root ${transactions} is ${transactions} itself, not a folder inside it.`,
+    });
+    assert.deepEqual(await snapshotDirectory(project), before);
+  });
+});
+
+for (const { name, edit, message } of [
+  {
+    name: "a root that is .calavera/.transactions itself",
+    edit: (/** @type {any} */ journal, /** @type {string} */ project) => {
+      journal.transactionRoot = join(project, ".calavera/.transactions");
+    },
+    message: /^Invalid artifact transaction root\.$/,
+  },
+  {
+    name: "a backup that is the root itself",
+    edit: (/** @type {any} */ journal) => {
+      journal.operations[0].backup = journal.transactionRoot;
+    },
+    message: /^Artifact transaction journal path escapes its workspace\.$/,
+  },
+]) {
+  test(`recovery refuses a journal with ${name}, and changes nothing`, async (t) => {
+    t.after(() => restoreFileSystem(t));
+    await inProject(async ({ project, root, operations }) => {
+      const stopped = stopAt(t, "rm", 0, (path) => resolve(path) === resolve(TRANSACTION_PATH));
+      await assert.rejects(commitArtifactTransaction(root, operations), stopped);
+      restoreFileSystem(t);
+      const journal = JSON.parse(await readFile(TRANSACTION_PATH, "utf8"));
+      edit(journal, project);
+      await writeFile(TRANSACTION_PATH, JSON.stringify(journal));
+      const before = await snapshotDirectory(project);
+
+      await assert.rejects(recoverArtifactTransaction(), { message });
+
+      assert.deepEqual(await snapshotDirectory(project), before);
+    });
+  });
+}
+
+// The rollback is complete once its journal is gone, so a transaction folder it cannot remove is
+// a warning, and the report of what it changed still reaches the command.
+test("recovery that cannot remove its transaction folder warns and still reports the rollback", async (t) => {
+  t.after(() => restoreFileSystem(t));
+  await inProject(async ({ root, operations }) => {
+    const stopped = stopAt(t, "rm", 0, (path) => resolve(path) === resolve(TRANSACTION_PATH));
+    await assert.rejects(commitArtifactTransaction(root, operations), stopped);
+    restoreFileSystem(t);
+    const busy = Object.assign(new Error("EBUSY: busy"), { code: "EBUSY" });
+    const { rm } = fsPromises;
+    t.mock.method(
+      fsPromises,
+      "rm",
+      /** @param {[string, ...unknown[]]} args */
+      async (...args) => {
+        if (resolve(String(args[0])) === root) throw busy;
+        return /** @type {(...args: unknown[]) => Promise<void>} */ (rm)(...args);
+      },
+    );
+    syncBuiltinESMExports();
+    const warnings = t.mock.method(console, "warn", () => {});
+
+    assert.deepEqual(await recoverArtifactTransaction(), FULL_REPORT);
+    restoreFileSystem(t);
+    await readFile(join(root, "backups/0.discarded"), "utf8");
+    assert.ok(
+      warnings.mock.calls.some((call) =>
+        String(call.arguments[0]).includes(
+          "Calavera rolled back the interrupted artifact transaction but could not remove its folder .calavera/.transactions/t: EBUSY: busy",
+        ),
+      ),
+      JSON.stringify(warnings.mock.calls.map((call) => call.arguments)),
+    );
   });
 });

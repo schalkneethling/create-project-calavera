@@ -1634,7 +1634,7 @@ test("the summary names what apply rolled back before anything else", () => {
     levels(applySummaryLines(emptyResult({ dryRun: false, rolledBackTransaction }))).slice(0, 2),
     [
       "success Calavera apply complete.",
-      "warn Calavera first rolled back an interrupted artifact transaction, which restored .gitignore and removed .agents/skills/new.",
+      "warn Calavera first rolled back an interrupted artifact transaction, which restored .gitignore, and removed .agents/skills/new.",
     ],
   );
   assert.doesNotMatch(
