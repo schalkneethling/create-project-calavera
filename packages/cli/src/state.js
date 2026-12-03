@@ -31,7 +31,12 @@ const VITE_HOOK_NAMES = new Set(
  * @property {WiringRecord[]} aiWiring The hook lines and settings groups apply wrote for each artifact (ADR-0015, Decision 5).
  * @property {IgnoreLines[]} gitignoreBlocks The lines apply wrote in each integration's .gitignore block, and in the block that keeps the artifact cache out of Git (ADR-0016).
  * @property {{ hash: string }} [createdPackageJSON] Present while an apply that created package.json with the package manager's init command has not finished its install (#1085): the hash of the package.json text Calavera last wrote. While package.json still has that text, apply formats it with the project's formatter, so a run that stopped after init leaves a file the next run formats. A file with other text is the person's, and keeps its key order. The apply that runs the install drops the record.
- * @property {string | null} [qualityScript] The value apply last wrote to the package.json `quality` script, kept while the recipe does not request quality and the project still has that value (#968), or null otherwise, so a later apply removes only a value it can show it wrote (#230). A state file from a release before #230 does not have it.
+ * @property {Record<string, PackageScriptRecord>} [packageScripts] Who owns each package.json script under a name Calavera generates that apply has classified, and Calavera's value for it (ADR-0025, Decision 2). A state file from a release before ADR-0025 does not have it, and apply reads that absence (Decision 3).
+ * @property {string | null} [qualityScript] Written by releases 7.0.0 to 7.0.1: the value apply last wrote to the package.json `quality` script, or null. Apply reads it once, to convert it into a `quality` entry of `packageScripts`, and no longer writes it (ADR-0025, Decisions 2 and 3).
+ *
+ * @typedef {object} PackageScriptRecord
+ * @property {"calavera" | "project"} owner `calavera`: apply last wrote `calaveraValue`, and the script held it after that apply. `project`: the script is the person's.
+ * @property {string} [calaveraValue] For a `calavera` entry, the value apply last wrote; an entry without one counts as edited. For a `project` entry, the value Calavera would have written on the run that last named the script, absent when that run did not plan it.
  */
 
 /**
@@ -64,7 +69,7 @@ export function createEmptyState() {
     aiArtifacts: [],
     aiWiring: [],
     gitignoreBlocks: [],
-    qualityScript: null,
+    packageScripts: {},
   };
 }
 
@@ -237,6 +242,10 @@ export function normalizeState(rawState) {
     ...(rawState.createdPackageJSON === undefined
       ? {}
       : { createdPackageJSON: normalizeCreatedPackageJSON(rawState.createdPackageJSON) }),
+    // Absent stays absent: it marks a state file from a release before ADR-0025 (Decision 3).
+    ...(rawState.packageScripts === undefined
+      ? {}
+      : { packageScripts: normalizePackageScripts(rawState.packageScripts) }),
     // Absent stays absent: it marks a state file from a release before #230.
     ...(rawState.qualityScript === undefined
       ? {}
@@ -254,6 +263,38 @@ function normalizeCreatedPackageJSON(value) {
   }
 
   return { hash: value.hash };
+}
+
+/**
+ * Checks the shape of the `packageScripts` record (ADR-0025, Decision 2). A recorded value is only
+ * compared with the project's script and printed through `quoteScriptValue`, never run.
+ *
+ * @param {unknown} value
+ * @returns {Record<string, PackageScriptRecord>}
+ */
+function normalizePackageScripts(value) {
+  if (
+    !isPlainObject(value) ||
+    !Object.values(value).every(
+      (record) =>
+        isPlainObject(record) &&
+        (record.owner === "calavera" || record.owner === "project") &&
+        (record.calaveraValue === undefined || typeof record.calaveraValue === "string"),
+    )
+  ) {
+    throw new Error(
+      'Calavera state packageScripts must map each script name to an object with an owner of "calavera" or "project" and, when present, a string calaveraValue.',
+    );
+  }
+
+  return Object.fromEntries(
+    Object.entries(/** @type {Record<string, PackageScriptRecord>} */ (value)).map(
+      ([script, { owner, calaveraValue }]) => [
+        script,
+        calaveraValue === undefined ? { owner } : { owner, calaveraValue },
+      ],
+    ),
+  );
 }
 
 /**

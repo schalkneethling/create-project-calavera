@@ -194,15 +194,16 @@ const MCP = [
     ],
   },
   {
-    // ADR-0024 (#613): the setup notes say that a dry run writes only `.calavera/apply-plan.json`,
-    // and to run `dry_run_apply` again when `apply_recipe` stops on it.
+    // ADR-0024 (#613) and ADR-0025 (#703): the setup notes say that a dry run writes only
+    // `.calavera/apply-plan.json`, to run `dry_run_apply` again when `apply_recipe` stops on it, and
+    // to show each script in `keptScripts` with the command that hands it back.
     releases: ["7.1.0"],
     pinned: true,
     sha256: [
-      "45279c41d57833228e778448f4def4914c68109984cbcebb26395789f89d88d8",
-      "ff871dc8888f8c957ae5a38dd676c6bad9ae379ba2ce5acac6a76737b2386c0a",
-      "b3f15b74f39bab139d1f6891952ef379001713bd9d9e0c6151eb201460c43ee6",
-      "fa0f2db4340a9fcbf10f1f01b9d09fe55aadc5624cd3119cbd6b2bf4113e9963",
+      "2a7de3277f7ae5b56a098e6ddbfdb424caf1d416345fdbd12a546a388785933b",
+      "28fbf16e9dbc5402ef644d237cd66b3f922312de0ae11c6ac7ea982104c4d38e",
+      "e467e92458dda5e7d9ecf6292455264ea646ca6abd10efdb5eef3c3def16abee",
+      "9e427184ff7a0c9272fb0be142a7574879b3535cfdacbf6be3c7f2cbf2c6c560",
     ],
   },
 ];

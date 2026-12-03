@@ -50,6 +50,7 @@ import {
   prepareArtifactSources,
   readLock,
   recoverArtifactTransaction,
+  firstLinkedFolder,
   refuseLinkedArtifactFolders,
   runArtifactCommand,
   withArtifactTransactionLock,
@@ -223,6 +224,14 @@ import {
 } from "./state.js";
 import { planStagingLeftovers, removeStagingLeftovers } from "./staging-leftovers.js";
 import {
+  classifyPackageScripts,
+  handedBackScriptFinding,
+  nextPackageScriptRecords,
+  projectOwnedScriptFinding,
+  unknownHandBackFinding,
+} from "./package-script-ownership.js";
+import { earlierMcpPinMessage, earlierMcpPins, unreadableMcpConfigMessage } from "./mcp-pin.js";
+import {
   HTML_VALIDATE_WRAPPER_PATH,
   integrationConfigFiles,
   packageManagerLockfiles,
@@ -318,6 +327,8 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {string[]} integrations
  * @property {{ id: string, target?: string }[]} aiArtifacts
  * @property {string[]} reownManagedFiles
+ * @property {string[]} [reownPackageScripts] The package.json scripts the person hands back, so apply replaces each one's value with Calavera's (ADR-0025, Decision 5).
+ * @property {{ directory: string, config: string, manifestChoice?: ManifestChoice }} [commandOrigin] Where the person ran the command, as absolute paths: the directory and the recipe file they named, and their manifest choice, when apply runs in another directory under apply-at-ancestor or reads a recipe it copies from outside the project (ADR-0025, Decision 6). `handBackCommandFor` builds each printed command from it.
  * @property {string} [artifactAction]
  * @property {string} [artifactId]
  * @property {"latest" | "next"} [artifactTag]
@@ -386,11 +397,11 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  *
  * @typedef {{ script: string, reason: string }} ScriptOmission
  * @typedef {{ step: string, reason: string }} QualityStepOmission
- * @typedef {{ severity: "info" | "warning" | "error", kind: string, message: string, path?: string }} ProjectInspectionFinding
+ * @typedef {{ severity: "info" | "warning" | "error", kind: string, message: string, path?: string, script?: string }} ProjectInspectionFinding
  * @typedef {{ packageManager?: PackageManager, files: string[], findings: ProjectInspectionFinding[], vitePlus: VitePlusDetection }} ProjectInspection
  * @typedef {{ status: VitePlusDetection["status"], signalConflict: boolean, lines: string[] }} VitePlusReport
- * @typedef {{ reownManagedFiles?: string[], managedFilePlans?: { path: string, contents: string }[], packageTestFindings?: ProjectInspectionFinding[] }} ProjectInspectionOptions `managedFilePlans` holds the managed files with the text apply would write, formatted by the project's formatter; without it, inspection compares the unformatted text, so it never runs the formatter. `packageTestFindings` holds the findings apply already planned with the package manager it resolved, so inspection reports them instead of planning them again.
- * @typedef {{ scripts: Record<string, string>, omittedScripts: ScriptOmission[], omittedQualitySteps: QualityStepOmission[], earlierQualityValues: string[] }} ScriptPlan earlierQualityValues are the values a release before #230 wrote for a recipe whose quality the plan now omits, which the dry run names when the project's value matches one and the state file predates the qualityScript record (#230, #937)
+ * @typedef {{ reownManagedFiles?: string[], reownPackageScripts?: string[], managedFilePlans?: { path: string, contents: string }[], packageTestFindings?: ProjectInspectionFinding[], packageScriptPlan?: PackageScriptPlan, mcpPinRemedy?: McpPinRemedy }} ProjectInspectionOptions `managedFilePlans` holds the managed files with the text apply would write, formatted by the project's formatter; without it, inspection compares the unformatted text, so it never runs the formatter. `packageTestFindings` holds the findings apply already planned with the package manager it resolved, so inspection reports them instead of planning them again. `packageScriptPlan` holds the scripts apply classified, so inspection reports their findings instead of planning scripts of its own (ADR-0025, Decision 6). `mcpPinRemedy` says where the person ran apply and with which recipe, so the paths and commands in the MCP pin findings work from there (Decision 9); without it, they work from the working directory with the default recipe path.
+ * @typedef {{ scripts: Record<string, string>, omittedScripts: ScriptOmission[], omittedQualitySteps: QualityStepOmission[], earlierQualityValues: string[] }} ScriptPlan earlierQualityValues are the values a release before #230 wrote for a recipe whose quality the plan now omits, which the dry run names when the project's value matches one and the state file predates the quality record (#230, #937, ADR-0025)
  * @typedef {{ type: string, path: string, action?: "write" | "update" | "scaffold" | "merge", ownership?: "calavera" | "project", from?: string, category?: "ai", aiType?: string, name?: string, reason?: string, skipReasons?: CleanSkipReason[], scripts?: string[], omittedScripts?: ScriptOmission[], removedDefaultTestScript?: boolean, removedQualityScript?: string, renamedScripts?: ScriptRename[], omittedQualitySteps?: QualityStepOmission[], formatting?: string, warning?: string }} Change
  * @typedef {{ script: string, value: string, previous?: unknown, renamedFrom?: string }} ScriptChange A package.json script apply adds, changes from `previous`, or renames from `renamedFrom`, whose value was `previous`.
  * @typedef {{ from: string, to: string }} ScriptRename
@@ -408,6 +419,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {VitePlusReport} vitePlus
  * @property {Change[]} changes
  * @property {ScriptChange[]} scriptChanges Each package.json script apply adds or changes, with the value it writes, so the approval boundary shows the command; a script that already has that value is not listed. Kept out of the package.json change, which a dry run reports the same before and after apply.
+ * @property {import("./package-script-ownership.js").KeptScript[]} keptScripts Each package.json script this run names as kept, because its value is the person's, with that value and Calavera's (ADR-0025, Decision 6). A later run lists it again only when Calavera's value changes; the `packageScripts` record in .calavera/state.json keeps every kept script.
  * @property {string[]} pointers
  * @property {AutoInstalledArtifact[]} autoInstalledArtifacts Selected artifacts that had no lock entry, which apply installs and locks first; a dry run reports the versions it would lock, and whether the files in the project already match each one.
  * @property {ArtifactRegistryReport[]} artifactRegistries The registry (protocol, host, and port, such as https://registry.npmjs.org) the auto-installed artifacts resolve from, and the npm configuration it comes from, such as the project .npmrc; empty when nothing resolves.
@@ -1015,6 +1027,53 @@ function historicalLintValues(script) {
 }
 
 /**
+ * The `lint:html` value every release from 2.3.0 to 4.1.0 wrote whenever html-validate was
+ * selected; 5.0.0 and later write the wrapper value instead. It is the one value an earlier release
+ * wrote that the state can prove Calavera wrote (ADR-0025, Decision 3).
+ */
+const EARLIER_LINT_HTML = 'html-validate "**/*.html"';
+
+/**
+ * The state keys whose presence shows that a release from 6.0.0 on, or one with the quality or
+ * package script record, wrote the state: `aiWiring` from 6.0.0, `qualityScript` from 7.0.0, and
+ * `packageScripts` from ADR-0025 (Decision 3, fact 4).
+ */
+const LATER_STATE_KEYS = ["aiWiring", "qualityScript", "packageScripts"];
+
+/**
+ * Whether the state proves that a release from 2.3.0 to 4.1.0 made the last apply that selected
+ * html-validate, so a `lint:html` of `EARLIER_LINT_HTML` is Calavera's (ADR-0025, Decision 3). All
+ * four facts must hold:
+ *
+ * 1. The state shows an earlier apply, and its integrations hold html-validate.
+ * 2. The state does not record `scripts/lint-html.mjs`, and the file is absent, because every
+ *    release from 5.0.0 on plans and records that wrapper with html-validate.
+ * 3. The state records `.htmlvalidate.json`, which every release from 2.3.0 on records with
+ *    html-validate.
+ * 4. The state file has none of `LATER_STATE_KEYS`. `normalizeState` sets `aiWiring` on every
+ *    state, so the file's own keys are read.
+ *
+ * A fact this misses can only keep a script Calavera wrote, never overwrite the person's.
+ *
+ * @param {CalaveraState} state
+ * @returns {Promise<boolean>}
+ */
+async function stateProvesEarlierLintHtml(state) {
+  if (!stateShowsEarlierApply(state) || !state.integrations.includes("html-validate")) {
+    return false;
+  }
+  if (
+    managedFileStateForPath(state, HTML_VALIDATE_WRAPPER_PATH) !== undefined ||
+    (await projectFileExists(HTML_VALIDATE_WRAPPER_PATH)) ||
+    managedFileStateForPath(state, ".htmlvalidate.json") === undefined
+  ) {
+    return false;
+  }
+  const raw = await readJSON(STATE_FILE);
+  return isPlainObject(raw) && !LATER_STATE_KEYS.some((key) => Object.hasOwn(raw, key));
+}
+
+/**
  * Generated scripts whose name changed. Before ADR-0013, Calavera wrote the
  * Stylelint scripts as `lint` and `lint:fix`, and the recipe flags that
  * request them still carry those names. `inQuality` marks the script the old
@@ -1057,10 +1116,9 @@ function planScriptRenames(packageScripts, plannedScripts) {
 
     if (value !== plannedScripts[to] && !historicalLintValues(from).has(value)) {
       kept.push({ from, to, inQuality });
-    } else if (
-      typeof packageScripts[to] === "string" &&
-      packageScripts[to] !== plannedScripts[to]
-    ) {
+    } else if (Object.hasOwn(packageScripts, to) && packageScripts[to] !== plannedScripts[to]) {
+      // Settled 2026-12-01 on #624: any value of the person's under the new name blocks the rename,
+      // whatever its type, so a `lint:styles` of 42 or null is never overwritten.
       blocked.push({ from, to });
     } else {
       renamed.push({ from, to });
@@ -1395,6 +1453,8 @@ const cliParseOptions = {
   "ai-artifacts": { type: "string", multiple: true, default: [] },
   "reown-managed-file": { type: "string", multiple: true, default: [] },
   "reown-managed-files": { type: "string", multiple: true, default: [] },
+  "reown-package-script": { type: "string", multiple: true, default: [] },
+  "reown-package-scripts": { type: "string", multiple: true, default: [] },
   tag: { type: "string", default: "latest" },
   all: { type: "boolean" },
   "check-updates": { type: "boolean" },
@@ -1553,6 +1613,10 @@ export function parseArgs(rawArgs) {
     reownManagedFiles: collectListValues(
       values["reown-managed-file"],
       values["reown-managed-files"],
+    ),
+    reownPackageScripts: collectListValues(
+      values["reown-package-script"],
+      values["reown-package-scripts"],
     ),
     artifactAction: positionals[1],
     artifactId: positionals[2],
@@ -1778,7 +1842,7 @@ function removeDefaultTestScript(packageJSON) {
  * @param {PackageJSON} packageJSON
  * @param {boolean} calaveraWroteQuality
  * @param {ScriptOmission[]} omittedScripts
- * @param {string[]} earlierValues the values a release before #230 wrote for this recipe, when the state file predates the qualityScript record, or none (#230)
+ * @param {string[]} earlierValues the values a release before #230 wrote for this recipe, when the state file predates the quality record, or none (#230, ADR-0025)
  * @returns {string | undefined} the removed value
  */
 function removeStaleQualityScript(
@@ -1984,7 +2048,7 @@ function buildScripts(recipe, integrations, packageManager, vitePlusQuality) {
       // of those with lint, the Stylelint script's name before ADR-0013. They
       // prove nothing about who wrote the project's value, so apply does not
       // remove them for matching; the dry run names a match when the state file
-      // predates the qualityScript record, so the user can remove it.
+      // predates the quality record, so the user can remove it.
       /** @param {string[]} names */
       const withEarlierLintName = (names) =>
         names.map((name) => (name === "lint:styles" ? "lint" : name));
@@ -2034,44 +2098,39 @@ function buildScripts(recipe, integrations, packageManager, vitePlusQuality) {
 }
 
 /**
- * Whether the state shows that Calavera wrote the project's `quality` value
- * (#230): the state records that apply wrote exactly this value. When apply
- * writes no quality, it keeps a record that still equals the project's value
- * and records null otherwise, such as when it keeps the project's own, so a
- * value it kept is never removed later. A state file without the record,
- * from a release before #230 or rewritten by one, shows nothing: those
- * releases did not write quality when the recipe turned it off, and the state
- * does not record the recipe's script flags, so the value may be the
- * project's own.
+ * The `packageScripts` record apply reads (ADR-0025, Decisions 2 and 3). A state file from a
+ * release before ADR-0025 has none, so its `qualityScript` is converted: a string becomes the
+ * `calavera` entry of `quality`, and null, or no record, makes no entry.
  *
  * @param {CalaveraState} state
- * @param {unknown} quality the project's `quality` value
- * @returns {quality is string}
+ * @returns {Record<string, import("./state.js").PackageScriptRecord>}
  */
-function stateShowsCalaveraWroteQuality(state, quality) {
-  return typeof quality === "string" && state.qualityScript === quality;
+function packageScriptRecords(state) {
+  if (state.packageScripts !== undefined) {
+    return state.packageScripts;
+  }
+
+  return typeof state.qualityScript === "string"
+    ? { quality: { owner: "calavera", calaveraValue: state.qualityScript } }
+    : {};
 }
 
 /**
- * The `quality` value the state records after apply (#230, #968): the value
- * the plan writes, or else the project's value if the state already records
- * that Calavera wrote exactly it. That happens only when the recipe does not
- * request quality and so leaves the script alone, because when the plan omits
- * a requested quality, apply has already removed a recorded value. Keeping
- * the record lets a later apply that omits a requested quality still remove
- * the value. Otherwise null, because apply wrote no quality.
+ * Whether the record shows that Calavera wrote the project's `quality` value (#230): its `calavera`
+ * entry holds exactly this value. A state file from a release before #230, or rewritten by one,
+ * has no record and shows nothing: those releases did not write quality when the recipe turned it
+ * off, and the state does not record the recipe's script flags, so the value may be the project's
+ * own.
  *
- * @param {Record<string, string>} scripts the scripts the plan writes
- * @param {CalaveraState} previousState
- * @param {unknown} quality the project's `quality` value after apply
- * @returns {string | null}
+ * @param {Record<string, import("./state.js").PackageScriptRecord>} records
+ * @param {unknown} quality the project's `quality` value
+ * @returns {quality is string}
  */
-function qualityScriptRecord(scripts, previousState, quality) {
-  if (typeof scripts.quality === "string") {
-    return scripts.quality;
-  }
-
-  return stateShowsCalaveraWroteQuality(previousState, quality) ? quality : null;
+function recordShowsCalaveraWroteQuality(records, quality) {
+  const record = Object.hasOwn(records, "quality") ? records.quality : undefined;
+  return (
+    typeof quality === "string" && record?.owner === "calavera" && record.calaveraValue === quality
+  );
 }
 
 /**
@@ -2577,6 +2636,280 @@ function invalidManifestFinding(reason) {
 }
 
 /**
+ * @typedef {object} PackageScriptPlan
+ * @property {ScriptPlan} scriptPlan The scripts the recipe plans, less the new name of a blocked
+ *   rename, whose omission it adds.
+ * @property {{ renamed: ScriptRename[], kept: Array<ScriptRename & { inQuality: boolean }>, blocked: ScriptRename[] }} renames
+ *   The ADR-0013 renames, planned only after an earlier apply.
+ * @property {import("./package-script-ownership.js").ScriptClassification} classification Who owns
+ *   each script the plan writes (ADR-0025).
+ * @property {ProjectInspectionFinding[]} findings The findings about the scripts.
+ */
+
+/**
+ * Plans the package.json scripts once, for apply and its inspection: the scripts the recipe
+ * generates, the ADR-0013 renames, and who owns each script (ADR-0025, Decision 6). The rename
+ * runs first and decides from `historicalLintValues` alone; ownership then applies to the names
+ * the plan writes after it, so a blocked rename's new name is not classified (Decision 1).
+ *
+ * @param {object} input
+ * @param {Recipe} input.recipe
+ * @param {Integration[]} input.integrations
+ * @param {PackageManager} input.packageManager
+ * @param {{ steps: string[], omittedSteps: QualityStepOmission[] }} input.vitePlusQuality
+ * @param {Record<string, unknown>} input.packageScripts The project's scripts before apply.
+ * @param {CalaveraState} input.previousState
+ * @param {string[]} input.reownPackageScripts The scripts the person hands back.
+ * @param {(script: string) => string} input.handBackCommand The command that hands `script` back.
+ * @returns {Promise<PackageScriptPlan>}
+ */
+async function planPackageScripts({
+  recipe,
+  integrations,
+  packageManager,
+  vitePlusQuality,
+  packageScripts,
+  previousState,
+  reownPackageScripts,
+  handBackCommand,
+}) {
+  const scriptPlan = buildScripts(recipe, integrations, packageManager, vitePlusQuality);
+  const { scripts, omittedScripts } = scriptPlan;
+  // ADR-0013, Decision 6: only after an earlier apply is a script under its old name Calavera's to
+  // rename. A rename that would overwrite the user's script under the new name does not happen,
+  // and that script is not written.
+  const renames = stateShowsEarlierApply(previousState)
+    ? planScriptRenames(packageScripts, scripts)
+    : { renamed: [], kept: [], blocked: [] };
+  for (const { to } of renames.blocked) {
+    delete scripts[to];
+  }
+  const definesLint = Object.hasOwn(packageScripts, "lint");
+  const renamesLint = renames.renamed.some(({ from }) => from === "lint");
+  // The proof reads the disk, so it runs only for the one value it can prove.
+  const lintHtmlProven =
+    scripts["lint:html"] !== undefined &&
+    packageScripts["lint:html"] === EARLIER_LINT_HTML &&
+    (await stateProvesEarlierLintHtml(previousState));
+  const classification = classifyPackageScripts({
+    planned: scripts,
+    current: packageScripts,
+    records: packageScriptRecords(previousState),
+    handBacks: new Set(reownPackageScripts),
+    provenEarlierValue: (script, value) =>
+      lintHtmlProven && script === "lint:html" && value === EARLIER_LINT_HTML,
+    lintCommands: new Set(
+      supportedPackageManagers.map((manager) => packageManagerCommands[manager].run("lint")),
+    ),
+    planDefinesLint: definesLint && !renamesLint,
+    removesLint: definesLint && renamesLint,
+  });
+  // ADR-0025, Decision 6: the messages describe what "the generated quality script" runs only when
+  // this run writes quality, not when it keeps the person's.
+  const writesQuality = Object.hasOwn(classification.written, "quality");
+  for (const { from, to } of renames.blocked) {
+    omittedScripts.push({
+      script: to,
+      reason: `package.json defines ${to} with a value of your own, and ${from} still has the value Calavera wrote, so Calavera keeps both instead of renaming ${from}${
+        writesQuality ? `; the generated quality script runs your ${to}` : ""
+      }.`,
+    });
+  }
+
+  /** @type {ProjectInspectionFinding[]} */
+  const findings = [
+    ...classification.unknownHandBacks.map((script) =>
+      unknownHandBackFinding(script, Object.keys(scripts), renames.blocked),
+    ),
+    ...classification.handedBack.map(handedBackScriptFinding),
+    ...classification.named.map((kept) =>
+      projectOwnedScriptFinding(
+        kept,
+        classification.runsMissingLint.has(kept.script),
+        handBackCommand(kept.script),
+      ),
+    ),
+  ];
+  // ADR-0013, Decision 6: a script under a name Calavera no longer uses.
+  for (const { from, to, inQuality } of renames.kept) {
+    findings.push({
+      severity: "warning",
+      kind: "legacy-package-script",
+      path: "package.json",
+      message: `package.json defines "${from}", the name Calavera used for this recipe's Stylelint script before it became "${to}". Its value matches no value Calavera wrote for "${from}", so Calavera keeps "${from}" as your own script and writes "${to}" beside it.${
+        inQuality && writesQuality
+          ? ` The generated quality script now runs "${to}" instead of "${from}", so your "${from}" no longer runs as part of quality.`
+          : ""
+      }`,
+    });
+  }
+  for (const { from, to } of renames.blocked) {
+    findings.push({
+      severity: "warning",
+      kind: "legacy-package-script-conflict",
+      path: "package.json",
+      message: `package.json defines "${from}" with a value Calavera wrote, and "${to}" with a value of your own. Calavera does not rename "${from}" to "${to}", because that would overwrite your "${to}"; it keeps both scripts as they are.${
+        writesQuality ? ` Until then, the generated quality script runs your "${to}".` : ""
+      } Rename or remove your "${to}" and apply again to complete the rename.`,
+    });
+  }
+
+  return { scriptPlan, renames, classification, findings };
+}
+
+/**
+ * Where the `--init` remedy of an MCP pin warning runs from: `directory`, where the person ran the
+ * command; `config`, the absolute path of the recipe file they named, which the remedy passes so
+ * `--init` follows the recipe for the base skill (ADR-0026, Decision 1); and `byHand`, when running
+ * `--init` now would stop the apply the person is previewing, so the warning names the edit to make
+ * instead.
+ *
+ * @typedef {{ directory: string, config: string, byHand: boolean, recipeWritten?: boolean }} McpPinRemedy
+ *   `recipeWritten` is true when the apply writes the recipe at `config`, so `--init --config`
+ *   finds it once the apply has run, as the hand-back command assumes (`handBackCommandFor`).
+ */
+
+/**
+ * The folders `--init` writes into whatever the harness, which must be real folders (#1231): the
+ * base skill's folder, the folder of the manual MCP setup notes, and the folder of the state file.
+ * The bootstrap refuses a link on the path of any of them, and the MCP pin warning names the edit
+ * by hand for the same links.
+ *
+ * @param {ReturnType<typeof agentBootstrapSkillSources>} [skillSources]
+ */
+function agentBootstrapFolders(skillSources = agentBootstrapSkillSources()) {
+  return [
+    ...resolveAiArtifacts(AGENT_BOOTSTRAP_SKILL_RECIPE, skillSources).flatMap(
+      aiArtifactOutputPaths,
+    ),
+    dirname(AGENT_BOOTSTRAP_MCP_FILE),
+    dirname(STATE_FILE),
+  ];
+}
+
+/**
+ * A warning for each project MCP configuration that pins the Calavera MCP server to a release
+ * earlier than this one, whose `apply_recipe` replaces the scripts this release keeps as the
+ * person's, and for each one that exists but cannot be read, so that check cannot run (ADR-0025,
+ * Decision 9). Each path, and each `--init` command, is written as it works from
+ * `remedy.directory`; under apply-at-ancestor, the files lie in the ancestor, the working directory
+ * now.
+ *
+ * @param {unknown} recipe The recipe, whose package manager runs the `--init` command.
+ * @param {McpPinRemedy} remedy
+ * @returns {Promise<ProjectInspectionFinding[]>}
+ */
+async function earlierMcpPinFindings(recipe, remedy) {
+  const { pins, unreadable } = await earlierMcpPins(packageJson.version, mcpLaunchCommands());
+  // `--init --config` stops on a recipe it cannot read, parse, or validate, and on a link on the
+  // path of a folder it writes into, so in either case the warning names the edit by hand
+  // (reviews of PR #1446). A recipe the apply writes is usable once the apply has run.
+  const byHand =
+    remedy.byHand ||
+    (pins.length > 0 &&
+      ((await firstLinkedFolder(agentBootstrapFolders())) !== null ||
+        (!remedy.recipeWritten &&
+          (await readConfigRecipe(remedy.config, "--init", "").then(
+            () => false,
+            () => true,
+          )))));
+  /** @param {string} path */
+  const shown = (path) => relative(remedy.directory, resolve(path));
+  const cd =
+    remedy.directory === process.cwd()
+      ? ""
+      : `cd ${quoteShellToken(relative(remedy.directory, process.cwd()))} && `;
+  return [
+    ...pins.map((pin) => ({
+      severity: /** @type {const} */ ("warning"),
+      kind: "mcp-server-pin-earlier",
+      path: pin.path,
+      message: earlierMcpPinMessage(
+        byHand ? { ...pin, calaveraWritten: false } : pin,
+        packageJson.version,
+        // --init writes the MCP configuration only for the harness it is given or asked for, and
+        // keeps --config whatever its value, as ADR-0026, Decision 4, does.
+        `${cd}${calaveraCommand(recipe, CONFIG_FILE, [], ["--init", "--mcp-harness", pin.harness, "--config", relative(process.cwd(), remedy.config)])}`,
+        shown(pin.path),
+      ),
+    })),
+    ...unreadable.map((file) => ({
+      severity: /** @type {const} */ ("warning"),
+      kind: "mcp-server-config-unreadable",
+      path: file.path,
+      message: unreadableMcpConfigMessage(file, shown(file.path)),
+    })),
+  ];
+}
+
+/**
+ * The `--init` remedy of a run in the working directory, with the recipe at `config`.
+ *
+ * @param {string | undefined} config
+ * @returns {McpPinRemedy}
+ */
+function mcpPinRemedyHere(config) {
+  return { directory: process.cwd(), config: resolve(config ?? CONFIG_FILE), byHand: false };
+}
+
+/**
+ * Stops a run that hands back a script the plan does not write, before anything is written, so the
+ * dry run never shows a plan apply would refuse (ADR-0025, Decision 5).
+ *
+ * @param {ProjectInspectionFinding[]} findings
+ */
+function assertNoUnknownHandBacks(findings) {
+  const unknown = findings.filter(({ kind }) => kind === "package-script-reown-unknown");
+  if (unknown.length > 0) {
+    throw new Error(unknown.map(({ message }) => message).join("\n"));
+  }
+}
+
+/**
+ * The command that hands a script back, as the person would run it: through the recipe's package
+ * manager, with the recipe path when it is not the default, and with the run's package manager
+ * override, because without it the hand-back run would plan another quality (ADR-0025, Decision 6).
+ * Every command runs as printed from the directory where the person ran this one.
+ *
+ * A dry run's command replaces the apply it previews, so it runs where the person ran the dry run,
+ * with the recipe file they named and their manifest choice. The command of a completed apply runs
+ * in the project apply wrote, with the recipe file apply wrote or else the one it read, and without
+ * the manifest choice: a completed apply-at-ancestor has made the ancestor a managed project, where
+ * apply-at-ancestor stops, and a completed create-here has written package.json, so no choice
+ * applies. A dry run that writes the recipe on the apply it approves, as `dry_run_apply` does by
+ * default, gives the command of that completed apply, because its recipe exists only once
+ * `apply_recipe` has written it.
+ *
+ * @param {Recipe} recipe
+ * @param {Partial<CliOptions>} applyOptions
+ * @param {string} [writtenRecipe] The absolute path of the recipe file the apply writes, if it
+ *   writes one.
+ * @returns {(script: string) => string}
+ */
+function handBackCommandFor(recipe, applyOptions, writtenRecipe) {
+  /** @type {NonNullable<CliOptions["commandOrigin"]>} */
+  const origin = applyOptions.commandOrigin ?? {
+    directory: process.cwd(),
+    config: resolve(applyOptions.config ?? CONFIG_FILE),
+    manifestChoice: applyOptions.manifestChoice,
+  };
+  const afterApply = !applyOptions.dryRun || applyOptions.writeConfig === true;
+  const runIn = afterApply ? process.cwd() : origin.directory;
+  const config = afterApply ? (writtenRecipe ?? origin.config) : origin.config;
+  const manifestChoice = afterApply ? undefined : origin.manifestChoice;
+  const flags = [
+    ...(applyOptions.packageManager ? ["--package-manager", applyOptions.packageManager] : []),
+    ...(manifestChoice ? ["--manifest-choice", manifestChoice] : []),
+  ];
+  const cd =
+    runIn === origin.directory
+      ? ""
+      : `cd ${quoteShellToken(relative(origin.directory, runIn))} && `;
+  return (script) =>
+    `${cd}${calaveraCommand(recipe, relative(runIn, config), ["apply"], ["--reown-package-script", script, ...flags])}`;
+}
+
+/**
  * @param {Recipe} [recipe]
  * @param {ProjectInspectionOptions} [options]
  * @returns {Promise<ProjectInspection>}
@@ -2668,80 +3001,36 @@ export async function inspectProject(recipe, options = {}) {
     });
   }
 
-  const packageScripts = packageJSON.scripts ?? {};
-  // Only the values of the scripts compared below are read from this plan. The
-  // Vite+ steps are planned too, because they decide whether quality exists:
-  // without them, a single Calavera script is no quality at all (#230).
-  const plannedScripts = await (async () => {
-    if (!recipe || manifestFinding || !stateShowsEarlierApply(previousState)) {
-      return {};
-    }
-    const plannedPackageManager = resolveApplyPackageManager(recipe, {}, packageJSON);
-    const vitePlusQuality = await vitePlusQualitySteps(
-      vitePlus,
-      process.cwd(),
-      packageJSON,
-      plannedPackageManager,
-    );
-    return buildScripts(recipe, integrations, plannedPackageManager, vitePlusQuality).scripts;
-  })();
-  // plannedScripts is empty before the first apply, so nothing is renamed then.
-  const scriptRenames = planScriptRenames(packageScripts, plannedScripts);
-  const blockedNames = new Set(scriptRenames.blocked.map(({ to }) => to));
-  for (const scriptName of [
-    "lint:styles",
-    "lint:styles:fix",
-    "repo:controls:check",
-    "repo:controls:apply",
-  ]) {
-    // The recipe flag that requests a Stylelint script keeps the old name.
-    const flag = renamedPackageScripts.find(({ to }) => to === scriptName)?.from;
-    const managedByRecipe = scriptName.startsWith("repo:controls:")
-      ? integrationIds.has(GITHUB_REPOSITORY_CONTROLS_ID)
-      : flag && recipe?.scripts?.[flag];
-    // After an apply, a script that already has the value this recipe sets
-    // is Calavera's own and is not replaced. A blocked rename is reported
-    // below, and apply does not replace that script either.
-    if (
-      managedByRecipe &&
-      !blockedNames.has(scriptName) &&
-      typeof packageScripts[scriptName] === "string" &&
-      packageScripts[scriptName] !== plannedScripts[scriptName]
-    ) {
-      findings.push({
-        severity: "warning",
-        kind: "existing-package-script",
-        path: "package.json",
-        message: `package.json already defines "${scriptName}"; Calavera will replace that script if this recipe is applied.`,
-      });
-    }
-  }
-
-  // ADR-0013, Decision 6: a script under a name Calavera no longer uses.
-  for (const { from, to, inQuality } of scriptRenames.kept) {
-    findings.push({
-      severity: "warning",
-      kind: "legacy-package-script",
-      path: "package.json",
-      message: `package.json defines "${from}", the name Calavera used for this recipe's Stylelint script before it became "${to}". Its value matches no value Calavera wrote for "${from}", so Calavera keeps "${from}" as your own script and writes "${to}" beside it.${
-        inQuality && typeof plannedScripts.quality === "string"
-          ? ` The generated quality script now runs "${to}" instead of "${from}", so your "${from}" no longer runs as part of quality.`
-          : ""
-      }`,
-    });
-  }
-  for (const { from, to } of scriptRenames.blocked) {
-    findings.push({
-      severity: "warning",
-      kind: "legacy-package-script-conflict",
-      path: "package.json",
-      message: `package.json defines "${from}" with a value Calavera wrote, and "${to}" with a value of your own. Calavera does not rename "${from}" to "${to}", because that would overwrite your "${to}"; it keeps both scripts as they are.${
-        typeof plannedScripts.quality === "string"
-          ? ` Until then, the generated quality script runs your "${to}".`
-          : ""
-      } Rename or remove your "${to}" and apply again to complete the rename.`,
-    });
-  }
+  // ADR-0025, Decision 6: the scripts apply classified, or, outside apply, the same classification
+  // from inspection's own plan, with the package manager and Vite+ verdict of an apply without an
+  // override. A classification needs a plan on the first apply too.
+  const packageScriptPlan =
+    options.packageScriptPlan ??
+    (recipe && !manifestFinding
+      ? await (async () => {
+          const plannedPackageManager = resolveApplyPackageManager(recipe, {}, packageJSON);
+          return planPackageScripts({
+            recipe,
+            integrations,
+            packageManager: plannedPackageManager,
+            vitePlusQuality: await vitePlusQualitySteps(
+              vitePlus,
+              process.cwd(),
+              packageJSON,
+              plannedPackageManager,
+            ),
+            packageScripts: isPlainObject(packageJSON.scripts) ? packageJSON.scripts : {},
+            previousState,
+            reownPackageScripts: options.reownPackageScripts ?? [],
+            // inspect_project takes the recipe as an object, so the command names the default path.
+            handBackCommand: handBackCommandFor(recipe, {}),
+          });
+        })()
+      : undefined);
+  findings.push(...(packageScriptPlan?.findings ?? []));
+  findings.push(
+    ...(await earlierMcpPinFindings(recipe, options.mcpPinRemedy ?? mcpPinRemedyHere(undefined))),
+  );
 
   // Inspection is read-only and does not resolve inputs, so a recipe that does not record
   // defaultBranch yet (#844) cannot plan the repository-controls files; say so instead of stopping.
@@ -2836,6 +3125,8 @@ export async function applyRecipe(options) {
       ...options,
       config: CONFIG_FILE,
       recipeCopy,
+      // ADR-0025, Decision 6: a dry run copies nothing, so its commands name the recipe outside.
+      commandOrigin: { directory: process.cwd(), config: configPath },
       applyPlan: true,
       approvalDryRun: approvalDryRun(recipe),
     });
@@ -3049,7 +3340,20 @@ async function resolveManifestChoice(recipe, applyOptions, artifactServices) {
     try {
       const result = await applyRecipeObject(
         recipe,
-        { ...applyOptions, config, manifestChoice: undefined },
+        {
+          ...applyOptions,
+          config,
+          manifestChoice: undefined,
+          // ADR-0025, Decision 6: the person ran the command here, with this choice and the recipe
+          // they named, which a recipe copied from outside the project already records.
+          commandOrigin: {
+            directory,
+            config:
+              applyOptions.commandOrigin?.config ??
+              resolve(directory, applyOptions.config ?? CONFIG_FILE),
+            manifestChoice: "apply-at-ancestor",
+          },
+        },
         artifactServices,
       );
       return { result: { ...result, manifestDecision: chosen } };
@@ -3116,6 +3420,7 @@ async function manifestDecisionResult(recipe, applyOptions, decision) {
     vitePlus: vitePlusReport(projectInspection.vitePlus),
     changes: [],
     scriptChanges: [],
+    keptScripts: [],
     pointers: [],
     autoInstalledArtifacts: [],
     artifactRegistries: [],
@@ -3218,6 +3523,7 @@ async function planAndApplyRecipe(
     noInstall: false,
     assumeYes: false,
     reownManagedFiles: [],
+    reownPackageScripts: [],
     ...options,
   };
   // #430: the manifest choice comes first, because apply-at-ancestor runs every check below in
@@ -3399,6 +3705,39 @@ async function applyRecipeHere(
     detectedPackageJSON,
     packageManager,
   );
+  // ADR-0025, Decision 6: the scripts are planned and classified once, from the plan apply writes,
+  // and inspection reports that classification. A script handed back that the plan does not write
+  // stops every run, a dry run as well, before anything is written (Decision 5). Init writes no
+  // script under a name Calavera generates, so the scripts read here are the ones apply writes over.
+  // package.json is read again, after the prompts above, so a script the person edited while a
+  // prompt waited is classified as it is now.
+  const { scripts: scriptsToClassify } = await readPackageJSONIfPresent();
+  // A value the person typed is recorded in the recipe, so a later apply does not ask again.
+  // Only an explicit writeConfig: false skips that.
+  const answered =
+    testRunnerAnswered ||
+    [...artifactInputs, ...integrationInputs].some(({ source }) => source === "prompt");
+  const configPath = resolve(applyOptions.config ?? CONFIG_FILE);
+  const writesRecipe = Boolean(
+    applyOptions.writeConfig || (answered && applyOptions.writeConfig !== false),
+  );
+  // A recipe copied from outside the project lands at the default path (#603).
+  const writtenRecipe = writesRecipe
+    ? configPath
+    : applyOptions.recipeCopy
+      ? resolve(CONFIG_FILE)
+      : undefined;
+  const packageScriptPlan = await planPackageScripts({
+    recipe,
+    integrations,
+    packageManager,
+    vitePlusQuality,
+    packageScripts: isPlainObject(scriptsToClassify) ? scriptsToClassify : {},
+    previousState,
+    reownPackageScripts: applyOptions.reownPackageScripts ?? [],
+    handBackCommand: handBackCommandFor(recipe, applyOptions, writtenRecipe),
+  });
+  assertNoUnknownHandBacks(packageScriptPlan.findings);
   // Planned under --no-install too, so the summary can give the command to run later (#1022).
   const installPlan =
     dependencyList.length > 0
@@ -3461,20 +3800,13 @@ async function applyRecipeHere(
         )
       : []),
   ];
-  // A value the person typed is recorded in the recipe, so a later apply does not ask again.
-  // Only an explicit writeConfig: false skips that.
-  const answered =
-    testRunnerAnswered ||
-    [...artifactInputs, ...integrationInputs].some(({ source }) => source === "prompt");
-  const configPath = resolve(applyOptions.config ?? CONFIG_FILE);
-  const configText =
-    applyOptions.writeConfig || (answered && applyOptions.writeConfig !== false)
-      ? await formatGeneratedText(
-          relative(process.cwd(), configPath),
-          `${JSON.stringify(recipe, null, 2)}\n`,
-          loadFormatter,
-        )
-      : undefined;
+  const configText = writesRecipe
+    ? await formatGeneratedText(
+        relative(process.cwd(), configPath),
+        `${JSON.stringify(recipe, null, 2)}\n`,
+        loadFormatter,
+      )
+    : undefined;
   const configUnchanged =
     configText !== undefined &&
     previouslyApplied &&
@@ -3531,13 +3863,32 @@ async function applyRecipeHere(
     await recordCreatedPackageJSON(previousState, formatted, loadFormatter);
     packageJSONTextOnDisk = formatted;
   }
+  const pinRemedyConfig =
+    applyOptions.commandOrigin?.config ?? resolve(applyOptions.config ?? CONFIG_FILE);
   const projectInspection = await inspectProject(recipe, {
     reownManagedFiles: applyOptions.reownManagedFiles,
     managedFilePlans,
     packageTestFindings: packageTestInspection,
+    packageScriptPlan,
+    mcpPinRemedy: {
+      directory: applyOptions.commandOrigin?.directory ?? process.cwd(),
+      config: pinRemedyConfig,
+      // As in handBackCommandFor, the command of a completed apply, or of a dry run that writes
+      // the recipe on the apply it approves, runs after that apply.
+      recipeWritten:
+        (!applyOptions.dryRun || applyOptions.writeConfig === true) &&
+        writtenRecipe === pinRemedyConfig,
+      // Before an apply-at-ancestor, --init in the ancestor would make it a managed project, where
+      // apply-at-ancestor stops.
+      byHand:
+        applyOptions.dryRun === true &&
+        applyOptions.commandOrigin?.manifestChoice === "apply-at-ancestor",
+    },
   });
-  const scriptPlan = buildScripts(recipe, integrations, packageManager, vitePlusQuality);
-  const { scripts, omittedScripts, omittedQualitySteps, earlierQualityValues } = scriptPlan;
+  const { scriptPlan, renames, classification } = packageScriptPlan;
+  const { omittedScripts, omittedQualitySteps, earlierQualityValues } = scriptPlan;
+  // ADR-0025: the scripts apply writes, which leaves out each script it keeps as the person's.
+  const scripts = classification.written;
   /** @type {Change[]} */
   const changes = [];
   const removedDefaultTestScript = removeDefaultTestScript(packageJSON);
@@ -3546,11 +3897,18 @@ async function applyRecipeHere(
   // without the record, from an earlier release, leaves a value that matches what such a
   // release wrote for this recipe unproven; the dry run names that match.
   const qualityOmitted = omittedScripts.some(({ script }) => script === "quality");
+  const previousScriptRecords = packageScriptRecords(previousState);
   const removedQualityScript = removeStaleQualityScript(
     packageJSON,
-    qualityOmitted && stateShowsCalaveraWroteQuality(previousState, packageJSON.scripts?.quality),
+    qualityOmitted &&
+      recordShowsCalaveraWroteQuality(previousScriptRecords, packageJSON.scripts?.quality),
     omittedScripts,
-    previouslyApplied && previousState.qualityScript === undefined ? earlierQualityValues : [],
+    // ADR-0025, Decision 3: the #230 note, for a state file with neither record.
+    previouslyApplied &&
+      previousState.packageScripts === undefined &&
+      previousState.qualityScript === undefined
+      ? earlierQualityValues
+      : [],
   );
   const usesVarlock = integrations.some(({ id }) => id === "varlock");
   const varlockFilePlans = usesVarlock
@@ -3639,21 +3997,8 @@ async function applyRecipeHere(
   // dry run stops where apply would and a formatter that fails leaves the project unchanged. A
   // managed file's record is its path and the hash of the text apply writes, as writeManagedFile
   // writes it below. The quality script is final here, because no script rename targets it.
-  // ADR-0013, Decision 6: only after an earlier apply is a script under its
-  // old name Calavera's to rename. A rename that would overwrite the user's
-  // script under the new name does not happen, and that script is not written.
-  const { renamed: renamedScripts, blocked: blockedRenames } = previouslyApplied
-    ? planScriptRenames(packageJSON.scripts ?? {}, scripts)
-    : { renamed: [], blocked: [] };
-  for (const { from, to } of blockedRenames) {
-    delete scripts[to];
-    omittedScripts.push({
-      script: to,
-      reason: `package.json defines ${to} with a value of your own, and ${from} still has the value Calavera wrote, so Calavera keeps both instead of renaming ${from}${
-        typeof scripts.quality === "string" ? `; the generated quality script runs your ${to}` : ""
-      }.`,
-    });
-  }
+  // planPackageScripts planned the ADR-0013 renames.
+  const renamedScripts = renames.renamed;
   // The values apply writes, against the scripts as they are now. A renamed
   // script is compared with the value under its old name.
   const renamedFrom = new Map(renamedScripts.map(({ from, to }) => [to, from]));
@@ -3680,7 +4025,11 @@ async function applyRecipeHere(
     packageJSON.scripts = Object.fromEntries(
       Object.entries(packageJSON.scripts ?? {}).map(([name, value]) => {
         const newName = newNames.get(name);
-        return newName ? [newName, scripts[newName] ?? value] : [name, value];
+        // A rename writes only Calavera's value under the new name, never the old name's value, so
+        // a name apply does not write keeps what it holds (ADR-0025, C8).
+        return newName !== undefined && Object.hasOwn(scripts, newName)
+          ? [newName, scripts[newName]]
+          : [name, value];
       }),
     );
   }
@@ -3742,7 +4091,11 @@ async function applyRecipeHere(
       aiResult.artifacts,
       wiringPlan.records,
       gitignorePlan.records,
-      qualityScriptRecord(scripts, previousState, packageJSON.scripts?.quality),
+      nextPackageScriptRecords(
+        previousScriptRecords,
+        classification.records,
+        packageJSON.scripts ?? {},
+      ),
     );
     stateText = await formatStateText(withCreatedPackageJSON(nextState, undefined), loadFormatter);
     // #1085: the install that follows can change package.json, so the record that Calavera
@@ -4009,6 +4362,7 @@ async function applyRecipeHere(
     vitePlus: vitePlusReport(projectInspection.vitePlus),
     changes: [...changes, ...aiChanges],
     scriptChanges,
+    keptScripts: classification.named,
     pointers: [
       ...aiResult.pointers,
       // ADR-0026, Decision 7: a note, not a change, so a second dry run still reports no change.
@@ -4229,7 +4583,7 @@ async function recordCreatedPackageJSON(state, text, loadFormatter) {
  * @param {AiArtifactState[]} aiArtifacts The selected artifacts as apply installed them. The previous records of every other artifact are kept for clean.
  * @param {import("./ai/artifact-wiring.js").WiringRecord[]} aiWiring The wiring in the project after apply. It replaces the previous records, because apply removes the wiring of every artifact the recipe no longer selects, and a record of removed wiring would describe text the files no longer hold.
  * @param {import("./ignore-lines.js").IgnoreLines[]} gitignoreBlocks The integrations' .gitignore blocks, and the artifact cache block (#841), after apply. They replace the previous records for the same reason as `aiWiring`.
- * @param {string | null} qualityScript The value apply wrote to `quality`, or that an earlier apply wrote and the project still has when the recipe does not request quality, or null otherwise, such as when apply kept the project's own value (#230, #968).
+ * @param {Record<string, import("./state.js").PackageScriptRecord>} packageScripts Who owns each generated script after apply, and Calavera's value for it (ADR-0025, Decision 2). It takes over the job of `qualityScript`, which the state apply writes no longer holds.
  * @returns {CalaveraState}
  */
 function mergeRecipeIntoState(
@@ -4240,8 +4594,11 @@ function mergeRecipeIntoState(
   aiArtifacts,
   aiWiring,
   gitignoreBlocks,
-  qualityScript,
+  packageScripts,
 ) {
+  // ADR-0025, Decision 2: the previous state is spread below, so its qualityScript, which
+  // packageScripts replaces, is removed explicitly.
+  const { qualityScript: _convertedQualityScript, ...previous } = previousState;
   const managedFilesByPath = new Map(
     managedFilesFromState(previousState).map((file) => [file.path, file]),
   );
@@ -4254,7 +4611,7 @@ function mergeRecipeIntoState(
   const preservesToolingRecipe = managedFiles.length === 0 && aiArtifacts.length > 0;
 
   return {
-    ...previousState,
+    ...previous,
     version: 1,
     // An apply that installs only artifacts keeps the profile an earlier apply recorded, and records
     // its own when there is none, because the profile is what shows a later apply that it ran.
@@ -4267,7 +4624,7 @@ function mergeRecipeIntoState(
     aiArtifacts: mergeInstalledAiArtifacts(previousState.aiArtifacts, aiArtifacts),
     aiWiring,
     gitignoreBlocks,
-    qualityScript,
+    packageScripts,
   };
 }
 
@@ -5003,13 +5360,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // below, with the config itself, when --mcp-harness names the harness, and again once a prompt
   // has picked it (#1238). The base skill's folders are checked whatever the recipe selects
   // (ADR-0026, Decision 5).
-  await refuseLinkedArtifactFolders([
-    ...resolveAiArtifacts(AGENT_BOOTSTRAP_SKILL_RECIPE, skillSources).flatMap(
-      aiArtifactOutputPaths,
-    ),
-    dirname(AGENT_BOOTSTRAP_MCP_FILE),
-    dirname(STATE_FILE),
-  ]);
+  await refuseLinkedArtifactFolders(agentBootstrapFolders(skillSources));
   await assertBootstrapDirectoryAvailable(dirname(STATE_FILE));
   // #1239 (owner decision of 2026-11-30): each file the bootstrap writes outside the skill folder
   // may be a link that is followed while it leads to a file inside the project, such as AGENTS.md
@@ -6796,6 +7147,18 @@ export async function doctor(options, services = {}) {
     }
   }
 
+  // ADR-0025, Decision 9: an MCP configuration pinned to an earlier release, whose apply_recipe
+  // can undo what this release does. Doctor reads no file while an eject transaction is pending,
+  // because its rollback may still be changing these files.
+  if (!pending) {
+    for (const { message } of await earlierMcpPinFindings(
+      recipe,
+      mcpPinRemedyHere(options.config),
+    )) {
+      issues.push({ level: "warning", check: "project", message });
+    }
+  }
+
   let phase;
   try {
     phase = await deriveProjectPhase({
@@ -7791,6 +8154,10 @@ Options:
   --reown-managed-file <path>
                        Replace an edited, tracked managed file's contents with
                        Calavera's; the edits are lost unless you save a copy first
+  --reown-package-script <name>
+                       Replace a package.json script Calavera keeps as your own
+                       with Calavera's value; your value is lost unless you save
+                       a copy first
   --manifest-choice <choice>
                       Without a package.json here but with one above: create-here,
                       apply-at-ancestor, or abandon

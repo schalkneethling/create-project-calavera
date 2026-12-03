@@ -560,6 +560,70 @@ function isCalaveraEntrySetIn(nextContents, config, launchCommand) {
 }
 
 /**
+ * The text of a `.codex/config.toml` with Calavera's table set to `block`: the lines `written`
+ * names replaced, or else the table added at the end. Calavera's lines keep the file's line
+ * endings, so a file with Windows line endings keeps them, and a byte order mark before them stays.
+ *
+ * @param {string} contents
+ * @param {string[]} lines `contents` split at each line feed.
+ * @param {{ start: number, end: number } | undefined} written From `findCalaveraCodexLines`.
+ * @param {string} block From `createCodexMcpTomlBlock`.
+ */
+function codexTextWithBlock(contents, lines, written, block) {
+  const crlf = written ? lines[written.start]?.endsWith("\r") : contents.includes("\r\n");
+  const eol = crlf ? "\r\n" : "\n";
+  const blockLines = block.trimEnd().split("\n");
+  if (written) {
+    const bom = written.start === 0 && contents.startsWith("\uFEFF") ? "\uFEFF" : "";
+    return [
+      ...lines.slice(0, written.start),
+      ...blockLines.map((line, index) => `${index === 0 ? bom : ""}${line}${crlf ? "\r" : ""}`),
+      ...lines.slice(written.end),
+    ].join("\n");
+  }
+  // The table goes after one blank line, and the file's own trailing blank lines stay.
+  const separator =
+    contents === "" || contents.endsWith(`${eol}${eol}`)
+      ? ""
+      : contents.endsWith(eol)
+        ? eol
+        : `${eol}${eol}`;
+  return `${contents}${separator}${blockLines.join(eol)}${eol}`;
+}
+
+/**
+ * Whether `--init` can update the `calavera` entry of this `.codex/config.toml` text to
+ * `launchCommand`, with the checks `writeCodexMcpConfig` makes: its table holds exactly the lines a
+ * release wrote, and replacing them changes no other setting, which text that only looks like the
+ * table, such as lines inside a multi-line string, fails (CodeRabbit review of PR #1446).
+ *
+ * @param {string} contents
+ * @param {unknown[]} entries The entries a Calavera release wrote, from `calaveraMcpEntries`.
+ * @param {McpLaunchCommand} launchCommand
+ */
+export function codexEntryUpdatable(contents, entries, launchCommand) {
+  /** @type {Record<string, unknown>} */
+  let config;
+  try {
+    config = parseToml(contents);
+  } catch {
+    return false;
+  }
+  const servers = config.mcp_servers;
+  if (!isPlainObject(servers) || !Object.hasOwn(servers, "calavera")) return false;
+  const lines = contents.split("\n");
+  const written = findCalaveraCodexLines(lines, servers.calavera, entries);
+  return (
+    written !== undefined &&
+    isCalaveraEntrySetIn(
+      codexTextWithBlock(contents, lines, written, createCodexMcpTomlBlock(launchCommand)),
+      config,
+      launchCommand,
+    )
+  );
+}
+
+/**
  * @param {string} path
  * @param {McpLaunchCommand} launchCommand
  * @param {unknown[]} entries The entries a Calavera release wrote, from `calaveraMcpEntries`.
@@ -617,30 +681,7 @@ export async function writeCodexMcpConfig(path, launchCommand, entries, dryRun, 
     }
   }
 
-  // Calavera's lines keep the file's line endings, so a file with Windows line endings keeps them,
-  // and a byte order mark before them stays.
-  const crlf = written ? lines[written.start]?.endsWith("\r") : contents.includes("\r\n");
-  const eol = crlf ? "\r\n" : "\n";
-  const blockLines = block.trimEnd().split("\n");
-  /** @type {string} */
-  let nextContents;
-  if (written) {
-    const bom = written.start === 0 && contents.startsWith("\uFEFF") ? "\uFEFF" : "";
-    nextContents = [
-      ...lines.slice(0, written.start),
-      ...blockLines.map((line, index) => `${index === 0 ? bom : ""}${line}${crlf ? "\r" : ""}`),
-      ...lines.slice(written.end),
-    ].join("\n");
-  } else {
-    // The table goes after one blank line, and the file's own trailing blank lines stay.
-    const separator =
-      contents === "" || contents.endsWith(`${eol}${eol}`)
-        ? ""
-        : contents.endsWith(eol)
-          ? eol
-          : `${eol}${eol}`;
-    nextContents = `${contents}${separator}${blockLines.join(eol)}${eol}`;
-  }
+  const nextContents = codexTextWithBlock(contents, lines, written, block);
 
   // The result must hold the same settings with Calavera's entry set, and nothing else changed.
   // Text that only looks like the table, such as lines inside a multi-line string, or a
