@@ -167,11 +167,18 @@ async function writeForeignJournal() {
 }
 
 /**
- * Asserts that the pending journal's staging folder exists and holds the backup of each target
- * the commit replaced, so the next command's rollback can restore them.
+ * Asserts that the pending journal is the one of the commit that moves a staged file onto
+ * `target`, and that its staging folder exists and holds the backup of each target the commit
+ * replaced, so the next command's rollback can restore them.
+ *
+ * @param {string} target
  */
-async function assertStagingKeptForRollback() {
+async function assertStagingKeptForRollback(target) {
   const journal = JSON.parse(await readFile(TRANSACTION_PATH, "utf8"));
+  assert.ok(
+    journal.operations.some((/** @type {any} */ operation) => operation.target === resolve(target)),
+    `the pending journal is the one of the commit that writes ${target}`,
+  );
   assert.ok(await exists(journal.transactionRoot), "the staging folder stays");
   const replaced = journal.operations.filter((/** @type {any} */ { hadTarget }) => hadTarget);
   assert.ok(replaced.length > 0, "the commit had replaced a file before it stopped");
@@ -186,7 +193,8 @@ test("the cache block keeps its staging folder when its commit stops part way", 
 
     await assert.rejects(install(), /ENOSPC/);
 
-    await assertStagingKeptForRollback();
+    // Only the cache block's commit writes .gitignore.
+    await assertStagingKeptForRollback(".gitignore");
   });
 });
 
@@ -287,7 +295,8 @@ test("the install keeps its staging folder when its commit stops part way", asyn
 
     await assert.rejects(install(), /ENOSPC/);
 
-    await assertStagingKeptForRollback();
+    // Only the install's commit writes the lock.
+    await assertStagingKeptForRollback(LOCK_PATH);
   });
 });
 
@@ -337,6 +346,9 @@ test("the install removes its own staging folder, and keeps another command's jo
 // Decision 4).
 test("the install removes its staging folder when a step after its commit fails", async () => {
   await inProject(async () => {
+    // A folder from before the install, so apply's own cleanup, which removes a
+    // .calavera/.transactions that the install created, cannot hide a staging folder that stays.
+    await mkdir(join(TRANSACTION_ROOT, "earlier"), { recursive: true });
     const afterCommit = async () => {
       throw new Error("The step after the commit failed.");
     };
@@ -353,7 +365,7 @@ test("the install removes its staging folder when a step after its commit fails"
     );
 
     assert.equal(await exists(TRANSACTION_PATH), false);
-    assert.deepEqual(await stagingFolders(), []);
+    assert.deepEqual(await stagingFolders(), ["earlier"]);
     // The commit finished, so the skill it installed stays.
     assert.ok(await exists(join(".agents", "skills", "code-review")));
   });
