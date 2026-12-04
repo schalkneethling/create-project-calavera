@@ -36,7 +36,20 @@ Feature: The release rehearsal checks an apply dry run against ADR-0024
 
     Scenario: A plan that differs from the report fails and shows both
       When the plan records version 1.1.0 and the report lists 1.2.0
-      Then the check fails, showing the plan's text and the plan the report describes
+      Then the check fails, naming the differing field, and shows the plan's text and the plan the report and the lock describe
+
+    Scenario: A plan whose lock digest is stale fails
+      Given the project has an artifact lock
+      When the plan records no lock digest, or the digest of another lock
+      Then the check fails, naming lockHash
+
+    Scenario: A plan that was there before the dry run fails
+      Given .calavera/apply-plan.json existed before the dry run
+      Then the check fails, because it cannot tell whether the dry run wrote the plan
+
+    Scenario: The --json and text dry runs write the same plan
+      When "apply --dry-run --json" and then "apply --dry-run" run
+      Then the plan the --json run wrote, read before the text run, is byte for byte the plan the text run wrote
 
   Rule: clean --dry-run still changes nothing
 
