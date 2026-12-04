@@ -49,7 +49,12 @@ Feature: The release rehearsal checks an apply dry run against ADR-0024
 
     Scenario: The --json and text dry runs write the same plan
       When "apply --dry-run --json" and then "apply --dry-run" run
-      Then the plan the --json run wrote, read before the text run, is byte for byte the plan the text run wrote
+      Then the plan the --json run wrote, read and removed before the text run, is byte for byte the plan the text run wrote
+
+    Scenario: A text dry run that writes no plan fails
+      Given the --json run wrote a plan, which the rehearsal read and removed
+      When "apply --dry-run" exits 0 without writing a plan
+      Then the check fails with "no .calavera/apply-plan.json"
 
   Rule: clean --dry-run still changes nothing
 
