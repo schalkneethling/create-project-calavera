@@ -17,6 +17,8 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
 
+import semver from "semver";
+
 import { isolatedGitEnv } from "../packages/cli/scripts/git-isolation.mjs";
 import { cliExperienceChecks } from "./rehearsal-checks.mjs";
 import { CheckFailure, describeExit, tail } from "./rehearsal-failure.mjs";
@@ -944,10 +946,14 @@ export function parseOptions(argv) {
 }
 
 /**
- * What the rehearsal needs from the machine before it starts: the pinned Node.js and Bun, which a
- * run cannot install for itself, and Git and tar. Each problem says how to fix it, so a release
- * gate stops before it creates anything, not halfway through. pnpm, Yarn, Corepack, and Vite+ are
- * installed at their pins by the run, and need only network access.
+ * What the rehearsal needs from the machine before it starts: Node.js and Bun, which a run cannot
+ * install for itself, and Git and tar. Each problem says how to fix it, so a release gate stops
+ * before it creates anything, not halfway through. pnpm, Yarn, Corepack, and Vite+ are installed at
+ * their pins by the run, and need only network access.
+ *
+ * The Node.js and Bun pins are minimums within a major line, not exact versions (#1481): a later
+ * minor or patch release passes, so an update on the developer's machine does not stop the release
+ * gate. A run stays reproducible because its report records the versions it used.
  *
  * @param {Record<string, string>} pins
  * @param {{ nodeVersion?: string, bunVersion?: () => Promise<string | undefined>, hasCommand?: (command: string) => Promise<boolean> }} [probe]
@@ -962,15 +968,15 @@ export async function prerequisiteProblems(
 ) {
   /** @type {string[]} */
   const problems = [];
-  if (nodeVersion !== `v${pins.node}`) {
+  if (!withinPinnedMajor(nodeVersion, pins.node)) {
     problems.push(
-      `Node.js v${pins.node} is required; this is ${nodeVersion}. Switch to Node.js ${pins.node}, the version in scripts/rehearsal-pins.json, with your Node.js version manager, then run the command again.`,
+      `Node.js ${laterInMajor(pins.node)} is required; this is ${nodeVersion}. Switch to one with your Node.js version manager, then run the command again. The minimum comes from scripts/rehearsal-pins.json.`,
     );
   }
   const bun = await bunVersion();
-  if (bun !== pins.bun) {
+  if (bun === undefined || !withinPinnedMajor(bun, pins.bun)) {
     problems.push(
-      `Bun ${pins.bun} is required; ${bun === undefined ? "bun is not on PATH" : `bun --version prints ${bun}`}. Install Bun ${pins.bun} exactly, the version in scripts/rehearsal-pins.json, so that bun and bunx are on PATH and bun --version prints ${pins.bun}, then run the command again. The rehearsal gives bun its own empty HOME, so put the Bun binary itself on PATH, not a version-manager shim that needs your HOME.`,
+      `Bun ${laterInMajor(pins.bun)} is required; ${bun === undefined ? "bun is not on PATH" : `bun --version prints ${bun === "" ? "nothing" : bun}`}. Install one so that bun and bunx are on PATH, then run the command again. The minimum comes from scripts/rehearsal-pins.json. The rehearsal gives bun its own empty HOME, so put the Bun binary itself on PATH, not a version-manager shim that needs your HOME.`,
     );
   }
   for (const command of ["git", "tar"]) {
@@ -981,6 +987,23 @@ export async function prerequisiteProblems(
     }
   }
   return problems;
+}
+
+/**
+ * Whether `version` is the pinned release or a later one in the same major line: `^26.13.1`
+ * accepts 26.14.0 and refuses 26.13.0 and 27.0.0. A prerelease or an unreadable version is
+ * refused, because the run cannot tell which release it stands for.
+ *
+ * @param {string} version
+ * @param {string} pin
+ */
+function withinPinnedMajor(version, pin) {
+  return semver.satisfies(version, `^${pin}`);
+}
+
+/** @param {string} pin */
+function laterInMajor(pin) {
+  return `${pin} or a later ${semver.major(pin)}.x release`;
 }
 
 /**
