@@ -1030,8 +1030,8 @@ export async function assertDryRunWroteOnlyPlan(directory, before, report, comma
 
 /**
  * `apply --dry-run --json` and `apply --dry-run` plan the same recipe against the same lock, so they
- * write the same plan, byte for byte (ADR-0024, Decision 1: the plan holds no timestamp). The text
- * run replaces the plan the --json run wrote, so `jsonPlan` is that plan, read between the runs.
+ * write the same plan, byte for byte (ADR-0024, Decision 1: the plan holds no timestamp). `jsonPlan`
+ * is the plan the --json run wrote, which `takeJsonPlan` read and removed before the text run.
  *
  * @param {string} directory
  * @param {string | null} jsonPlan
@@ -1049,13 +1049,25 @@ export async function assertSamePlan(directory, jsonPlan, command) {
 }
 
 /**
- * The text of the plan in `directory`, or null when there is none. The checks read the --json dry
- * run's plan with it before the text dry run replaces that plan.
+ * The text of the plan in `directory`, or null when there is none.
  *
  * @param {string} directory
  */
 async function readPlanText(directory) {
   return (await readFileIfPresent(join(directory, APPLY_PLAN_PATH)))?.toString("utf8") ?? null;
+}
+
+/**
+ * Reads the plan the --json dry run wrote, then removes it from the rehearsal's project, so the
+ * text dry run that follows must write its own plan: a text run that wrote none would otherwise
+ * pass on the --json run's plan (#1470).
+ *
+ * @param {string} directory
+ */
+async function takeJsonPlan(directory) {
+  const plan = await readPlanText(directory);
+  await rm(join(directory, APPLY_PLAN_PATH), { force: true });
+  return plan;
 }
 
 /**
@@ -1192,7 +1204,7 @@ function flowDryRun(context) {
     const json = await context.run(context.calavera.bin, ["apply", "--dry-run", "--json"], {
       cwd: project,
     });
-    const jsonPlan = await readPlanText(project);
+    const jsonPlan = await takeJsonPlan(project);
     const result = await context.run(context.calavera.bin, ["apply", "--dry-run"], {
       cwd: project,
     });
@@ -1304,7 +1316,7 @@ const flowChecks = [
       });
       assertExitZero(json);
       const report = parseJson(json);
-      const jsonPlan = await readPlanText(project);
+      const jsonPlan = await takeJsonPlan(project);
       const pending = [
         ...(report.changes ?? []).filter(
           (/** @type {{ type: string }} */ change) => change.type !== "unchanged",
