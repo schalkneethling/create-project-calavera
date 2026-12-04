@@ -38,6 +38,7 @@ import {
   watchDeveloperState,
 } from "./rehearse-cli-experience.mjs";
 import {
+  assertDryRunWroteOnlyPlan,
   cacheIgnoreProblem,
   cliExperienceChecks,
   countMentions,
@@ -54,6 +55,11 @@ import {
   tapCounts,
 } from "./rehearsal-checks.mjs";
 import { isolatedGitEnv } from "../packages/cli/scripts/git-isolation.mjs";
+import {
+  APPLY_PLAN_PATH,
+  expectedApplyPlan,
+  snapshotDirectory,
+} from "../packages/cli/scripts/project-snapshot.mjs";
 import { CheckFailure } from "./rehearsal-failure.mjs";
 import {
   localPackument,
@@ -1362,6 +1368,198 @@ test("a pre-commit hook counts as run only when the top-level git commit started
   assert.deepEqual(preCommitHookRun(""), { ran: false });
 });
 
+// ---------------------------------------------------------------------------------------------
+// ADR-0024: an apply dry run whose recipe selects an artifact writes .calavera/apply-plan.json and
+// nothing else, and the plan holds what the dry run's JSON report lists (#1470).
+
+const PLAN_RECIPE = { ai: [{ id: "skill-release-with-confidence" }] };
+const PLAN_ARTIFACT = {
+  id: "skill-release-with-confidence",
+  version: "1.2.0",
+  tag: "latest",
+  integrity: "sha512-planned",
+  filesAlreadyMatch: false,
+};
+const PLAN_REPORT = { recipe: PLAN_RECIPE, autoInstalledArtifacts: [PLAN_ARTIFACT] };
+
+/**
+ * A project with a `.calavera/` folder, optionally holding `lock` as its artifact lock, the
+ * snapshot taken before its dry run, and a writer that stands in for the dry run's plan.
+ *
+ * @param {string} [lock]
+ */
+async function planFixture(lock) {
+  const project = await mkdtemp(join(scratch, "apply-plan-"));
+  await mkdir(join(project, ".calavera"));
+  await writeFile(join(project, ".calavera", "state.json"), "{}\n");
+  if (lock !== undefined) await writeFile(join(project, ".calavera", "artifacts.lock.json"), lock);
+  await writeFile(join(project, "package.json"), "{}\n");
+  const before = await snapshotDirectory(project);
+  const writePlan = (/** @type {unknown} */ plan) =>
+    writeFile(join(project, APPLY_PLAN_PATH), `${JSON.stringify(plan, null, 2)}\n`);
+  return { project, before, writePlan };
+}
+
+test("an apply dry run passes when it writes only a plan that holds what its report lists (#1470)", async () => {
+  const unlocked = await planFixture();
+  await unlocked.writePlan(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }));
+  await assertDryRunWroteOnlyPlan(unlocked.project, unlocked.before, PLAN_REPORT, "dry run");
+
+  // After an apply, the lock holds the artifact, so the plan records the lock's digest and no
+  // artifact to install.
+  const lock = '{\n  "artifacts": []\n}\n';
+  const locked = await planFixture(lock);
+  await locked.writePlan(expectedApplyPlan({ recipe: PLAN_RECIPE, lock }));
+  await assertDryRunWroteOnlyPlan(
+    locked.project,
+    locked.before,
+    { recipe: PLAN_RECIPE, autoInstalledArtifacts: [] },
+    "dry run",
+  );
+});
+
+test("an apply dry run fails when it changes a file other than the plan, and names it (#1470)", async () => {
+  const fixture = await planFixture();
+  await fixture.writePlan(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }));
+  await writeFile(join(fixture.project, "package.json"), '{ "scripts": {} }\n');
+  await assertCheckFails(
+    assertDryRunWroteOnlyPlan(fixture.project, fixture.before, PLAN_REPORT, "dry run"),
+    /^a dry run to change only \.calavera\/apply-plan\.json/,
+    /^changed: \.calavera\/apply-plan\.json, package\.json$/,
+  );
+});
+
+test("an apply dry run fails when it writes no plan for a recipe that selects an artifact (#1470)", async () => {
+  const fixture = await planFixture();
+  await assertCheckFails(
+    assertDryRunWroteOnlyPlan(fixture.project, fixture.before, PLAN_REPORT, "dry run"),
+    /^a dry run to change only \.calavera\/apply-plan\.json/,
+    /^no \.calavera\/apply-plan\.json\nchanged: nothing$/,
+  );
+});
+
+test("an apply dry run fails when its plan differs from what its report lists (#1470)", async () => {
+  const fixture = await planFixture();
+  await fixture.writePlan(
+    expectedApplyPlan({
+      recipe: PLAN_RECIPE,
+      artifacts: [{ ...PLAN_ARTIFACT, version: "1.1.0" }],
+    }),
+  );
+  await assertCheckFails(
+    assertDryRunWroteOnlyPlan(fixture.project, fixture.before, PLAN_REPORT, "dry run"),
+    /^a dry run to change only \.calavera\/apply-plan\.json/,
+    /^\.calavera\/apply-plan\.json holds:\n[\s\S]*"version": "1\.1\.0"[\s\S]*\nThe report lists:\n[\s\S]*"version": "1\.2\.0"/,
+  );
+  // A plan for another recipe fails the same way.
+  await fixture.writePlan(expectedApplyPlan({ recipe: { ai: [] }, artifacts: [PLAN_ARTIFACT] }));
+  await assertCheckFails(
+    assertDryRunWroteOnlyPlan(fixture.project, fixture.before, PLAN_REPORT, "dry run"),
+    /^a dry run to change only \.calavera\/apply-plan\.json/,
+    new RegExp(
+      `\\nThe report lists:\\n[\\s\\S]*"recipeHash": "${RegExp.escape(expectedApplyPlan({ recipe: PLAN_RECIPE }).recipeHash)}"`,
+    ),
+  );
+});
+
+test("an apply dry run fails when its JSON report has no recipe to check the plan against (#1470)", async () => {
+  const fixture = await planFixture();
+  await assertCheckFails(
+    assertDryRunWroteOnlyPlan(
+      fixture.project,
+      fixture.before,
+      { autoInstalledArtifacts: [] },
+      "dry run",
+    ),
+    /^the JSON report to include the recipe the dry run planned$/,
+    /^no recipe$/,
+  );
+});
+
+test("apply-dry-run-output fails when the dry run changes a file other than the plan (#1470)", async () => {
+  const check = cliExperienceChecks.find(({ id }) => id === "apply-dry-run-output");
+  assert.ok(check);
+  const fixture = await planFixture();
+  await fixture.writePlan(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }));
+  await writeFile(join(fixture.project, ".calavera", "state.json"), '{ "changed": true }\n');
+  const result = (/** @type {string} */ stdout) => ({
+    exitCode: 0,
+    signal: null,
+    timedOut: false,
+    stdout,
+    stderr: "",
+    output: stdout,
+    display: "create-project-calavera apply --dry-run",
+  });
+  const context = {
+    shared: new Map([
+      [
+        "flow-dry-run",
+        Promise.resolve({
+          project: fixture.project,
+          before: fixture.before,
+          json: result(JSON.stringify(PLAN_REPORT)),
+          result: result("Files:\n- package.json\n"),
+        }),
+      ],
+    ]),
+  };
+  await assertCheckFails(
+    check.run(context),
+    /^a dry run to change only \.calavera\/apply-plan\.json/,
+    /^changed: \.calavera\/apply-plan\.json, \.calavera\/state\.json$/,
+  );
+
+  // The rehearsal failure of run 47195358687: a dry run that writes only the plan passes the
+  // dry-run assertion, so the check goes on to the listing, which this stub's output fails.
+  await writeFile(join(fixture.project, ".calavera", "state.json"), "{}\n");
+  const listingOnly = { ...context, shared: new Map(context.shared) };
+  listingOnly.shared.set(
+    "flow-dry-run",
+    Promise.resolve({
+      project: fixture.project,
+      before: fixture.before,
+      json: result(JSON.stringify(PLAN_REPORT)),
+      result: result("Files:\n"),
+    }),
+  );
+  await assert.rejects(check.run(listingOnly), (error) => {
+    assert.ok(error instanceof CheckFailure, String(error));
+    assert.equal(
+      error.expected,
+      "every file, dependency, and artifact printed once, under a heading",
+    );
+    return true;
+  });
+});
+
+test("clean --dry-run still fails when it writes an apply plan, because it may change nothing (#1470)", async () => {
+  const check = cliExperienceChecks.find(({ id }) => id === "clean-dry-run-output");
+  assert.ok(check);
+  const fixture = await planFixture();
+  const context = {
+    shared: new Map([["flow-commit", Promise.resolve(fixture.project)]]),
+    calavera: { bin: "create-project-calavera" },
+    run: async (/** @type {string} */ command, /** @type {string[]} */ args) => {
+      await fixture.writePlan(expectedApplyPlan({ recipe: PLAN_RECIPE }));
+      return {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        stdout: "{}",
+        stderr: "",
+        output: "{}",
+        display: `${command} ${args.join(" ")}`,
+      };
+    },
+  };
+  await assertCheckFails(
+    check.run(context),
+    /^a dry run to leave the project unchanged$/,
+    /^changed: \.calavera\/apply-plan\.json$/,
+  );
+});
+
 test("the second dry run fails when a next-step command it prints does not work when pasted", async () => {
   const check = cliExperienceChecks.find(({ id }) => id === "second-dry-run-no-change");
   assert.ok(check);
@@ -1389,10 +1587,18 @@ test("the second dry run fails when a next-step command it prints does not work 
         pasted.push(args[3] ?? "");
         return result(1, "pnpm: command broken");
       }
+      // Each dry run writes the plan its recipe selects an artifact for, and creates `.calavera/`
+      // for it (ADR-0024).
+      await mkdir(join(project, ".calavera"), { recursive: true });
+      await writeFile(
+        join(project, APPLY_PLAN_PATH),
+        `${JSON.stringify(expectedApplyPlan({ recipe: PLAN_RECIPE }), null, 2)}\n`,
+      );
       if (args.includes("--json")) {
         return result(
           0,
           JSON.stringify({
+            recipe: PLAN_RECIPE,
             changes: [{ type: "unchanged", path: "package.json" }],
             autoInstalledArtifacts: [],
           }),

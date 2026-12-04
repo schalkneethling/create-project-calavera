@@ -11,10 +11,15 @@ import { existsSync } from "node:fs";
 import { cp, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 import semver from "semver";
 
-import { snapshotDirectory } from "../packages/cli/scripts/project-snapshot.mjs";
+import {
+  APPLY_PLAN_PATH,
+  expectedApplyPlan,
+  snapshotDirectory,
+} from "../packages/cli/scripts/project-snapshot.mjs";
 import { CheckFailure, describeExit, tail } from "./rehearsal-failure.mjs";
 
 /**
@@ -903,15 +908,100 @@ async function snapshotProject(directory) {
  */
 async function assertUnchanged(context, directory, before, command, after) {
   after ??= await snapshotProject(directory);
-  const changed = Object.keys({ ...before, ...after }).filter(
-    (path) => before[path] !== after[path],
-  );
+  const changed = changedPaths(before, after);
   if (changed.length > 0) {
     throw new CheckFailure({
       expected: "a dry run to leave the project unchanged",
-      actual: `changed: ${changed.map((path) => path.replace(`${directory}/`, "")).join(", ")}`,
+      actual: `changed: ${listPaths(directory, changed)}`,
       command,
     });
+  }
+}
+
+/**
+ * The paths whose entry differs between two snapshots, sorted, so a failure lists them in the same
+ * order on every run.
+ *
+ * @param {Record<string, string>} before
+ * @param {Record<string, string>} after
+ */
+function changedPaths(before, after) {
+  return Object.keys({ ...before, ...after })
+    .filter((path) => before[path] !== after[path])
+    .sort();
+}
+
+/**
+ * @param {string} directory
+ * @param {string[]} paths Paths below `directory`, as a snapshot keys them.
+ */
+function listPaths(directory, paths) {
+  return paths.map((path) => path.replace(`${directory}/`, "")).join(", ");
+}
+
+/**
+ * ADR-0024: a dry run of `apply` whose recipe selects an artifact writes one file,
+ * `.calavera/apply-plan.json`, and nothing else, and the plan holds what the dry run's JSON report
+ * lists: the hash of `report.recipe`, the digest of the artifact lock, or null without one, and
+ * `report.autoInstalledArtifacts`. Every flow recipe selects artifacts, so a dry run that writes no
+ * plan fails too. The `.calavera/` folder may be new, because the dry run creates it for the plan
+ * when it is missing; anything else in it still counts as a change (#1470).
+ *
+ * @param {string} directory
+ * @param {Record<string, string>} before The project's snapshot from before the dry run.
+ * @param {{ recipe?: unknown, autoInstalledArtifacts?: Array<{ id: string, version: string, tag: string, integrity: string }> }} report
+ *   The dry run's JSON report.
+ * @param {string} command
+ */
+export async function assertDryRunWroteOnlyPlan(directory, before, report, command) {
+  if (report.recipe === undefined) {
+    throw new CheckFailure({
+      expected: "the JSON report to include the recipe the dry run planned",
+      actual: "no recipe",
+      command,
+    });
+  }
+  const after = await snapshotProject(directory);
+  const planKey = join(directory, APPLY_PLAN_PATH);
+  const folderKey = `${join(directory, ".calavera")}/`;
+  const changed = changedPaths(before, after);
+  const fail = (/** @type {string} */ actual) =>
+    new CheckFailure({
+      expected: `a dry run to change only ${APPLY_PLAN_PATH}, holding what its JSON report lists (ADR-0024)`,
+      actual,
+      command,
+    });
+  const allowed = (/** @type {string} */ path) =>
+    path === planKey || (path === folderKey && !Object.hasOwn(before, folderKey));
+  if (!changed.every(allowed)) throw fail(`changed: ${listPaths(directory, changed)}`);
+  if (!Object.hasOwn(after, planKey)) {
+    throw fail(
+      `no ${APPLY_PLAN_PATH}\nchanged: ${changed.length > 0 ? listPaths(directory, changed) : "nothing"}`,
+    );
+  }
+  const lock = await readFile(join(directory, ".calavera", "artifacts.lock.json")).catch(
+    (/** @type {NodeJS.ErrnoException} */ error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    },
+  );
+  const expected = expectedApplyPlan({
+    recipe: report.recipe,
+    lock,
+    artifacts: report.autoInstalledArtifacts ?? [],
+  });
+  const text = await readFile(planKey, "utf8");
+  /** @type {unknown} */
+  let plan;
+  try {
+    plan = JSON.parse(text);
+  } catch {
+    plan = undefined;
+  }
+  if (!isDeepStrictEqual(plan, expected)) {
+    throw fail(
+      `${APPLY_PLAN_PATH} holds:\n${tail(text)}\nThe report lists:\n${JSON.stringify(expected, null, 2)}`,
+    );
   }
 }
 
@@ -1122,15 +1212,15 @@ const flowChecks = [
   },
   {
     id: "apply-dry-run-output",
-    name: "apply --dry-run changes nothing and prints every file, dependency, and artifact once, under headings",
-    issues: ["#617", "#331"],
+    name: "apply --dry-run changes only its apply plan and prints every file, dependency, and artifact once, under headings",
+    issues: ["#617", "#331", "#613"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
       const { project, before, json, result } = await flowDryRun(context);
       assertExitZero(json);
       assertExitZero(result);
-      await assertUnchanged(context, project, before, result.display);
       const report = parseJson(json);
+      await assertDryRunWroteOnlyPlan(project, before, report, result.display);
       assertListing(result, namedItems(report), report.vitePlus?.lines);
       await assertNextStepsRun(context, project, result.output, "apply-dry-run");
     },
@@ -1148,8 +1238,8 @@ const flowChecks = [
   },
   {
     id: "second-dry-run-no-change",
-    name: "A second apply --dry-run reports no change, prints it under headings, and its next-step commands work",
-    issues: ["#617", "#331"],
+    name: "A second apply --dry-run reports no change, changes only its apply plan, prints it under headings, and its next-step commands work",
+    issues: ["#617", "#331", "#613"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
       const { project } = await flowApply(context);
@@ -1176,7 +1266,7 @@ const flowChecks = [
         cwd: project,
       });
       assertExitZero(result);
-      await assertUnchanged(context, project, before, result.display);
+      await assertDryRunWroteOnlyPlan(project, before, report, result.display);
       assertListing(result, namedItems(report), report.vitePlus?.lines);
       await assertNextStepsRun(context, project, result.output, "second-dry-run");
     },

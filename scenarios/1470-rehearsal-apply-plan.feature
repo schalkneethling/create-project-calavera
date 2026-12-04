@@ -1,0 +1,45 @@
+# Issue #1470: the CLI experience rehearsal allows the one file ADR-0024 lets a dry run write.
+# From the apply-safety release on, a dry run of a recipe that selects an artifact writes
+# .calavera/apply-plan.json and nothing else (ADR-0024, Decision 1). The rehearsal's apply dry-run
+# checks allow that one file and check its contents against the dry run's JSON report. The
+# automated part lives in scripts/rehearse-cli-experience.test.mjs.
+
+Feature: The release rehearsal checks an apply dry run against ADR-0024
+
+  Background:
+    Given the rehearsal's flow project, whose recipe selects two AI artifacts
+
+  Rule: An apply dry run changes only its apply plan, and the plan holds what the dry run reported
+
+    Scenario: The first dry run writes a plan for the unlocked artifacts
+      When "apply --dry-run --json" and "apply --dry-run" run
+      Then the only change in the project is .calavera/apply-plan.json
+      And the plan's schemaVersion is 1
+      And its recipeHash is the hash of the recipe the JSON report lists
+      And its lockHash is null, because the project has no artifact lock yet
+      And its artifacts are the report's autoInstalledArtifacts, by id, version, tag, and integrity
+
+    Scenario: The second dry run, after apply, writes a plan for the locked artifacts
+      Given apply installed and locked the artifacts and deleted the plan
+      When "apply --dry-run" runs again
+      Then the only change in the project is .calavera/apply-plan.json
+      And its lockHash is the digest of .calavera/artifacts.lock.json
+      And its artifacts list is empty
+
+    Scenario: A dry run that changes another file fails and names every changed path
+      When a dry run changes .calavera/state.json as well as writing the plan
+      Then the check fails with "changed: .calavera/apply-plan.json, .calavera/state.json"
+
+    Scenario: A dry run that writes no plan fails
+      When a dry run changes nothing
+      Then the check fails, saying there is no .calavera/apply-plan.json
+
+    Scenario: A plan that differs from the report fails and shows both
+      When the plan records version 1.1.0 and the report lists 1.2.0
+      Then the check fails, showing the plan's text and the plan the report describes
+
+  Rule: clean --dry-run still changes nothing
+
+    Scenario: A clean dry run that writes an apply plan fails
+      When "clean --dry-run" writes .calavera/apply-plan.json
+      Then the check fails with "a dry run to leave the project unchanged"
