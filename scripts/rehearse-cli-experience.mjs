@@ -953,7 +953,7 @@ export function parseOptions(argv) {
  *
  * The Node.js and Bun pins are minimums within a major line, not exact versions (#1481): a later
  * minor or patch release passes, so an update on the developer's machine does not stop the release
- * gate. A run stays reproducible because its report records the versions it used.
+ * gate. A run can still be repeated exactly, because its report records the versions it used.
  *
  * @param {Record<string, string>} pins
  * @param {{ nodeVersion?: string, bunVersion?: () => Promise<string | undefined>, hasCommand?: (command: string) => Promise<boolean> }} [probe]
@@ -1003,7 +1003,7 @@ function withinPinnedMajor(version, pin) {
 
 /** @param {string} pin */
 function laterInMajor(pin) {
-  return `${pin} or a later ${semver.major(pin)}.x release`;
+  return `${pin} or a later stable ${semver.major(pin)}.x release`;
 }
 
 /**

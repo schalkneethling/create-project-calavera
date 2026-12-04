@@ -263,6 +263,17 @@ test("the pinned pnpm is the workspace's own, so the version table names the pnp
   assert.equal(workspace.packageManager, `pnpm@${pins.pnpm}`);
 });
 
+test("the Node.js and Bun pins are stable releases with a major of 1 or more, so the preflight can state its range (#1481)", async () => {
+  const pins = JSON.parse(
+    await readFile(new URL("./rehearsal-pins.json", import.meta.url), "utf8"),
+  );
+  // A 0.x pin would make `^` mean "this minor only", which the preflight's "later stable 0.x
+  // release" message would misstate, and a partial version such as "26" would crash it.
+  for (const key of ["node", "bun"]) {
+    assert.match(pins[key], /^[1-9]\d*\.\d+\.\d+$/, `${key} pin ${pins[key]}`);
+  }
+});
+
 test("every home, cache, and store of a run is inside its root, and no caller setting leaks in", () => {
   const dirs = runDirectories("/run");
   const env = buildEnvironment(dirs, "http://127.0.0.1:4873", {
@@ -750,12 +761,12 @@ test("prerequisites name every missing or mismatched tool with its remedy, befor
   assert.equal(problems.length, 2);
   assert.match(
     problems[0] ?? "",
-    /Node\.js 26\.13\.1 or a later 26\.x release is required; this is v24\.15\.0\./,
+    /Node\.js 26\.13\.1 or a later stable 26\.x release is required; this is v24\.15\.0\./,
   );
   assert.match(problems[0] ?? "", /scripts\/rehearsal-pins\.json/);
   assert.match(
     problems[1] ?? "",
-    /Bun 1\.4\.4 or a later 1\.x release is required; bun is not on PATH\./,
+    /Bun 1\.4\.4 or a later stable 1\.x release is required; bun is not on PATH\./,
   );
   const [wrongBun] = await prerequisiteProblems(pins, {
     nodeVersion: "v26.13.1",
@@ -763,7 +774,7 @@ test("prerequisites name every missing or mismatched tool with its remedy, befor
   });
   assert.match(
     wrongBun ?? "",
-    /Bun 1\.4\.4 or a later 1\.x release is required; bun --version prints 1\.3\.9\./,
+    /Bun 1\.4\.4 or a later stable 1\.x release is required; bun --version prints 1\.3\.9\./,
   );
   assert.match(wrongBun ?? "", /scripts\/rehearsal-pins\.json/);
 });
@@ -801,7 +812,7 @@ test("prerequisites refuse a Node.js or Bun below the pin, in another major line
     assert.deepEqual(rest, [], nodeVersion);
     assert.equal(
       problem,
-      `Node.js 26.13.1 or a later 26.x release is required; this is ${nodeVersion}. Switch to one with your Node.js version manager, then run the command again. The minimum comes from scripts/rehearsal-pins.json.`,
+      `Node.js 26.13.1 or a later stable 26.x release is required; this is ${nodeVersion}. Switch to one with your Node.js version manager, then run the command again. The minimum comes from scripts/rehearsal-pins.json.`,
     );
   }
   for (const bun of ["1.4.4", "1.3.99", "2.0.0", "0.9.0", "1.5.0-canary.1", "", "bun"]) {
@@ -812,7 +823,7 @@ test("prerequisites refuse a Node.js or Bun below the pin, in another major line
     assert.deepEqual(rest, [], `Bun ${bun}`);
     assert.ok(
       problem?.startsWith(
-        `Bun 1.4.5 or a later 1.x release is required; bun --version prints ${bun === "" ? "nothing" : bun}. Install one so that bun and bunx are on PATH, then run the command again. The minimum comes from scripts/rehearsal-pins.json.`,
+        `Bun 1.4.5 or a later stable 1.x release is required; bun --version prints ${bun === "" ? "nothing" : bun}. Install one so that bun and bunx are on PATH, then run the command again. The minimum comes from scripts/rehearsal-pins.json.`,
       ),
       problem,
     );
@@ -956,7 +967,7 @@ test("the command stops before it creates anything when a prerequisite is missin
   assert.match(result.stderr, /^The cli-experience rehearsal cannot start; nothing was created:\n/);
   assert.ok(
     result.stderr.includes(
-      `Bun ${pins.bun} or a later ${pins.bun.split(".")[0]}.x release is required; bun --version prints 0.0.1.`,
+      `Bun ${pins.bun} or a later stable ${pins.bun.split(".")[0]}.x release is required; bun --version prints 0.0.1.`,
     ),
     result.stderr,
   );
