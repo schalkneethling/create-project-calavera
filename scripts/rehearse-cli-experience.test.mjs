@@ -748,14 +748,75 @@ test("prerequisites name every missing or mismatched tool with its remedy, befor
     bunVersion: async () => undefined,
   });
   assert.equal(problems.length, 2);
-  assert.match(problems[0] ?? "", /Node\.js v26\.13\.1 is required; this is v24\.15\.0\./);
+  assert.match(
+    problems[0] ?? "",
+    /Node\.js 26\.13\.1 or a later 26\.x release is required; this is v24\.15\.0\./,
+  );
   assert.match(problems[0] ?? "", /scripts\/rehearsal-pins\.json/);
-  assert.match(problems[1] ?? "", /Bun 1\.4\.4 is required; bun is not on PATH\./);
+  assert.match(
+    problems[1] ?? "",
+    /Bun 1\.4\.4 or a later 1\.x release is required; bun is not on PATH\./,
+  );
   const [wrongBun] = await prerequisiteProblems(pins, {
     nodeVersion: "v26.13.1",
     bunVersion: async () => "1.3.9",
   });
-  assert.match(wrongBun ?? "", /Bun 1\.4\.4 is required; bun --version prints 1\.3\.9\./);
+  assert.match(
+    wrongBun ?? "",
+    /Bun 1\.4\.4 or a later 1\.x release is required; bun --version prints 1\.3\.9\./,
+  );
+  assert.match(wrongBun ?? "", /scripts\/rehearsal-pins\.json/);
+});
+
+test("prerequisites accept any Node.js and Bun release in the pinned major line at or above the pin (#1481)", async () => {
+  const pins = { node: "26.13.1", bun: "1.4.5" };
+  for (const [nodeVersion, bun] of [
+    ["v26.14.0", "1.5.0"],
+    ["v26.13.2", "1.4.6"],
+    ["v26.13.1", "1.4.5"],
+    ["v26.200.0", "1.99.0"],
+  ]) {
+    assert.deepEqual(
+      await prerequisiteProblems(pins, { nodeVersion, bunVersion: async () => bun }),
+      [],
+      `Node.js ${nodeVersion} and Bun ${bun}`,
+    );
+  }
+});
+
+test("prerequisites refuse a Node.js or Bun below the pin, in another major line, or unreadable (#1481)", async () => {
+  const pins = { node: "26.13.1", bun: "1.4.5" };
+  for (const nodeVersion of [
+    "v26.13.0",
+    "v26.12.9",
+    "v27.0.0",
+    "v25.99.0",
+    "v26.14.0-nightly",
+    "garbage",
+  ]) {
+    const [problem, ...rest] = await prerequisiteProblems(pins, {
+      nodeVersion,
+      bunVersion: async () => "1.4.5",
+    });
+    assert.deepEqual(rest, [], nodeVersion);
+    assert.equal(
+      problem,
+      `Node.js 26.13.1 or a later 26.x release is required; this is ${nodeVersion}. Switch to one with your Node.js version manager, then run the command again. The minimum comes from scripts/rehearsal-pins.json.`,
+    );
+  }
+  for (const bun of ["1.4.4", "1.3.99", "2.0.0", "0.9.0", "1.5.0-canary.1", "", "bun"]) {
+    const [problem, ...rest] = await prerequisiteProblems(pins, {
+      nodeVersion: "v26.13.1",
+      bunVersion: async () => bun,
+    });
+    assert.deepEqual(rest, [], `Bun ${bun}`);
+    assert.ok(
+      problem?.startsWith(
+        `Bun 1.4.5 or a later 1.x release is required; bun --version prints ${bun === "" ? "nothing" : bun}. Install one so that bun and bunx are on PATH, then run the command again. The minimum comes from scripts/rehearsal-pins.json.`,
+      ),
+      problem,
+    );
+  }
 });
 
 test("an isolation violation names the command and every home, cache, or registry outside the run", () => {
@@ -863,6 +924,11 @@ test("a missing git or tar is a prerequisite problem", async () => {
     problems[0] ?? "",
     /^tar is required and is not on the PATH the rehearsal gives its commands/,
   );
+  assert.match(
+    problems[0] ?? "",
+    /\(the Node\.js and Bun directories, then \/usr\/local\/bin, \/usr\/bin, \/bin, \/usr\/sbin, \/sbin\)/,
+    "the message names every directory the commands search, so the developer knows where to install",
+  );
 });
 
 test("the command stops before it creates anything when a prerequisite is missing, with exit code 2", async () => {
@@ -889,7 +955,9 @@ test("the command stops before it creates anything when a prerequisite is missin
   assert.equal(result.status, 2, result.stderr);
   assert.match(result.stderr, /^The cli-experience rehearsal cannot start; nothing was created:\n/);
   assert.ok(
-    result.stderr.includes(`Bun ${pins.bun} is required; bun --version prints 0.0.1.`),
+    result.stderr.includes(
+      `Bun ${pins.bun} or a later ${pins.bun.split(".")[0]}.x release is required; bun --version prints 0.0.1.`,
+    ),
     result.stderr,
   );
   assert.deepEqual(await readdir(tmp), ["report.md"], "only the requested report was written");
