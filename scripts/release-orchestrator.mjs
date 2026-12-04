@@ -246,8 +246,8 @@ export const releaseGates = [
   ["pnpm", ["release:rehearse"]],
   // The cli-experience exit rehearsal (#918) on this exact candidate, pinned mode, once: the release
   // needs this candidate's result, and the rehearsal workflow already proves on every Version
-  // Packages pull request that two runs agree. It needs network access, Bun, and the pinned Node.js,
-  // and checks for them before it starts.
+  // Packages pull request that two runs agree. It needs network access, and a Node.js and Bun at
+  // or above their pins in the same major line, and checks for them before it starts.
   [
     "pnpm",
     ["release:rehearse:cli"],
