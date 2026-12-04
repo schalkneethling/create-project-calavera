@@ -42,7 +42,7 @@
   "devDependencies": {
     "@changesets/assemble-release-plan": "^7.1.0",
     "@changesets/cli": "^3.1.0",
-    "@changesets/config": "^4.0.1",
+    "@changesets/config": "^4.1.0",
     "@changesets/pre": "^3.0.1",
     "@changesets/read": "^1.1.0",
     "@manypkg/get-packages": "^3.1.0",
