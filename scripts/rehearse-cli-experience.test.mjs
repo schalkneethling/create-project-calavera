@@ -1657,6 +1657,88 @@ test("the --json and text dry runs must write the same plan (#1470)", async () =
   );
 });
 
+test("both apply dry-run checks fail when only the --json run writes a wrong plan (#1470)", async () => {
+  /**
+   * A bug that affects only JSON mode: the --json run writes `wrong`, and the text run, which runs
+   * second and replaces that plan, writes `right`, the plan the report lists.
+   *
+   * @param {string} project
+   * @param {Record<string, unknown>} report
+   * @param {unknown} right
+   * @param {unknown} wrong
+   */
+  const stubbedRun =
+    (project, report, right, wrong) =>
+    async (/** @type {string} */ command, /** @type {string[]} */ args) => {
+      const json = args.includes("--json");
+      await writeFile(
+        join(project, APPLY_PLAN_PATH),
+        `${JSON.stringify(json ? wrong : right, null, 2)}\n`,
+      );
+      const stdout = json ? JSON.stringify(report) : "Files:\n- package.json\n";
+      return {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        stdout,
+        stderr: "",
+        output: stdout,
+        display: `${command} ${args.join(" ")}`,
+      };
+    };
+  const samePlan = /^apply --dry-run --json and apply --dry-run to write the same plan$/;
+
+  // The first dry run plans the unlocked artifact; the --json run writes another version.
+  const first = await planFixture();
+  const firstCheck = cliExperienceChecks.find(({ id }) => id === "apply-dry-run-output");
+  assert.ok(firstCheck);
+  await assertCheckFails(
+    firstCheck.run({
+      shared: new Map([["flow-recipe", Promise.resolve(first.project)]]),
+      calavera: { bin: "create-project-calavera" },
+      run: stubbedRun(
+        first.project,
+        PLAN_REPORT,
+        expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }),
+        expectedApplyPlan({
+          recipe: PLAN_RECIPE,
+          artifacts: [{ ...PLAN_ARTIFACT, version: "1.1.0" }],
+        }),
+      ),
+    }),
+    samePlan,
+    /^the --json run wrote:\n[\s\S]*"version": "1\.1\.0"[\s\S]*\nthe text run wrote:\n[\s\S]*"version": "1\.2\.0"/,
+  );
+
+  // The second dry run has nothing to install; the --json run hashes another recipe.
+  const second = await planFixture();
+  const secondCheck = cliExperienceChecks.find(({ id }) => id === "second-dry-run-no-change");
+  assert.ok(secondCheck);
+  const otherRecipe = expectedApplyPlan({ recipe: { ai: [] } });
+  await assertCheckFails(
+    secondCheck.run({
+      shared: new Map([
+        ["flow-apply", Promise.resolve({ project: second.project, planned: [], stateHash: "" })],
+      ]),
+      calavera: { bin: "create-project-calavera" },
+      run: stubbedRun(
+        second.project,
+        {
+          recipe: PLAN_RECIPE,
+          changes: [{ type: "unchanged", path: "package.json" }],
+          autoInstalledArtifacts: [],
+        },
+        expectedApplyPlan({ recipe: PLAN_RECIPE }),
+        otherRecipe,
+      ),
+    }),
+    samePlan,
+    new RegExp(
+      `^the --json run wrote:\\n[\\s\\S]*${RegExp.escape(otherRecipe.recipeHash)}[\\s\\S]*\\nthe text run wrote:\\n`,
+    ),
+  );
+});
+
 test("clean --dry-run still fails when it writes an apply plan, because it may change nothing (#1470)", async () => {
   const check = cliExperienceChecks.find(({ id }) => id === "clean-dry-run-output");
   assert.ok(check);

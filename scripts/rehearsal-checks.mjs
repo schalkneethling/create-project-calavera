@@ -977,7 +977,7 @@ export async function assertDryRunWroteOnlyPlan(directory, before, report, comma
   const changedList = changed.length > 0 ? listPaths(directory, changed) : "nothing";
   const fail = (/** @type {string} */ actual) =>
     new CheckFailure({
-      expected: `a dry run to change only ${APPLY_PLAN_PATH}, holding what its JSON report lists (ADR-0024)`,
+      expected: `a dry run to change only ${APPLY_PLAN_PATH}, holding what the --json run's report lists (ADR-0024)`,
       actual,
       command,
     });
@@ -1038,18 +1038,19 @@ export async function assertDryRunWroteOnlyPlan(directory, before, report, comma
  * @param {string} command The --json run.
  */
 export async function assertSamePlan(directory, jsonPlan, command) {
-  const textPlan = (await readFileIfPresent(join(directory, APPLY_PLAN_PATH)))?.toString("utf8");
+  const textPlan = await readPlanText(directory);
   if (jsonPlan !== textPlan) {
     throw new CheckFailure({
       expected: "apply --dry-run --json and apply --dry-run to write the same plan",
-      actual: `the --json run wrote:\n${jsonPlan === null ? "no plan" : tail(jsonPlan)}\nthe text run wrote:\n${textPlan === undefined ? "no plan" : tail(textPlan)}`,
+      actual: `the --json run wrote:\n${jsonPlan === null ? "no plan" : tail(jsonPlan)}\nthe text run wrote:\n${textPlan === null ? "no plan" : tail(textPlan)}`,
       command,
     });
   }
 }
 
 /**
- * The plan the --json dry run wrote, read before the text dry run replaces it.
+ * The text of the plan in `directory`, or null when there is none. The checks read the --json dry
+ * run's plan with it before the text dry run replaces that plan.
  *
  * @param {string} directory
  */
