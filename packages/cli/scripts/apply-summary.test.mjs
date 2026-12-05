@@ -119,7 +119,7 @@ const dispatcherSummary =
 
 /**
  * The artifact cache block's lines, as the summary quotes them. ADR-0024, Decision 5 (#613): the
- * block also lists the apply plan and its temporary files, so once apply has written the block, a
+ * block also lists the apply plan and its temporary files, so while the block is in `.gitignore`, a
  * plan a dry run writes, or one an interrupted dry run leaves, does not show in `git status`.
  */
 const cacheLines =
