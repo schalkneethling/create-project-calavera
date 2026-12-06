@@ -146,3 +146,6 @@ reports/mutation/
 
 # Agent worktrees: full checkouts of other branches, created under .claude/worktrees/
 .claude/worktrees/
+
+# Bombadil traces (#1486)
+bombadil/traces/

@@ -21,8 +21,10 @@
     "schema:check": "pnpm --filter create-project-calavera schema:check",
     "test": "pnpm --recursive --if-present test",
     "test:plugins": "node --test scripts/plugin-marketplace.test.mjs \"plugins/*/tests/*.test.mjs\"",
-    "test:scripts": "node --test scripts/temporary-folder.test.mjs scripts/check-temporary-folders.test.mjs",
+    "test:scripts": "node --test scripts/temporary-folder.test.mjs scripts/check-temporary-folders.test.mjs scripts/bombadil.test.mjs",
     "test:mutation": "stryker run",
+    "test:explore:composer": "node scripts/bombadil.mjs composer",
+    "test:explore:baseline-explorer": "node scripts/bombadil.mjs baseline-explorer",
     "plugins:validate": "node scripts/validate-plugins.mjs npx --yes --ignore-scripts=false @anthropic-ai/claude-code@2.1.301",
     "skills:discovery:check": "node scripts/check-skills-discovery.mjs",
     "typecheck": "tsc --noEmit",
@@ -40,6 +42,7 @@
     "workflow:check": "uvx zizmor@1.25.2 --offline .github/workflows"
   },
   "devDependencies": {
+    "@antithesishq/bombadil": "^0.8.1",
     "@changesets/assemble-release-plan": "^7.1.0",
     "@changesets/cli": "^3.1.0",
     "@changesets/config": "^4.1.0",

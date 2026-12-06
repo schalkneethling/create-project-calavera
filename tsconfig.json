@@ -13,8 +13,9 @@
     "strict": true,
     "target": "ESNext",
     "types": ["node"],
-    "verbatimModuleSyntax": true
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true
   },
-  "include": ["apps/**/*", "packages/**/*"],
+  "include": ["apps/**/*", "packages/**/*", "bombadil/**/*"],
   "exclude": ["node_modules", "packages/cli/fixtures"]
 }

@@ -8,6 +8,9 @@ importers:
 
   .:
     devDependencies:
+      '@antithesishq/bombadil':
+        specifier: ^0.8.1
+        version: 0.8.1
       '@changesets/assemble-release-plan':
         specifier: ^7.1.0
         version: 7.1.0
@@ -258,6 +261,10 @@ importers:
         version: 3.10.1
 
 packages:
+
+  '@antithesishq/bombadil@0.8.1':
+    resolution: {integrity: sha512-Te7Xa2VfQiZI93yY7trWh76xOzUQZRjOGRGxY38c2lHax0Z0blaf+PQO/0yAEUApv9rGSG0SJKv7rtRxsUVXQg==}
+    hasBin: true
 
   '@babel/code-frame@7.29.7':
     resolution: {integrity: sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw==}
@@ -3495,6 +3502,8 @@ packages:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
 snapshots:
+
+  '@antithesishq/bombadil@0.8.1': {}
 
   '@babel/code-frame@7.29.7':
     dependencies:
