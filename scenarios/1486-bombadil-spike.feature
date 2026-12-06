@@ -14,8 +14,10 @@ Feature: Property-based UI exploration of the repository's UI apps with Bombadil
 
   Scenario: A property violation stops the run with a non-zero exit code
     Given the Composer still throws an uncaught error from Download with an invalid repository value (#1487)
-    When the person runs "pnpm test:explore:composer --time-limit 1m"
-    Then Bombadil reports "noUncaughtExceptions was violated" with the error and the actions that led to it
+    When the person runs "pnpm test:explore:composer --time-limit 2m"
+    Then the run usually reaches the error within the time limit, as every spike run of 90 seconds or more did
+    But exploration is random, so a run that never selects an invalid repository value and Download ends with code 0 instead
+    And when it does, Bombadil reports "noUncaughtExceptions was violated" with the error and the actions that led to it
     And the run stops at the first violation and exits with code 2
 
   Scenario: An unknown app name is refused with the usage line

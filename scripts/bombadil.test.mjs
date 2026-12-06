@@ -51,3 +51,9 @@ test("parseRunnerArgs keeps the parser's error as the cause", () => {
     (error) => error instanceof Error && error.cause instanceof Error,
   );
 });
+
+test("parseRunnerArgs refuses a zero time limit, which Bombadil rejects only after the build", () => {
+  assert.throws(() => parseRunnerArgs(["composer", "--time-limit", "0s"]), /greater than zero/);
+  assert.throws(() => parseRunnerArgs(["composer", "--time-limit", "00m"]), /greater than zero/);
+  assert.equal(parseRunnerArgs(["composer", "--time-limit", "10s"]).timeLimit, "10s");
+});

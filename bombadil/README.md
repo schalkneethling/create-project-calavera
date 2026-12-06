@@ -32,10 +32,14 @@ Each run writes its trace, with screenshots, to `bombadil/traces/<app>.bin`, whi
 pnpm exec bombadil browser inspect bombadil/traces/composer.bin
 ```
 
-Bombadil prints a `--reproduce` command at the end of a run. It names the port of that run's preview server, so serve the same build on that port first. Use the package's `preview` script, which binds to `127.0.0.1` as the reproduce URL expects:
+Bombadil prints a `--reproduce` command at the end of a run. It names the port of that run's preview server, so serve the same app's build on that port first. Use the `preview` script of the app the run explored, which binds to `127.0.0.1` as the reproduce URL expects:
 
 ```bash
 pnpm --filter @calavera/composer preview --port <port>
+```
+
+```bash
+pnpm --filter @calavera/baseline-explorer preview --port <port>
 ```
 
 ## Writing a specification

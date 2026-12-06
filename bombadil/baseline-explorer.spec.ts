@@ -23,9 +23,12 @@ export const datasetHeaderLoads = always(
   ).within(5, "seconds"),
 );
 
+// A missing container counts as not shown, so removing the active one fails the property.
 const modes = extract((state) => ({
-  target: !(state.document.querySelector("#target-controls") as HTMLElement | null)?.hidden,
-  features: !(state.document.querySelector("#feature-controls") as HTMLElement | null)?.hidden,
+  target:
+    (state.document.querySelector("#target-controls") as HTMLElement | null)?.hidden === false,
+  features:
+    (state.document.querySelector("#feature-controls") as HTMLElement | null)?.hidden === false,
 }));
 
 /** Exactly one of the target controls and the feature controls is shown. */

@@ -29,7 +29,8 @@ const usage = `Usage: node scripts/bombadil.mjs <${Object.keys(apps).join("|")}>
 
 /**
  * Validates the arguments before anything is built. Throws with the usage line for an unknown
- * app, an unknown flag, or a time limit that is not a number with an s, m, h, or d suffix.
+ * app, an unknown flag, or a time limit that is not a positive number with an s, m, h, or d
+ * suffix.
  * @param {string[]} argv
  */
 export function parseRunnerArgs(argv) {
@@ -53,6 +54,9 @@ export function parseRunnerArgs(argv) {
   const timeLimit = parsed.values["time-limit"];
   if (!/^\d+[smhd]$/.test(timeLimit)) {
     throw new Error(`--time-limit must be a number with s, m, h, or d, such as 5m.\n${usage}`);
+  }
+  if (Number.parseInt(timeLimit, 10) === 0) {
+    throw new Error(`--time-limit must be greater than zero.\n${usage}`);
   }
   return { appName: /** @type {keyof typeof apps} */ (appName), timeLimit };
 }
