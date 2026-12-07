@@ -26,7 +26,7 @@ const NAME_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 // Every character String.prototype.trim removes, which is also the set regular expressions match
 // with \s: the WhiteSpace and LineTerminator code points of ECMAScript.
 const TRIMMED_WHITESPACE = [
-  ..."\t\n\v\f\r       　﻿",
+  ..."\t\n\v\f\r \u00a0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff",
   ...Array.from({ length: 11 }, (_, index) => String.fromCharCode(0x2000 + index)),
 ];
 
@@ -46,24 +46,32 @@ test("an owner/name built from the allowed characters is accepted and trimmed", 
 });
 
 test("a repository with no slash or more than one slash is refused", () => {
-  const withoutSlash = fc.string().filter((value) => !value.includes("/"));
-  const withSlashes = fc
-    .array(fc.string(), { minLength: 3 })
-    .map((parts) => parts.join("/"))
-    .filter((value) => value.split("/").length > 2);
+  const withoutSlash = fc.oneof(
+    fc.string({ unit: "binary" }).filter((value) => !value.includes("/")),
+    // A value that would be a valid name if it had a slash, so only the missing slash refuses it.
+    namePart,
+  );
+  // Parts built from the allowed characters, so only the extra slashes refuse the value. Random
+  // parts would almost always hold an empty part or another character, which refuses the value
+  // for a different reason: that version caught a core that allowed `a/b/c` in 2 of 20 runs.
+  const withSlashes = fc.array(namePart, { minLength: 3 }).map((parts) => parts.join("/"));
   fc.assert(
     fc.property(fc.oneof(withoutSlash, withSlashes), (repository) => {
-      assert.throws(() => repositoryOnly(repository), /repository must|non-empty string/);
+      assert.throws(
+        () => repositoryOnly(repository),
+        /repository must use owner\/name format|repository must be a non-empty string/,
+      );
     }),
   );
 });
 
 test("an owner or name that is empty, or holds a character outside the allowed set, is refused", () => {
   const outside = fc
-    .string({ minLength: 1 })
+    .string({ unit: "binary", minLength: 1 })
     .filter((value) => [...value.trim()].some((character) => !NAME_CHARACTERS.includes(character)))
     .filter((value) => !value.includes("/"));
   const broken = fc.oneof(
+    fc.constant("/"),
     namePart.map((name) => `/${name}`),
     namePart.map((owner) => `${owner}/`),
     fc.tuple(outside, namePart).map(([owner, name]) => `${owner}/${name}`),
@@ -80,7 +88,9 @@ test("an owner or name that is empty, or holds a character outside the allowed s
 /** @param {fc.Arbitrary<string>} value */
 const padded = (value) =>
   fc.tuple(whitespace, value, whitespace).map(([before, text, after]) => before + text + after);
-const nonBlank = padded(fc.string({ minLength: 1 }).filter((value) => value.trim() !== ""));
+const nonBlank = padded(
+  fc.string({ unit: "binary", minLength: 1 }).filter((value) => value.trim() !== ""),
+);
 /** @param {readonly string[]} values */
 const enumList = (values) => fc.array(padded(fc.constantFrom(...values)), { minLength: 1 });
 
