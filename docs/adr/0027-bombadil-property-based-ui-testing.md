@@ -105,7 +105,7 @@ The project owner accepted these on 2026-12-07, from the plan at https://claude.
 
 ## Consequences
 
-With this ADR accepted, #1497 is unblocked on scope, and #1498 follows it. #1497 commits a `vp create vite:application` fixture, because the committed fixtures today are a library and a monorepo. The monorepo's `apps/website` has an `index.html` and `vp build` and `vp preview` scripts, so it covers a workspace member, but no fixture covers a single-package app, which is the kind of project every scratch app in Evidence was.
+With this ADR accepted, #1497 is unblocked on scope, and #1498 follows it. #1497 commits a `vp create vite:application` fixture, because the committed fixtures today are a library and a monorepo. The monorepo's `apps/website` covers detecting a workspace member only: its `index.html` loads `/src/main.ts`, which the fixture omits, so it cannot be built and served as a working app. No committed fixture can therefore run the runner, and the new single-package fixture is the kind of project every scratch app in Evidence was.
 
 The catalog gains a second integration that Calavera offers only where Vite+ manages the project, and `requiresVitePlus` (Decision 2) makes that condition its own piece of metadata rather than a side effect of `runsProjectTests`. Stryker's behavior does not change, and ADR-0014's resolution is amended only in where its stop is declared.
 
