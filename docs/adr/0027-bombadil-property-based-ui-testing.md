@@ -24,16 +24,16 @@ The evidence comes from the spike, from the installed package, and from scratch 
 
 **`vp preview` serves the build on a port the operating system picks.** In the scratch app, `vp preview --host 127.0.0.1 --port 0` printed Vite's `Local:   http://127.0.0.1:<port>/` line, which the runner reads, so two runs in different worktrees do not share a server. With `base: "/app/"` in the Vite config, the same command printed `Local:   http://127.0.0.1:<port>/app/`, so the line carries the base path, and the runner must keep it. The spike's pattern, `/Local:\s+(http:\/\/127\.0\.0\.1:\d+\/)/`, would cut the path off, which did not matter in the spike because neither app sets `base`.
 
-**The runner works under pnpm, npm, and Bun.** In one scratch app per package manager, `vp add -D @antithesishq/bombadil` installed the package, and the runner ended each run at its time limit with code 0 and left no preview server running.
+**The runner works under pnpm, npm, Bun, and Yarn 4.** In one scratch app per package manager, the package manager installed `@antithesishq/bombadil`, and the runner ended each run at its time limit with code 0 and left no preview server running.
 
-| Package manager | Install                                     | Run                            | Exit code |
-| --------------- | ------------------------------------------- | ------------------------------ | --------- |
-| pnpm 12.26.0    | `vp add -D` passed                          | `pnpm run test:explore`, 1 min | 0         |
-| npm 11.21.3     | `vp add -D` passed                          | `npm run test:explore`, 45 s   | 0         |
-| Bun 1.4.5       | `vp add -D` passed                          | `bun run test:explore`, 45 s   | 0         |
-| Yarn 4.19.0     | not reached: `vp create` itself failed here | not run                        | —         |
+| Package manager | Install                         | Run                            | Exit code |
+| --------------- | ------------------------------- | ------------------------------ | --------- |
+| pnpm 12.26.0    | `vp add -D` passed              | `pnpm run test:explore`, 1 min | 0         |
+| npm 11.21.3     | `vp add -D` passed              | `npm run test:explore`, 45 s   | 0         |
+| Bun 1.4.5       | `vp add -D` passed              | `bun run test:explore`, 45 s   | 0         |
+| Yarn 4.19.0     | `yarn add -D` passed, see below | `yarn run test:explore`, 30 s  | 0         |
 
-The Yarn row is a fault of the machine, not of Bombadil. `vp create --package-manager yarn` wrote `"packageManager": { "name": "yarn", "version": "4.19.0" }` to `package.json`, but its install, and every later `vp install` and `vp add`, ran the global Yarn 1.22.22, which cannot read `catalog:` versions and stopped with "Couldn't find any versions for "vite" that matches "catalog:"". Calavera does not support Yarn 1 (ADR-0023), so that setup was never a supported one. Yarn is verified in #1497 on a machine that runs Yarn 4.
+The Yarn row took a second attempt. `vp create --package-manager yarn` wrote `"devEngines": { "packageManager": { "name": "yarn", "version": "4.19.0" } }` to `package.json`, but its install, and every later `vp install` and `vp add`, ran this machine's global Yarn 1.22.22, which cannot read `catalog:` versions and stopped with "Couldn't find any versions for "vite" that matches "catalog:"". Calavera does not support Yarn 1 (ADR-0023). The second attempt ran Yarn 4.19.0 itself, from the `@yarnpkg/cli-dist@4.19.0` package, in the app that `vp create` had written: `yarn add -D @antithesishq/bombadil@^0.8.1` read the `catalog:` versions from the app's `.yarnrc.yml` and installed the package, and `yarn run test:explore --time-limit 30s` ended at its time limit with code 0 and left no preview server running. The install did not go through `vp add`, so this shows that the runner works under Yarn 4, not that `vp add` picks Yarn 4 on a machine whose global Yarn is 1.
 
 **A violation ends the run with code 2.** With an uncaught error planted in the scratch app's counter at its third click, a two-minute run under pnpm ended with code 2 and "noUncaughtExceptions was violated", naming the planted error. With `bombadil/spec.ts` exporting the defaults and one property that fails on purpose, a 30-second run ended with code 2 and named that property, which shows that the runner passes the file when it exists.
 
@@ -105,7 +105,7 @@ The project owner accepted these on 2026-12-07, from the plan at https://claude.
 
 ## Consequences
 
-With this ADR accepted, #1497 is unblocked on scope, and #1498 follows it. #1497 commits a `vp create vite:application` fixture, because the committed fixtures today are a library and a monorepo, and none of them has a page.
+With this ADR accepted, #1497 is unblocked on scope, and #1498 follows it. #1497 commits a `vp create vite:application` fixture, because the committed fixtures today are a library and a monorepo. The monorepo's `apps/website` has an `index.html` and `vp build` and `vp preview` scripts, so it covers a workspace member, but no fixture covers a single-package app, which is the kind of project every scratch app in Evidence was.
 
 The catalog gains a second integration that Calavera offers only where Vite+ manages the project, and `requiresVitePlus` (Decision 2) makes that condition its own piece of metadata rather than a side effect of `runsProjectTests`. Stryker's behavior does not change, and ADR-0014's resolution is amended only in where its stop is declared.
 
@@ -129,6 +129,5 @@ The C8 safety properties are unchanged. The runner is a managed file under the e
 
 ## Open questions
 
-- **Yarn.** Not verified, for the reason in Evidence. #1497 runs the Yarn 4 check before the integration ships.
 - **Frameworks that are not plain Vite apps.** `vp create` also offers templates such as `svelte` and `react-router`, whose builds and previews may differ. #1497 decides whether the `index.html` warning is enough for them or whether they need their own check.
 - **A scheduled workflow.** Decision 3 leaves it for later, once the integration has users.
