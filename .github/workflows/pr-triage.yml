@@ -1,0 +1,33 @@
+name: PR triage
+
+# Posts one advisory comment per pull request: does it need review, and does it need a human's
+# sign-off. Do not make this job a required status check. Needs the repository secret
+# SUBQ_API_KEY; without it the Action logs a warning and exits without failing. The Action skips
+# bot-authored pull requests (Dependabot included), forks, and drafts by itself.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-triage-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  triage:
+    name: Triage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # the config file on the default branch
+      pull-requests: write # read the pull request, write the comment
+    # No checkout: the Action reads everything through the API and never runs pull request code.
+    steps:
+      - name: Triage
+        # pr-triage has no release yet, so the pin is a commit on its main branch (2026-12-10).
+        # Dependabot cannot move a pin that has no tag; update it by hand.
+        uses: schalkneethling/pr-triage@c3ff223e0974802cc7e2bd5e112cf06418452a53 # main, 2026-12-10
+        with:
+          subq-api-key: ${{ secrets.SUBQ_API_KEY }}
