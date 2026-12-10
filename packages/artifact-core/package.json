@@ -26,7 +26,7 @@
   "dependencies": {
     "@npmcli/agent": "5.0.2",
     "ini": "7.0.0",
-    "pacote": "22.0.1",
+    "pacote": "22.0.2",
     "semver": "7.8.6",
     "smol-toml": "1.9.1",
     "yaml": "2.9.1"
