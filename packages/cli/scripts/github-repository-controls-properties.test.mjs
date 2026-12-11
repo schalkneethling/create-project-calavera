@@ -32,6 +32,7 @@ const TRIMMED_WHITESPACE = [
 
 const namePart = fc.string({ unit: fc.constantFrom(...NAME_CHARACTERS), minLength: 1 });
 const whitespace = fc.string({ unit: fc.constantFrom(...TRIMMED_WHITESPACE) });
+const innerWhitespace = fc.string({ unit: fc.constantFrom(...TRIMMED_WHITESPACE), minLength: 1 });
 const ownerAndName = fc.tuple(namePart, namePart).map(([owner, name]) => `${owner}/${name}`);
 
 /** @param {string} repository */
@@ -76,6 +77,14 @@ test("an owner or name that is empty, or holds a character outside the allowed s
     namePart.map((owner) => `${owner}/`),
     fc.tuple(outside, namePart).map(([owner, name]) => `${owner}/${name}`),
     fc.tuple(namePart, outside).map(([owner, name]) => `${owner}/${name}`),
+    // Whitespace beside the slash. `outside` cannot produce it, because trimming a part removes the
+    // whitespace that would make it invalid, and the core trims only the whole value.
+    fc
+      .tuple(namePart, innerWhitespace, namePart)
+      .map(([owner, space, name]) => `${owner}${space}/${name}`),
+    fc
+      .tuple(namePart, innerWhitespace, namePart)
+      .map(([owner, space, name]) => `${owner}/${space}${name}`),
   );
   fc.assert(
     fc.property(broken, (repository) => {
