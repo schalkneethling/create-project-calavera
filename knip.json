@@ -3,5 +3,10 @@
   "ignore": ["packages/artifacts/*/payload/**", "packages/cli/fixtures/**"],
   "ignoreBinaries": ["mkfifo", "uv", "uvx"],
   "ignoreDependencies": ["fledgling", "vite-plus"],
-  "ignoreExportsUsedInFile": true
+  "ignoreExportsUsedInFile": true,
+  "workspaces": {
+    ".": {
+      "entry": ["bombadil/*.spec.ts"]
+    }
+  }
 }
