@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 
-import { parseRunnerArgs, previewUrl } from "./bombadil.mjs";
+import { descendantProcesses, isRunning, parseRunnerArgs, previewUrl } from "./bombadil.mjs";
 
 test("parseRunnerArgs defaults the time limit to two minutes", () => {
   assert.deepEqual(parseRunnerArgs(["composer"]), { appName: "composer", timeLimit: "2m" });
@@ -56,4 +59,22 @@ test("parseRunnerArgs refuses a zero time limit, which Bombadil rejects only aft
   assert.throws(() => parseRunnerArgs(["composer", "--time-limit", "0s"]), /greater than zero/);
   assert.throws(() => parseRunnerArgs(["composer", "--time-limit", "00m"]), /greater than zero/);
   assert.equal(parseRunnerArgs(["composer", "--time-limit", "10s"]).timeLimit, "10s");
+});
+
+test("descendantProcesses lists grandchildren with their command lines, and isRunning follows them", async (t) => {
+  const shell = spawn("sh", ["-c", "sleep 30 & wait"], { stdio: "ignore" });
+  t.after(() => shell.kill("SIGKILL"));
+  /** @type {{ pid: number, command: string } | undefined} */
+  let sleeper;
+  for (let attempt = 0; attempt < 50 && sleeper === undefined; attempt += 1) {
+    await delay(20);
+    sleeper = descendantProcesses(process.pid).find(({ command }) => command === "sleep 30");
+  }
+  assert.ok(sleeper, "the grandchild sleep process is listed");
+  assert.ok(descendantProcesses(process.pid).some(({ pid }) => pid === shell.pid));
+  assert.equal(isRunning(sleeper.pid), true);
+
+  process.kill(sleeper.pid, "SIGKILL");
+  await once(shell, "exit");
+  assert.equal(isRunning(sleeper.pid), false);
 });

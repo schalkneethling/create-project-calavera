@@ -30,25 +30,28 @@ const danglingIdReferences = extract((state) => {
 export const noDanglingIdReferences = always(() => danglingIdReferences.current.length === 0);
 
 /**
- * For each populated tablist: how many tabs are selected, and whether exactly
- * the panel the selected tab controls is visible.
+ * For each populated tablist: how many tabs are selected, whether every tab
+ * references an existing tab panel, and which of those panels are visible.
  */
 const tablists = extract((state) =>
   [...state.document.querySelectorAll('[role="tablist"]')]
     .map((tablist) => {
       const tabs = [...tablist.querySelectorAll('[role="tab"]')];
       const selected = tabs.filter((tab) => tab.getAttribute("aria-selected") === "true");
-      const panels = tabs
-        .map((tab) => state.document.getElementById(tab.getAttribute("aria-controls") ?? ""))
-        .filter((panel): panel is HTMLElement => panel instanceof HTMLElement);
-      const visiblePanels = panels.filter((panel) => !panel.hidden).map((panel) => panel.id);
+      const panels = tabs.map((tab) =>
+        state.document.getElementById(tab.getAttribute("aria-controls") ?? ""),
+      );
+      const existingPanels = panels.filter(
+        (panel): panel is HTMLElement =>
+          panel instanceof HTMLElement && panel.getAttribute("role") === "tabpanel",
+      );
       return {
         label: tablist.getAttribute("aria-label") ?? "",
         tabCount: tabs.length,
         selectedCount: selected.length,
-        controlsPanels: panels.length > 0,
+        everyTabControlsAPanel: existingPanels.length === tabs.length,
         selectedPanel: selected[0]?.getAttribute("aria-controls") ?? null,
-        visiblePanels,
+        visiblePanels: existingPanels.filter((panel) => !panel.hidden).map((panel) => panel.id),
       };
     })
     .filter((tablist) => tablist.tabCount > 0),
@@ -58,11 +61,17 @@ export const tablistsSelectExactlyOneTab = always(() =>
   tablists.current.every((tablist) => tablist.selectedCount === 1),
 );
 
+/**
+ * A tab without aria-controls has no dangling reference to report, so this
+ * property catches a removed or misdirected reference.
+ */
+export const tabsControlExistingPanels = always(() =>
+  tablists.current.every((tablist) => tablist.everyTabControlsAPanel),
+);
+
 export const tabpanelVisibilityFollowsSelection = always(() =>
-  tablists.current
-    .filter((tablist) => tablist.controlsPanels)
-    .every(
-      (tablist) =>
-        tablist.visiblePanels.length === 1 && tablist.visiblePanels[0] === tablist.selectedPanel,
-    ),
+  tablists.current.every(
+    (tablist) =>
+      tablist.visiblePanels.length === 1 && tablist.visiblePanels[0] === tablist.selectedPanel,
+  ),
 );

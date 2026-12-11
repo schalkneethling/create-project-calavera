@@ -25,6 +25,7 @@
     "test:mutation": "stryker run",
     "test:explore:composer": "node scripts/bombadil.mjs composer",
     "test:explore:baseline-explorer": "node scripts/bombadil.mjs baseline-explorer",
+    "test:explore:shutdown": "node --test scripts/bombadil-shutdown.test.mjs",
     "plugins:validate": "node scripts/validate-plugins.mjs npx --yes --ignore-scripts=false @anthropic-ai/claude-code@2.1.301",
     "skills:discovery:check": "node scripts/check-skills-discovery.mjs",
     "typecheck": "tsc --noEmit",
