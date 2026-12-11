@@ -297,7 +297,7 @@ async function main() {
       url,
       app.spec,
     ]);
-    // WORKAROUND(@antithesishq/bombadil): on SIGTERM the binary exits and leaves Chrome running; on SIGINT it closes Chrome and prints the reproduce command | remove-when: Bombadil closes Chrome on SIGTERM
+    // WORKAROUND(@antithesishq/bombadil): on SIGTERM the binary exits and leaves Chrome running; on SIGINT it closes Chrome and prints the reproduce command | upstream: https://github.com/antithesishq/bombadil/issues/551 | remove-when: Bombadil closes Chrome on SIGTERM
     children.set(bombadil, "SIGINT");
     return await exitCode(bombadil);
   } catch (error) {
