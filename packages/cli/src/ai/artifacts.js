@@ -172,6 +172,18 @@ async function planCodeRabbitSkillConfig(previousRecord) {
     throw new Error(`Cannot update ${CODE_RABBIT_CONFIG_PATH}: reviews must be a mapping.`);
   }
 
+  if (
+    reviews.get("path_filters", true) === undefined &&
+    CODE_RABBIT_SKILL_FILTERS.every((filter) => previousRecord.added.includes(filter))
+  ) {
+    // #1408: the project removed the list, and with it every filter Calavera added, so apply adds
+    // none and creates no list. The merge key check below is for a list apply would create.
+    const record = nextCodeRabbitFilterRecord(previousRecord, new Set(), []);
+    const leftOutFilters = record.removed.filter(
+      (filter) => !previousRecord.removed.includes(filter),
+    );
+    return { type: "unchanged", record, leftOutFilters };
+  }
   if (reviews.get("path_filters", true) === undefined) {
     // A local `path_filters` list would replace the list that `<<` merges in.
     // `yaml` exports no merge-key check, so this mirrors the test in its merge
@@ -226,9 +238,10 @@ async function planCodeRabbitSkillConfig(previousRecord) {
       `Cannot update ${CODE_RABBIT_CONFIG_PATH}: ${anchored.label}, which starts at line ${line}, column ${col}, has an anchor, so its aliases would change too. Add these to reviews.path_filters yourself, then run apply again: ${missingFilters.join(", ")}`,
     );
   }
-  // A file that already holds every filter is left as it is, because writing it again would
-  // change text the person wrote, such as mixed line endings or spacing (#1083). A new `reviews`
-  // or `path_filters` holds no filters, so it never reaches this return.
+  // A file that already holds every filter, apart from those the project removed (#1408), is left
+  // as it is, because writing it again would change text the person wrote, such as mixed line
+  // endings or spacing (#1083). A new `reviews` or `path_filters` is created only when apply adds
+  // a filter, so it never reaches this return.
   if (missingFilters.length === 0) return { type: "unchanged", record, leftOutFilters };
 
   // `parseDocument` accepts an alias whose anchor is missing or comes later, but `toString`

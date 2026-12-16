@@ -3965,12 +3965,26 @@ async function applyRecipeHere(
   const wiringPlan = await planWiring(artifactPlan.sources).catch(async (error) => {
     throw await errorAfterCleanups(error, [artifactPlan.dispose]);
   });
+  // #1408: an auto-install that committed has already written .coderabbit.yaml and the state with
+  // its record of the filters it added, so apply plans the file from that record. The state read
+  // before the install lacks it, and apply would write that state over the install's record.
+  const aiPreviousState =
+    !applyOptions.dryRun && artifactPlan.installed.length > 0
+      ? withCodeRabbitFilters(
+          previousState,
+          (
+            await readStateIfPresent().catch(async (error) => {
+              throw await errorAfterCleanups(error, [artifactPlan.dispose]);
+            })
+          ).codeRabbitFilters ?? { added: [], removed: [] },
+        )
+      : previousState;
   // #838: the AI result is planned without writing, so the state, which records it, is formatted
   // before any artifact output is copied. The outputs are copied after that, below.
   const aiResult = await buildAiApplyResult(
     recipe,
     { dryRun: true },
-    previousState,
+    aiPreviousState,
     artifactPlan.sources,
   ).catch(async (error) => {
     throw await errorAfterCleanups(error, [artifactPlan.dispose]);
@@ -4125,7 +4139,7 @@ async function applyRecipeHere(
       // project during planning, and is copied into place only now, after the last planning step,
       // as the first write apply makes after the auto-install.
       await artifactPlan.restore();
-      await buildAiApplyResult(recipe, applyOptions, previousState, artifactPlan.sources);
+      await buildAiApplyResult(recipe, applyOptions, aiPreviousState, artifactPlan.sources);
     }
   } catch (error) {
     // #988: a failed cleanup is reported with the failure that stopped apply, not in its place.

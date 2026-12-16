@@ -6,7 +6,7 @@
 // `artifacts install`, which resolves from a registry, runs in process against a stub.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ import { artifactForId } from "@schalkneethling/calavera-artifact-core";
 import { hashArtifactPayload } from "@schalkneethling/calavera-artifact-core/registry";
 
 import { runArtifactCommand } from "../src/artifact-lifecycle.js";
+import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
 import { createTemporaryFixture } from "./vite-plus-fixtures.mjs";
@@ -393,4 +394,98 @@ test("apply writes no record when the project's file already holds every filter"
   await succeed(fixture.root, apply);
 
   assert.equal(Object.hasOwn(await readState(fixture.root), "codeRabbitFilters"), false);
+});
+
+test("an apply that installs the skill first keeps the record the install wrote", async () => {
+  // Review of #1408: apply read the state before its automatic install committed the record, then
+  // wrote the state from that earlier read, so the record was lost and the filter came back.
+  await using fixture = await createTemporaryFixture("coderabbit-removed-filter-auto-install", {
+    "package.json": json({ name: "coderabbit-removed-filter-auto-install" }),
+    [CONFIG]: PROJECT_CONFIG,
+  });
+  const recipe = buildRecipe("minimal", [], "npm", [{ id: SKILL_ID }]);
+  const options = { json: true, noInstall: true, assumeYes: true };
+  const registry = () => stubRegistry(new Map([[SKILL_ID, "1.0.0"]]));
+  const originalDirectory = process.cwd();
+  process.chdir(fixture.root);
+
+  try {
+    await applyRecipeObject(recipe, options, registry());
+    assert.deepEqual((await readState(fixture.root)).codeRabbitFilters, {
+      added: ADDED,
+      removed: [],
+    });
+    await removeFilter(fixture.root, REMOVED);
+    const edited = await readConfig(fixture.root);
+
+    const result = await applyRecipeObject(recipe, options, registry());
+
+    assert.deepEqual(configChange(result), {
+      type: "unchanged",
+      path: CONFIG,
+      ownership: "project",
+      leftOutFilters: [REMOVED],
+    });
+    assert.equal(await readConfig(fixture.root), edited);
+  } finally {
+    process.chdir(originalDirectory);
+  }
+});
+
+test("a project that removed the whole list under a merge key keeps it removed, without the merge key refusal", async () => {
+  // A `reviews` mapping with a `<<` merge key and its own list: apply adds every filter to it.
+  const merged =
+    'defaults: &d\n  profile: chill\nreviews:\n  <<: *d\n  path_filters:\n    - "src/**"\n';
+  await using fixture = await project(merged);
+  await succeed(fixture.root, apply);
+  // The project then removes the list, and so every filter Calavera added.
+  const withoutList = "defaults: &d\n  profile: chill\nreviews:\n  <<: *d\n";
+  await writeFile(join(fixture.root, CONFIG), withoutList);
+
+  const output = await succeed(fixture.root, apply);
+
+  assert.equal(await readConfig(fixture.root), withoutList);
+  assert.ok(output.includes(`  Unchanged ${CONFIG}\n`), output);
+  assert.deepEqual((await readState(fixture.root)).codeRabbitFilters.removed, [
+    ...ADDED,
+    "!pnpm-lock.yaml",
+  ]);
+});
+
+test("a run that plans no .coderabbit.yaml keeps the record last, so the next run writes the same state", async () => {
+  await using fixture = await project();
+  await succeed(fixture.root, apply);
+  // A state from before ADR-0025 has no packageScripts, which the next apply appends.
+  const { packageScripts: _scripts, ...state } = await readState(fixture.root);
+  await writeFile(join(fixture.root, STATE), json(state));
+  await writeFile(
+    join(fixture.root, "calavera.config.json"),
+    json(buildRecipe("minimal", [], "npm")),
+  );
+
+  await succeed(fixture.root, apply);
+  const first = await readFile(join(fixture.root, STATE), "utf8");
+  await succeed(fixture.root, apply);
+
+  assert.equal(await readFile(join(fixture.root, STATE), "utf8"), first);
+  assert.equal(Object.keys(JSON.parse(first)).at(-1), "codeRabbitFilters");
+});
+
+test("a project that deletes .coderabbit.yaml gets the whole file again, and the record keeps what was added", async () => {
+  await using fixture = await project();
+  await succeed(fixture.root, apply);
+  await removeFilter(fixture.root, REMOVED);
+  await succeed(fixture.root, apply);
+  await rm(join(fixture.root, CONFIG));
+
+  const output = await succeed(fixture.root, apply);
+
+  // The file Calavera creates whole holds every filter, so none is left out or named.
+  assert.ok(output.includes(`  Wrote ${CONFIG}\n`), output);
+  assert.equal(occurrences(output, "Left out"), 0, output);
+  assert.ok((await readConfig(fixture.root)).includes(`- "${REMOVED}"`));
+  assert.deepEqual((await readState(fixture.root)).codeRabbitFilters, {
+    added: ADDED,
+    removed: [],
+  });
 });

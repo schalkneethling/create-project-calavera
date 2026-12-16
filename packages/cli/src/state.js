@@ -286,8 +286,9 @@ function normalizeCodeRabbitFilters(value) {
 
 /**
  * `state` with the record of the filters Calavera added to `.coderabbit.yaml` after a run (#1408),
- * written last. An undefined record means the run planned no `.coderabbit.yaml`, so the earlier
- * record stays as it is; a record with nothing added is left out.
+ * written last, where `normalizeState` reads it, so a run that changes nothing keeps the key order.
+ * An undefined record means the run planned no `.coderabbit.yaml`, so the earlier record stays as
+ * it is, moved last; a record with nothing added is left out.
  *
  * @template {CalaveraState} State
  * @param {State} state
@@ -295,10 +296,11 @@ function normalizeCodeRabbitFilters(value) {
  * @returns {State}
  */
 export function withCodeRabbitFilters(state, record) {
-  if (record === undefined) return state;
-  const { codeRabbitFilters: _previous, ...rest } = state;
+  const { codeRabbitFilters: previous, ...rest } = state;
+  const next = record ?? previous;
+  if (next === undefined) return state;
   return /** @type {State} */ (
-    record.added.length === 0 ? rest : { ...rest, codeRabbitFilters: record }
+    next.added.length === 0 ? rest : { ...rest, codeRabbitFilters: next }
   );
 }
 
