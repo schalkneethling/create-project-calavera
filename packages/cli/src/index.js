@@ -3597,7 +3597,13 @@ async function applyRecipeHere(
   // recipe, before every refusal below, before the state is read, because the rollback restores
   // the state, and before the plan check, because it restores the lock the plan records. A dry run
   // still refuses a pending transaction instead, when it prepares the artifact sources.
-  if (!applyOptions.dryRun) rollback.report = await recoverArtifactTransaction();
+  if (!applyOptions.dryRun) {
+    rollback.report = await recoverArtifactTransaction();
+    // #1434: the rollback can put a symbolic link back at the state file, such as one a cloned
+    // repository's journal names as a backup, after applyRecipeObject checked it, so the state file
+    // is checked again before anything reads or writes it.
+    await refuseFileLinksOutsideProject([STATE_FILE]);
+  }
   // A recipe that cannot apply in this directory stops before anyone is asked for an input value.
   // These checks read only the selections and the package manager, which inputs do not change.
   const integrations = resolveRecipeIntegrations(recipeInput);

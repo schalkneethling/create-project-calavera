@@ -1253,7 +1253,7 @@ this check.
 They also stop, as `--init` does, when `.calavera/state.json` is a symbolic link
 that leads outside the project, or a link to a missing file outside the project
 that writing would create. A `.calavera/state.json` link whose target is inside
-the project is followed, so the state is written to that target.
+the project is not refused.
 `--init`, `agent-init`, and `bootstrap` stop before they write anything, with or
 without `--dry-run`, when `.agents`, `.agents/skills`, `.agents/skills/calavera`,
 `.agents/calavera`, or `.calavera` is a symbolic link, because those are the

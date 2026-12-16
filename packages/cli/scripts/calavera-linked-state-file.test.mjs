@@ -251,3 +251,49 @@ test("clean follows a .calavera/state.json link whose target is inside the proje
     assert.deepEqual((await linkedState(project)).managedFiles, []);
   });
 });
+
+// Review of the #1434 pull request: apply rolls back an interrupted artifact transaction after its
+// first check, and the rollback moves each backup the journal names into place. A journal that a
+// cloned repository carries can name a backup that is a symbolic link leading outside the project,
+// so apply checks the state file again after the rollback, before it reads or writes the state.
+test("apply refuses a .calavera/state.json link that the transaction rollback puts in place", async () => {
+  const project = await realpath(await mkdtemp(join(tmpdir(), "calavera-state-link-journal-")));
+  const outside = await realpath(await mkdtemp(join(tmpdir(), "calavera-state-link-outside-")));
+  const target = join(outside, "state.json");
+  const transactionRoot = ".calavera/.transactions/1-1";
+  try {
+    await writeFile(join(project, "package.json"), '{ "name": "state-link-probe" }\n');
+    await writeFile(join(project, "calavera.config.json"), `${JSON.stringify(RECIPE, null, 2)}\n`);
+    await writeFile(join(outside, "kept.txt"), "kept\n");
+    await mkdir(join(project, transactionRoot, "backups"), { recursive: true });
+    await symlink(target, join(project, transactionRoot, "backups", "0"));
+    await writeFile(
+      join(project, ".calavera", "artifact-transaction.json"),
+      `${JSON.stringify({
+        schemaVersion: 1,
+        transactionRoot,
+        operations: [
+          {
+            staged: `${transactionRoot}/staged/0`,
+            target: LINK,
+            backup: `${transactionRoot}/backups/0`,
+            hadTarget: true,
+          },
+        ],
+        createdFolders: [],
+      })}\n`,
+    );
+    const outsideBefore = await snapshotDirectory(outside);
+
+    assertRefused(
+      await runCli(project, ["apply", "--yes", "--no-install"]),
+      refusal(target, { missing: true }),
+    );
+
+    assert.ok((await lstat(join(project, LINK))).isSymbolicLink(), "the rollback did not run");
+    assert.deepEqual(await snapshotDirectory(outside), outsideBefore);
+  } finally {
+    await rm(project, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
