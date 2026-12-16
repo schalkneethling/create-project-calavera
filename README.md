@@ -600,8 +600,9 @@ no page to explore, but it does not stop, because a Vite config can name another
 
 Bombadil runs on macOS on Apple silicon and on Linux on x64 and arm64, and drives the Chrome
 installed on the machine. The dry run says so before apply. It does not stop on another platform,
-because a recipe applied there can still run on a Linux CI machine or a colleague's Mac, but on
-Windows or macOS on Intel `test:explore` stops with "bombadil: unsupported platform".
+because a recipe applied there can still run on a Linux CI machine or a colleague's Mac. On any
+other platform, such as Windows or macOS on Intel, `test:explore` stops with
+"bombadil: unsupported platform" before it builds anything.
 
 The integration is `experimental`, because Bombadil is before 1.0 and its specification API may
 change between minor versions (ADR-0027, Decision 6).

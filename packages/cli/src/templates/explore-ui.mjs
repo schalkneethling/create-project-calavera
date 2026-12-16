@@ -38,7 +38,14 @@ const PREVIEW_TIMEOUT_MILLIS = 30_000;
 /** How long processes may take to exit after their stop signal before they receive SIGKILL. */
 const SHUTDOWN_GRACE_MILLIS = 10_000;
 
-const usage = "Usage: node scripts/explore-ui.mjs [--time-limit 2m]";
+const usage = "Usage: vp run test:explore [--time-limit 2m]";
+
+/**
+ * The `platform-arch` pairs that @antithesishq/bombadil 0.8.1 ships a binary for, the keys of
+ * its bin/bombadil.js. The runner checks them before it builds, so another platform does not wait
+ * for a build that Bombadil cannot explore.
+ */
+export const SUPPORTED_PLATFORMS = Object.freeze(["darwin-arm64", "linux-x64", "linux-arm64"]);
 
 /**
  * Validates the arguments before anything is built. Throws with the usage line for an unknown
@@ -160,13 +167,13 @@ function exitCode(child) {
 
 /**
  * Lists every process below `rootPid`, with its command line, from `ps`, which macOS and Linux,
- * the platforms Bombadil supports, both provide. Chrome starts its own process group below
- * Bombadil, so signaling the runner's children does not reach it, and once a parent exits, its
- * children no longer show as descendants. Take this list before signaling.
+ * the platforms Bombadil supports, provide. Chrome starts its own process group below Bombadil,
+ * so signaling the runner's children does not reach it, and once a parent exits, its children no
+ * longer show as descendants. Take this list before signaling.
  *
  * @param {number} rootPid
  */
-function descendantProcesses(rootPid) {
+export function descendantProcesses(rootPid) {
   const output = execFileSync("ps", ["-A", "-o", "pid=,ppid=,args="], { encoding: "utf8" });
   /** @type {Map<number, { pid: number, command: string }[]>} */
   const children = new Map();
@@ -190,7 +197,7 @@ function descendantProcesses(rootPid) {
 }
 
 /** @param {number} pid */
-function isRunning(pid) {
+export function isRunning(pid) {
   try {
     process.kill(pid, 0);
     return true;
@@ -201,7 +208,8 @@ function isRunning(pid) {
 }
 
 /**
- * Sends a signal to a process or process group, ignoring one that has already exited.
+ * Sends a signal to a process or process group, ignoring one that has already exited (ESRCH) or
+ * that belongs to another user (EPERM), so stopping the rest is never cut short.
  *
  * @param {number} pid A process ID, or a negative process group ID.
  * @param {NodeJS.Signals} signal
@@ -210,7 +218,8 @@ function sendSignal(pid, signal) {
   try {
     process.kill(pid, signal);
   } catch (error) {
-    if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ESRCH") throw error;
+    const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+    if (code !== "ESRCH" && code !== "EPERM") throw error;
   }
 }
 
@@ -239,9 +248,17 @@ async function waitForExit(processes, millis) {
  *   the signal that stops it.
  */
 async function stopAll(children) {
-  const processes = descendantProcesses(process.pid).filter(
-    ({ command }) => !/^ps\b/.test(command),
-  );
+  /** @type {{ pid: number, command: string }[]} */
+  let processes = [];
+  try {
+    processes = descendantProcesses(process.pid).filter(({ command }) => !/^ps\b/.test(command));
+  } catch (error) {
+    // Without `ps`, as in a slim container image, the process groups still receive their stop
+    // signal; only the wait for Chrome and the SIGKILL fallback are lost.
+    process.stderr.write(
+      `Could not list the processes to stop, so the runner does not wait for them: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+  }
   for (const [child, stopSignal] of children) {
     if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
       sendSignal(-child.pid, stopSignal);
@@ -262,6 +279,13 @@ async function main() {
     options = parseRunnerArgs(process.argv.slice(2));
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+  const platform = `${process.platform}-${process.arch}`;
+  if (!SUPPORTED_PLATFORMS.includes(platform)) {
+    process.stderr.write(
+      `bombadil: unsupported platform ${platform}. Bombadil runs on ${SUPPORTED_PLATFORMS.join(", ")}.\n`,
+    );
     return 1;
   }
 

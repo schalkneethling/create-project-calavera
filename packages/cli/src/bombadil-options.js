@@ -1,7 +1,7 @@
 // @ts-check
 // The bombadil integration (ADR-0027): the dry-run findings that tell the person, before apply,
 // where Bombadil runs and whether the project has a page to explore.
-import { lstat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { platformLabels } from "./catalog.js";
@@ -14,7 +14,7 @@ const sentenceList = new Intl.ListFormat("en", { type: "conjunction" });
 /** @param {string} path */
 async function isFile(path) {
   try {
-    return (await lstat(path)).isFile();
+    return (await stat(path)).isFile();
   } catch {
     return false;
   }

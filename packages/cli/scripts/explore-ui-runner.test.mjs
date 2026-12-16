@@ -6,12 +6,20 @@
 // without a build, a server, or Chrome.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { parseRunnerArgs, previewUrl } from "../src/templates/explore-ui.mjs";
+import { integrationCatalog } from "../src/catalog.js";
+import {
+  descendantProcesses,
+  isRunning as runnerIsRunning,
+  parseRunnerArgs,
+  previewUrl,
+  SUPPORTED_PLATFORMS,
+} from "../src/templates/explore-ui.mjs";
 import { createTemporaryFixture } from "./vite-plus-fixtures.mjs";
 
 const template = new URL("../src/templates/explore-ui.mjs", import.meta.url);
@@ -45,7 +53,7 @@ test("parseRunnerArgs rejects an unknown flag and a positional argument, with th
   for (const argv of [["--headed"], ["composer"], ["--time-limit"]]) {
     assert.throws(
       () => parseRunnerArgs(argv),
-      /Usage: node scripts\/explore-ui\.mjs \[--time-limit 2m\]/,
+      /Usage: vp run test:explore \[--time-limit 2m\]/,
       argv.join(" "),
     );
   }
@@ -101,8 +109,9 @@ const { appendFileSync } = require("node:fs");
 const argv = process.argv.slice(2);
 appendFileSync(process.env.VP_STUB_LOG, JSON.stringify({ argv, cwd: process.cwd(), pid: process.pid }) + "\\n");
 if (argv[0] === "build") {
-  process.exit(Number(process.env.VP_STUB_BUILD_EXIT ?? "0"));
-}
+  if (process.env.VP_STUB_BUILD_HANG === "1") setInterval(() => {}, 60_000);
+  else process.exit(Number(process.env.VP_STUB_BUILD_EXIT ?? "0"));
+} else
 if (argv[0] === "preview") {
   process.stdout.write(process.env.VP_STUB_PREVIEW_LINE ?? "");
   if (process.env.VP_STUB_PREVIEW_EXIT !== undefined) {
@@ -117,11 +126,18 @@ if (argv[0] === "preview") {
 /**
  * The stand-in for the Bombadil bin. It records its argv, working directory, and process ID as one
  * JSON line in BOMBADIL_STUB_LOG, then exits with BOMBADIL_STUB_EXIT, or keeps running until a
- * signal ends it when BOMBADIL_STUB_HANG is set.
+ * signal ends it when BOMBADIL_STUB_HANG is set. It records each SIGINT or SIGTERM it receives
+ * as a line { signal } before it exits.
  */
 const bombadilStub = `#!/usr/bin/env node
 const { appendFileSync } = require("node:fs");
 appendFileSync(process.env.BOMBADIL_STUB_LOG, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), pid: process.pid }) + "\\n");
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    appendFileSync(process.env.BOMBADIL_STUB_LOG, JSON.stringify({ signal }) + "\\n");
+    process.exit(1);
+  });
+}
 if (process.env.BOMBADIL_STUB_HANG === "1") {
   setInterval(() => {}, 60_000);
 } else {
@@ -338,7 +354,97 @@ test("SIGTERM during exploration stops Bombadil and the preview server, then exi
   const { code, stderr } = await runner.done;
 
   assert.equal(code, 143, stderr);
-  const [bombadil] = await readLog(project.bombadilLog);
+  const [bombadil, ...signals] = await readLog(project.bombadilLog);
   assert.equal(isRunning(bombadil.pid), false, "Bombadil is still running");
+  // SIGINT, not SIGTERM: the template's WORKAROUND for Bombadil leaving Chrome running on SIGTERM.
+  assert.deepEqual(signals, [{ signal: "SIGINT" }]);
   await assertPreviewStopped(project);
+});
+
+/**
+ * Waits until `path` records at least one invocation.
+ *
+ * @param {string} path
+ * @param {string} name
+ */
+async function waitForStart(path, name) {
+  const deadline = Date.now() + 20_000;
+  while ((await readLog(path)).length === 0) {
+    assert.ok(Date.now() < deadline, `${name} did not start within 20 seconds`);
+    await delay(50);
+  }
+}
+
+test("Ctrl+C during exploration sends Bombadil SIGINT, stops the preview server, and exits with 130", async () => {
+  await using project = await runnerProject();
+  const runner = startRunner(project, [], { BOMBADIL_STUB_HANG: "1" });
+
+  await waitForStart(project.bombadilLog, "Bombadil");
+  runner.child.kill("SIGINT");
+  const { code, stderr } = await runner.done;
+
+  assert.equal(code, 130, stderr);
+  const [, ...signals] = await readLog(project.bombadilLog);
+  assert.deepEqual(signals, [{ signal: "SIGINT" }]);
+  await assertPreviewStopped(project);
+});
+
+test("Ctrl+C during the build stops the build, starts nothing else, and exits with 130", async () => {
+  await using project = await runnerProject();
+  const runner = startRunner(project, [], { VP_STUB_BUILD_HANG: "1" });
+
+  await waitForStart(project.vpLog, "vp build");
+  runner.child.kill("SIGINT");
+  const { code, stderr } = await runner.done;
+
+  assert.equal(code, 130, stderr);
+  const calls = await readLog(project.vpLog);
+  assert.deepEqual(
+    calls.map(({ argv }) => argv),
+    [["build"]],
+  );
+  assert.equal(isRunning(calls[0].pid), false, "vp build is still running");
+  assert.deepEqual(await readLog(project.bombadilLog), []);
+});
+
+test("on a platform Bombadil has no binary for, the run stops with code 1 before anything is built", async () => {
+  await using project = await runnerProject();
+  // Node.js reads NODE_OPTIONS in the runner's own process, so the runner sees macOS on Intel.
+  const preload = `data:text/javascript,${encodeURIComponent('Object.defineProperty(process, "platform", { value: "darwin" }); Object.defineProperty(process, "arch", { value: "x64" });')}`;
+
+  const { code, stderr } = await startRunner(project, [], {
+    NODE_OPTIONS: `--import=${preload}`,
+  }).done;
+
+  assert.equal(code, 1);
+  assert.match(
+    stderr,
+    /^bombadil: unsupported platform darwin-x64\. Bombadil runs on darwin-arm64, linux-x64, linux-arm64\.$/m,
+  );
+  assert.deepEqual(await readLog(project.vpLog), []);
+});
+
+test("the runner checks the platforms the catalog entry lists", () => {
+  assert.deepEqual(
+    [...SUPPORTED_PLATFORMS],
+    integrationCatalog.find(({ id }) => id === "bombadil")?.platforms,
+  );
+});
+
+test("descendantProcesses lists grandchildren with their command lines, and isRunning follows them", async (t) => {
+  const shell = spawn("sh", ["-c", "sleep 30 & wait"], { stdio: "ignore" });
+  t.after(() => shell.kill("SIGKILL"));
+  /** @type {{ pid: number, command: string } | undefined} */
+  let sleeper;
+  for (let attempt = 0; attempt < 50 && sleeper === undefined; attempt += 1) {
+    await delay(20);
+    sleeper = descendantProcesses(process.pid).find(({ command }) => command === "sleep 30");
+  }
+  assert.ok(sleeper, "the grandchild sleep process is listed");
+  assert.ok(descendantProcesses(process.pid).some(({ pid }) => pid === shell.pid));
+  assert.equal(runnerIsRunning(sleeper.pid), true);
+
+  process.kill(sleeper.pid, "SIGKILL");
+  await once(shell, "exit");
+  assert.equal(runnerIsRunning(sleeper.pid), false);
 });

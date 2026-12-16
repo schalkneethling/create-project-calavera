@@ -7,9 +7,8 @@ export const integrationStatusLabels = Object.freeze({
 });
 
 /**
- * The name the dry run, the Composer, and the MCP descriptions give each Node.js `platform-arch`
- * pair an integration's `platforms` lists (ADR-0027 Decision 5). The keys are the values of
- * `${process.platform}-${process.arch}`.
+ * The name the dry run gives each Node.js `platform-arch` pair an integration's `platforms` lists
+ * (ADR-0027 Decision 5). The keys are the values of `${process.platform}-${process.arch}`.
  */
 export const platformLabels = Object.freeze({
   "darwin-arm64": "macOS on Apple silicon",
