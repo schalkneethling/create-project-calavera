@@ -3548,6 +3548,10 @@ async function planAndApplyRecipe(
   // choice, because apply-at-ancestor runs this function again in the ancestor's directory, and
   // before the artifact transaction lock below, which lies in `.calavera` too (#611).
   await refuseLinkedArtifactFolders([dirname(STATE_FILE)]);
+  // #1434 (follows from #1239 and #1193): apply writes the state file through a link there, so a
+  // link that leads outside the project stops every run, a dry run as well, with the bootstrap's
+  // check and message. A link whose target stays inside the project is followed.
+  await refuseFileLinksOutsideProject([STATE_FILE]);
   const applyHere = () =>
     applyRecipeHere(
       recipeInput,
@@ -7280,6 +7284,9 @@ async function clean(options) {
   // #1258: clean rewrites the state file, so a linked `.calavera` stops every run, a dry run as
   // well, before clean reads the state through the link or removes the plan there.
   await refuseLinkedArtifactFolders([dirname(STATE_FILE)]);
+  // #1434: clean rewrites the state file through a link there, so a link that leads outside the
+  // project stops every run before clean reads the state through it, as apply's check does.
+  await refuseFileLinksOutsideProject([STATE_FILE]);
   /** @type {{ cancelled?: boolean }} */
   const outcome = {};
   const result = await cleanManagedItems(options, outcome);
