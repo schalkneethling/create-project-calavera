@@ -36,11 +36,11 @@ Weaker rules, such as "the result is never empty" or "the function never throws"
 
 A generator, which fast-check calls an arbitrary, decides which inputs a property sees. A property can only find a bug that its generator reaches, and a generator that rarely reaches it passes most runs.
 
-Know what the default produces. `fc.string()` produces printable ASCII only, because its default `unit` is `"grapheme-ascii"`. `fc.string({ unit: "binary" })` produces any code point, which sounds stronger, but it almost never produces ASCII: in 10,000 samples, none held any of the characters `!'()~`, while 2,224 samples from `fc.string()` did. A property for a query string encoder that used only `unit: "binary"` caught a broken encoder in 1 of 20 runs. Mixing both, with `fc.oneof(fc.string(), fc.string({ unit: "binary" }))`, caught it in 20 of 20.
+Know what the default produces. `fc.string()` produces printable ASCII only, because its default `unit` is `"grapheme-ascii"`. `fc.string({ unit: "binary" })` produces any code point, which sounds stronger, but it almost never produces ASCII: in 10,000 samples, none held any of the characters `!'()~`, while about 2,200 samples from `fc.string()` did. A property for a query string encoder that used only `unit: "binary"` caught an encoder that leaves `!` unescaped in 1 of 20 runs, while `fc.string()` caught it in 20 of 20. Neither unit alone reaches both kinds of input, so the starter properties below mix them with `fc.oneof(fc.string(), fc.string({ unit: "binary" }))`, which also caught it in 20 of 20 and adds the code points beyond ASCII that `fc.string()` never produces.
 
-Build values from the allowed parts, so that only the rule under test can refuse them. A property that checked "a repository with more than one slash is refused" first joined random strings with slashes. Random parts nearly always held an empty part or a character outside the allowed set, which refused the value for another reason, so the property caught a parser that accepted `a/b/c` in only 2 of 20 runs. Building each part from the allowed characters, with `fc.string({ unit: fc.constantFrom(...ALLOWED), minLength: 1 })`, made it catch that parser every time.
+Build values from the allowed parts, so that only the rule under test can refuse them. A property that checked "a repository with more than one slash is refused" first joined random strings with slashes. Random parts nearly always held an empty part or a character outside the allowed set, which refused the value for another reason, so the property caught a parser that accepted `a/b/c` in only 2 of 20 runs. Building each part from the allowed characters, with `fc.string({ unit: fc.constantFrom(...ALLOWED), minLength: 1 })`, made it catch that parser in each of three runs.
 
-Measure a generator before you trust it. `fc.statistics` runs a generator and prints how often each label you assign occurs:
+Measure a generator before you trust it. `fc.statistics` runs a generator and prints how often each label you assign occurs. The percentages vary with the seed; one run printed:
 
 ```javascript
 import fc from "fast-check";
@@ -62,6 +62,8 @@ Before you trust a property, make it fail once, in two ways:
 
 1. **Break the code.** Introduce the bug the property claims to catch, such as removing one step of the encoding, and run the property several times. It should fail every run. If it fails only some runs, the generator rarely reaches the case.
 2. **Break the property.** Assert something false, such as an expected value without the encoding. It should fail on the first few cases. If it passes, the property is not checking what it claims, for example because the value it reads is always empty.
+
+Two mistakes make a property pass without checking anything, and this step catches both. Inside `fc.property`, assert with `expect` or `assert`, which throw on failure, or `return` a boolean: a predicate with a block body and no `return` returns `undefined`, which fast-check counts as a pass. With `fc.asyncProperty`, write `await fc.assert(...)` inside an `async` test, because `fc.assert` then returns a promise, and a test that does not await it finishes before the property fails.
 
 Then restore both, and confirm that the property passes again. Do this once for each property, and say in the pull request what you broke and what the property reported.
 
@@ -113,7 +115,7 @@ test("toQueryString matches URLSearchParams for any name and value pairs", () =>
 
 Checked in the scratch project: the property passes. With the `FORM_RESERVED` replacement removed from `encode`, it failed in 20 of 20 runs. With the expected value replaced by the unencoded pairs, it failed on the first case.
 
-`@fast-check/vitest` offers `test.prop`, which wraps Vitest's `test`. It fails under Bun, because the install leaves two copies of Vitest and `@fast-check/vitest` registers its tests with the copy that is not running. Plain `fast-check` imports no test runner, so it works under every package manager. Use `fc.assert` inside `test` unless the project already uses `@fast-check/vitest` and does not use Bun.
+`@fast-check/vitest` offers `test.prop`, which wraps Vitest's `test`. With `@fast-check/vitest` 0.6.1 and Bun 1.4.5, it fails under Bun, because the install leaves two copies of Vitest and `@fast-check/vitest` registers its tests with the copy that is not running. Plain `fast-check` imports no test runner, so it works under every package manager. Use `fc.assert` inside `test` unless the project already uses `@fast-check/vitest` and does not use Bun.
 
 ## Starter property for `node:test`
 
@@ -164,7 +166,7 @@ Read it from the top:
 
 - **`Property failed after 2 tests`**: the second generated input broke the rule.
 - **`seed`**: the starting point of the random generator for this run. Each run picks a new seed, so the next run generates different inputs.
-- **`path`**: the steps from the first failing input to the shrunk one. Together with the seed, it leads straight to the counterexample.
+- **`path`**: the index of the first failing input, then the shrinking steps from it to the counterexample. In `1:3:4:3`, the `1` is the second input, and the three steps after it match `Shrunk 3 time(s)`. Together with the seed, it leads straight to the counterexample.
 - **`Counterexample`**: the smallest input fast-check found that still fails, after shrinking. The outer array holds the property's arguments, so `[["","!"]]` is one pair with an empty name and the value `!`.
 - **`Caused by`**: the assertion inside the property, with the expected and actual values.
 
@@ -203,7 +205,7 @@ A separate script can also afford more runs. Pass `{ numRuns: 1000 }` or more as
 
 ## Bombadil: properties over a running page
 
-Bombadil drives Chrome through a built and served app, checks properties in every state it reaches, and stops at a time limit or at the first violation. Without a specification file, it checks four default properties: no uncaught exceptions, no unhandled promise rejections, no console errors, and no HTTP 4xx or 5xx responses. Those defaults alone found an uncaught error that a Playwright suite had missed.
+Bombadil drives Chrome through a built and served app, checks properties in every state it reaches, and stops at the time limit, or at the first violation when `--exit-on-violation` is passed. Without a specification file, it checks four default properties: no uncaught exceptions, no unhandled promise rejections, no console errors, and no HTTP 4xx or 5xx responses. Those defaults alone found an uncaught error that a Playwright suite had missed.
 
 Bombadil runs on macOS on Apple silicon and on Linux on x64 and arm64, and drives the Chrome installed on the machine. A run is random and takes minutes, so it does not belong in a quality gate or a pull request check: a pass means only that this run found nothing.
 
@@ -234,7 +236,7 @@ Random actions rarely produce a specific value, such as a valid entry in a text 
 
 ### Running and breaking it
 
-Build the app, serve the build, and pass the URL. If the project has a `test:explore` script, use it, because it does all three and stops the server afterward. Otherwise, start `vp preview` on a port, and run:
+Build the app, serve the build, and pass the URL. If the project has a `test:explore` script, use it, because it does all three and stops the server afterward. Otherwise, run `vp build`, start `vp preview --host 127.0.0.1 --port <port> --strictPort`, and run the following. Bind to `127.0.0.1`, because the preview server's default host, `localhost`, can resolve to the IPv6 address `::1` only, and Bombadil then cannot connect to `127.0.0.1`:
 
 ```bash
 bombadil browser test --headless --exit-on-violation --time-limit 2m --output-path bombadil/traces/explore.bin --output-path-overwrite http://127.0.0.1:<port>/ bombadil/spec.ts
@@ -254,7 +256,7 @@ as of 00:00.000, it should always be the case that () => /^Count is \d+$/.test(c
 
 The message names the property, the time of the violating state, and the value each `extract` read in that state. The log above it lists the actions that led there. The trace file holds every state with a screenshot; open it with `bombadil browser inspect bombadil/traces/explore.bin`.
 
-At the end of the run, Bombadil prints a command with `--reproduce <trace file>`, which replays the recorded actions instead of exploring. The command names the URL of the run, including the port, so serve the same build on that port before running it. A replay of the broken counter above reported the same violation.
+At the end of the run, Bombadil prints a command with `--reproduce <trace file>`, which replays the recorded actions instead of exploring. The command names the URL of the run, including the port, so serve the same build on that port, again with `--host 127.0.0.1`, before running it. A replay of the broken counter above reported the same violation.
 
 ## Checklist
 
@@ -262,5 +264,6 @@ At the end of the run, Bombadil prints a command with `--reproduce <trace file>`
 - [ ] Each generator reaches the case under test, measured with `fc.statistics` when in doubt
 - [ ] Each property failed once against broken code and once as a false assertion, and passed again after both were restored
 - [ ] `fc.assert` runs inside the runner's own `test`, with no seed or path left in place after a fix
+- [ ] Each predicate asserts or returns a boolean, and each `fc.asyncProperty` is awaited
 - [ ] Properties whose oracle starts another program run in a separate script whose pattern matches its files
 - [ ] Bombadil specifications re-export the defaults and run outside the quality gate
