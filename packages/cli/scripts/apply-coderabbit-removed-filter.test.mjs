@@ -362,3 +362,35 @@ test("artifacts install records the filters it adds, and leaves out one the proj
     process.chdir(originalDirectory);
   }
 });
+
+test("an apply that selects no skill keeps the record, so selecting one again still leaves the filter out", async () => {
+  await using fixture = await project();
+  await succeed(fixture.root, apply);
+  await removeFilter(fixture.root, REMOVED);
+  await succeed(fixture.root, apply);
+  const edited = await readConfig(fixture.root);
+  const recipePath = join(fixture.root, "calavera.config.json");
+  const withSkill = await readFile(recipePath, "utf8");
+
+  // A recipe without a skill plans no .coderabbit.yaml, so the record stays as it was.
+  await writeFile(recipePath, json(buildRecipe("minimal", [], "npm")));
+  await succeed(fixture.root, apply);
+  assert.deepEqual((await readState(fixture.root)).codeRabbitFilters, {
+    added: ADDED,
+    removed: [REMOVED],
+  });
+
+  await writeFile(recipePath, withSkill);
+  await succeed(fixture.root, apply);
+  assert.equal(await readConfig(fixture.root), edited);
+});
+
+test("apply writes no record when the project's file already holds every filter", async () => {
+  await using fixture = await project(
+    `reviews:\n  path_filters:\n${[...ADDED, "!pnpm-lock.yaml"].map((filter) => `    - "${filter}"`).join("\n")}\n`,
+  );
+
+  await succeed(fixture.root, apply);
+
+  assert.equal(Object.hasOwn(await readState(fixture.root), "codeRabbitFilters"), false);
+});
