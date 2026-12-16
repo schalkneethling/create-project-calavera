@@ -208,6 +208,7 @@ import {
   CODE_RABBIT_CONFIG_PATH,
   hashAiInstall,
   keptBaseSkillNotes,
+  leftOutFiltersSentence,
   recipeSelectsBootstrapSkill,
   resolveAiArtifacts,
 } from "./ai/artifacts.js";
@@ -221,6 +222,7 @@ import {
   normalizeState,
   optionalStringArray,
   stateShowsEarlierApply,
+  withCodeRabbitFilters,
 } from "./state.js";
 import { planStagingLeftovers, removeStagingLeftovers } from "./staging-leftovers.js";
 import {
@@ -402,7 +404,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @typedef {{ status: VitePlusDetection["status"], signalConflict: boolean, lines: string[] }} VitePlusReport
  * @typedef {{ reownManagedFiles?: string[], reownPackageScripts?: string[], managedFilePlans?: { path: string, contents: string }[], packageTestFindings?: ProjectInspectionFinding[], packageScriptPlan?: PackageScriptPlan, mcpPinRemedy?: McpPinRemedy }} ProjectInspectionOptions `managedFilePlans` holds the managed files with the text apply would write, formatted by the project's formatter; without it, inspection compares the unformatted text, so it never runs the formatter. `packageTestFindings` holds the findings apply already planned with the package manager it resolved, so inspection reports them instead of planning them again. `packageScriptPlan` holds the scripts apply classified, so inspection reports their findings instead of planning scripts of its own (ADR-0025, Decision 6). `mcpPinRemedy` says where the person ran apply and with which recipe, so the paths and commands in the MCP pin findings work from there (Decision 9); without it, they work from the working directory with the default recipe path.
  * @typedef {{ scripts: Record<string, string>, omittedScripts: ScriptOmission[], omittedQualitySteps: QualityStepOmission[], earlierQualityValues: string[] }} ScriptPlan earlierQualityValues are the values a release before #230 wrote for a recipe whose quality the plan now omits, which the dry run names when the project's value matches one and the state file predates the quality record (#230, #937, ADR-0025)
- * @typedef {{ type: string, path: string, action?: "write" | "update" | "scaffold" | "merge", ownership?: "calavera" | "project", from?: string, category?: "ai", aiType?: string, name?: string, reason?: string, skipReasons?: CleanSkipReason[], scripts?: string[], omittedScripts?: ScriptOmission[], removedDefaultTestScript?: boolean, removedQualityScript?: string, renamedScripts?: ScriptRename[], omittedQualitySteps?: QualityStepOmission[], formatting?: string, warning?: string }} Change
+ * @typedef {{ type: string, path: string, action?: "write" | "update" | "scaffold" | "merge", ownership?: "calavera" | "project", from?: string, category?: "ai", aiType?: string, name?: string, reason?: string, skipReasons?: CleanSkipReason[], scripts?: string[], omittedScripts?: ScriptOmission[], removedDefaultTestScript?: boolean, removedQualityScript?: string, renamedScripts?: ScriptRename[], omittedQualitySteps?: QualityStepOmission[], formatting?: string, warning?: string, leftOutFilters?: string[] }} Change
  * @typedef {{ script: string, value: string, previous?: unknown, renamedFrom?: string }} ScriptChange A package.json script apply adds, changes from `previous`, or renames from `renamedFrom`, whose value was `previous`.
  * @typedef {{ from: string, to: string }} ScriptRename
  *
@@ -4087,19 +4089,23 @@ async function applyRecipeHere(
             applyOptions.dryRun,
             loadFormatter,
           );
-    nextState = mergeRecipeIntoState(
-      previousState,
-      recipe.profile,
-      integrations.map((integration) => integration.id),
-      managedFilePlans.map(({ path, contents }) => ({ path, hash: textHash(contents) })),
-      aiResult.artifacts,
-      wiringPlan.records,
-      gitignorePlan.records,
-      nextPackageScriptRecords(
-        previousScriptRecords,
-        classification.records,
-        packageJSON.scripts ?? {},
+    nextState = withCodeRabbitFilters(
+      mergeRecipeIntoState(
+        previousState,
+        recipe.profile,
+        integrations.map((integration) => integration.id),
+        managedFilePlans.map(({ path, contents }) => ({ path, hash: textHash(contents) })),
+        aiResult.artifacts,
+        wiringPlan.records,
+        gitignorePlan.records,
+        nextPackageScriptRecords(
+          previousScriptRecords,
+          classification.records,
+          packageJSON.scripts ?? {},
+        ),
       ),
+      // #1408: the filters apply added to .coderabbit.yaml, recorded where apply plans the file.
+      aiResult.codeRabbitFilters,
     );
     stateText = await formatStateText(withCreatedPackageJSON(nextState, undefined), loadFormatter);
     // #1085: the install that follows can change package.json, so the record that Calavera
@@ -5430,7 +5436,10 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // skill there is nothing to record, so the bootstrap leaves the state as it is and creates none.
   const stateText = installsSkill
     ? await formatStateText(
-        mergeAiArtifactsIntoState(previousState, aiResult.artifacts),
+        withCodeRabbitFilters(
+          mergeAiArtifactsIntoState(previousState, aiResult.artifacts),
+          aiResult.codeRabbitFilters,
+        ),
         loadFormatter,
       )
     : undefined;
@@ -8448,9 +8457,14 @@ function printArtifactCacheBlock(result) {
  */
 function formatAgentBootstrapChange(change, dryRun) {
   const line = formatAgentBootstrapChangeLine(change, dryRun);
-  return line === undefined || change.warning === undefined
-    ? line
-    : `${line} Warning: ${change.warning}`;
+  if (line === undefined) return undefined;
+  // #1408: the filters of .coderabbit.yaml the run leaves out, because the project removed them.
+  const leftOut =
+    change.leftOutFilters === undefined
+      ? ""
+      : ` ${leftOutFiltersSentence(change.leftOutFilters, dryRun)}`;
+  const warning = change.warning === undefined ? "" : ` Warning: ${change.warning}`;
+  return `${line}${leftOut}${warning}`;
 }
 
 /**

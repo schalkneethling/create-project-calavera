@@ -53,7 +53,12 @@ import {
   artifactTagFlags,
   artifactUpdateCommand,
 } from "./project-local-commands.js";
-import { createEmptyState, mergeInstalledAiArtifacts, normalizeState } from "./state.js";
+import {
+  createEmptyState,
+  mergeInstalledAiArtifacts,
+  normalizeState,
+  withCodeRabbitFilters,
+} from "./state.js";
 import {
   cleanupFailures,
   createTemporaryFolder,
@@ -2058,11 +2063,15 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
     // #838: formatted in the dry run as well, so the dry run stops where the install would.
     const stateText = await formatRecordText(
       STATE_PATH,
-      {
-        ...state,
-        // #1139: the order apply writes, so a run that changes nothing leaves the state unchanged.
-        aiArtifacts: mergeInstalledAiArtifacts(state.aiArtifacts, applied.artifacts),
-      },
+      withCodeRabbitFilters(
+        {
+          ...state,
+          // #1139: the order apply writes, so a run that changes nothing leaves the state unchanged.
+          aiArtifacts: mergeInstalledAiArtifacts(state.aiArtifacts, applied.artifacts),
+        },
+        // #1408: the filters the install added to .coderabbit.yaml.
+        applied.codeRabbitFilters,
+      ),
       loadFormatter,
     );
     const lockText = await formatRecordText(

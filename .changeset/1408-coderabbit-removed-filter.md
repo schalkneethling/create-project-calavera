@@ -1,0 +1,5 @@
+---
+"create-project-calavera": patch
+---
+
+`apply`, `apply_recipe`, `artifacts install`, and the agent bootstrap no longer add back a CodeRabbit path filter that the project removed from its own `.coderabbit.yaml` (#1408). Calavera now records in `.calavera/state.json`, under `codeRabbitFilters`, each filter it adds to a `.coderabbit.yaml` that the project already had (`added`), and each of those filters the file no longer holds (`removed`). A filter Calavera added and the project removed is left out, and the run that first finds it removed names it once: the dry run and the summary print it under the `.coderabbit.yaml` line, the bootstrap prints it after that line, and the `.coderabbit.yaml` change in `--json` and MCP results gains `leftOutFilters`. Later runs leave the file byte-identical and stay quiet about it. A filter Calavera never added is still added when the file lacks it, so a state file from an earlier release, which records none, behaves as before. A damaged `codeRabbitFilters` record stops the command with a message that names it.
