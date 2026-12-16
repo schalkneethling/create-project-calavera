@@ -1,4 +1,4 @@
-// Issue #734: the stops for catalog `runsProjectTests` and `appliesAt: "package"` are generic, so
+// Issue #734: the stops for catalog `requiresVitePlus` and `appliesAt: "package"` are generic, so
 // they hold for an integration other than stryker. This file adds a test integration that applies
 // only in a package and runs no tests; node --test runs each file in its own process, so the
 // catalog of the other test files does not see it.
@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { integrationCatalog } from "../src/catalog.js";
 import { callMcpTool } from "../src/mcp.js";
-import { copyReleaseFixture } from "./vite-plus-fixtures.mjs";
+import { copyReleaseFixture, createTemporaryFixture } from "./vite-plus-fixtures.mjs";
 
 const packageFixture = {
   id: "package-fixture",
@@ -21,6 +21,21 @@ const packageFixture = {
   dependencies: [],
 };
 integrationCatalog.push(/** @type {any} */ (packageFixture));
+
+// #1497: an integration that needs Vite+ but runs no tests and gives no reason of its own, as
+// fast-check will (ADR-0028), stops with the reason ADR-0009 gives.
+const vitePlusFixture = {
+  id: "vite-plus-fixture",
+  label: "Vite+ fixture",
+  summary: "A test integration that needs a project Vite+ manages.",
+  homepage: "https://example.com",
+  group: "Test",
+  platform: "generic",
+  status: "optional",
+  requiresVitePlus: true,
+  dependencies: [],
+};
+integrationCatalog.push(/** @type {any} */ (vitePlusFixture));
 
 /**
  * @template T
@@ -79,6 +94,22 @@ test("at a workspace root, every stopping integration is named, one message per 
         assert.match(lines[1], /^package-fixture applies in each workspace member/);
         return true;
       },
+    );
+  });
+});
+
+test("an integration that needs Vite+ and runs no tests stops with ADR-0009's reason, not Vitest's", async () => {
+  await using fixture = await createTemporaryFixture("vite-plus-fixture-unmanaged", {
+    "package.json": `${JSON.stringify({ name: "plain", private: true }, null, 2)}\n`,
+  });
+
+  await inDirectory(fixture.root, async () => {
+    await assert.rejects(
+      callMcpTool("dry_run_apply", { recipe: await composeRecipe(["vite-plus-fixture"]) }),
+      (/** @type {unknown} */ error) =>
+        error instanceof Error &&
+        error.message ===
+          "vite-plus-fixture needs a project that Vite+ manages, because Calavera provides no JavaScript or TypeScript tooling to a project that has not adopted Vite+, and Vite+ does not manage this project. The dry run and apply stop before writing anything. Run vp create or vp migrate to adopt Vite+, then apply again, or remove vite-plus-fixture from this recipe.",
     );
   });
 });

@@ -200,6 +200,7 @@ import {
   selectedTestRunner,
   STRYKER_ID,
 } from "./stryker-options.js";
+import { BOMBADIL_ID, bombadilFindings } from "./bombadil-options.js";
 
 import {
   aiArtifactOutputPaths,
@@ -232,6 +233,7 @@ import {
 } from "./package-script-ownership.js";
 import { earlierMcpPinMessage, earlierMcpPins, unreadableMcpConfigMessage } from "./mcp-pin.js";
 import {
+  EXPLORE_UI_RUNNER_PATH,
   HTML_VALIDATE_WRAPPER_PATH,
   integrationConfigFiles,
   packageManagerLockfiles,
@@ -382,7 +384,10 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {import("./github-repository-controls.js").DependabotGroups} [dependabotGroups] The Dependabot groups the integration needs in the managed .github/dependabot.yml when the recipe also selects github-repository-controls (#880).
  * @property {string} [appliesAt] "repository-root" for an integration that applies only at the repository root, "package" for one that applies in a single-package project or a workspace member but not at a workspace root.
  * @property {string} [standaloneScript] The package.json script the integration adds that `quality` does not run, named in the Composer and the MCP descriptions (ADR-0014 Decision 3).
- * @property {boolean} [runsProjectTests] The integration runs the project's own tests, so it needs a project that apply delegates to Vite+ (ADR-0009, ADR-0014).
+ * @property {boolean} [requiresVitePlus] The integration needs a project that apply delegates to Vite+, so the dry run and apply stop before writing anything anywhere else (ADR-0009, ADR-0014 Decision 2, ADR-0027 Decision 2).
+ * @property {string} [vitePlusReason] Why the integration needs Vite+, as the clause after "because" in the stop's message; without it, the message gives the reason for an integration that runs the project's tests, or ADR-0009's.
+ * @property {boolean} [runsProjectTests] The integration runs the project's own tests, so the dry run warns when no file matches the test files of the selected runner (ADR-0014).
+ * @property {string[]} [platforms] The Node.js `platform-arch` pairs the integration's tool runs on, which the dry run names; on any other the tool stops at run time (ADR-0027 Decision 5).
  * @property {import("./stryker-options.js").TestRunner[]} [testRunners] The test runners the integration can drive, chosen with `integrationOptions[id].testRunner`; the first is the default (#736).
  *
  * @typedef {object} Recipe
@@ -795,14 +800,18 @@ async function matchTestFiles(directory, patterns, { findFolder }) {
 const quotedList = (values) => values.map((value) => JSON.stringify(value)).join(", ");
 
 /**
- * Why an integration that runs the project's tests needs a project that Vite+ manages. The Vitest
- * runner reads the Vitest that vite-plus installs; any runner falls under ADR-0009, which gives no
- * JavaScript or TypeScript tooling to a project that has not adopted Vite+.
+ * Why an integration needs a project that Vite+ manages, as the clause after "because" in the
+ * stop's message: the integration's own `vitePlusReason` from the catalog when it has one. An
+ * integration that runs the project's tests with Vitest reads the Vitest that vite-plus installs.
+ * Every other integration falls under ADR-0009, which gives no JavaScript or TypeScript tooling to
+ * a project that has not adopted Vite+.
  *
+ * @param {Integration} integration
  * @param {import("./stryker-options.js").SelectedTestRunner | undefined} runner
  */
-function vitePlusReason(runner) {
-  return runner === undefined || runner.id === "vitest"
+function vitePlusReason({ vitePlusReason: reason, runsProjectTests }, runner) {
+  if (reason !== undefined) return reason;
+  return runsProjectTests && (runner === undefined || runner.id === "vitest")
     ? "it runs the project's tests with the Vitest that vite-plus installs"
     : "Calavera provides no JavaScript or TypeScript tooling to a project that has not adopted Vite+";
 }
@@ -872,17 +881,18 @@ function testFilesFolderFinding(id, runner, folder) {
 }
 
 /**
- * The findings for selected integrations that run the project's tests (catalog
- * `runsProjectTests`, ADR-0014 Decision 2) or apply only in a package (catalog
- * `appliesAt: "package"`, the owner's decision of 2026-11-09 on #734). An error means the dry run
- * and apply stop before anything is written: where apply does not delegate to Vite+ (ADR-0009),
- * and at a workspace root, which has no tests of its own. A warning, which does not stop, says
+ * The findings for selected integrations that need Vite+ (catalog `requiresVitePlus`, ADR-0014
+ * Decision 2, ADR-0027 Decision 2), run the project's tests (catalog `runsProjectTests`), or apply
+ * only in a package (catalog `appliesAt: "package"`, the owner's decision of 2026-11-09 on #734).
+ * An error means the dry run and apply stop before anything is written: where apply does not
+ * delegate to Vite+ (ADR-0009), and at a workspace root. A warning, which does not stop, says
  * that no file matches the test files of the runner the recipe selects; for Vitest, a
  * `test.include` in the Vite config can name other files, so that alone is no reason to stop. An
- * info finding names the runner and the config apply writes for it (#736). Whether `directory`
- * is a workspace root is read from the files on disk for every package manager, so the stop does
- * not depend on which package manager apply resolves. `packageManager` only names the command in
- * the message.
+ * info finding names the runner and the config apply writes for it (#736). For bombadil, an info
+ * finding names the platforms it runs on, and a warning says when the project has no index.html
+ * (ADR-0027, Decisions 2 and 5). Whether `directory` is a workspace root is read from the files on
+ * disk for every package manager, so the stop does not depend on which package manager apply
+ * resolves. `packageManager` only names the command in the message.
  *
  * @param {Integration[]} integrations
  * @param {Record<string, unknown> | undefined} integrationOptions
@@ -906,13 +916,13 @@ async function packageTestFindings(
   let workspaceRoot;
 
   for (const integration of integrations) {
-    const { id, runsProjectTests, appliesAt } = integration;
+    const { id, requiresVitePlus, runsProjectTests, appliesAt } = integration;
     const runner = selectedTestRunner(integration, integrationOptions);
-    if (runsProjectTests && !delegatesToVitePlus(detection)) {
+    if (requiresVitePlus && !delegatesToVitePlus(detection)) {
       findings.push({
         severity: "error",
         kind: "vite-plus-required",
-        message: `${id} needs a project that Vite+ manages, because ${vitePlusReason(runner)}, and Vite+ does not manage this project. The dry run and apply stop before writing anything. Run vp create or vp migrate to adopt Vite+, then apply again, or remove ${id} from this recipe.`,
+        message: `${id} needs a project that Vite+ manages, because ${vitePlusReason(integration, runner)}, and Vite+ does not manage this project. The dry run and apply stop before writing anything. Run vp create or vp migrate to adopt Vite+, then apply again, or remove ${id} from this recipe.`,
       });
       continue;
     }
@@ -945,6 +955,10 @@ async function packageTestFindings(
       if (!hasFile) {
         findings.push(noTestFilesFinding(id, runner));
       }
+    }
+
+    if (id === BOMBADIL_ID) {
+      findings.push(...(await bombadilFindings(integration, directory)));
     }
   }
 
@@ -1947,6 +1961,7 @@ function buildScripts(recipe, integrations, packageManager, vitePlusQuality) {
   const usesHtmlValidate = has("html-validate");
   const usesVarlock = has("varlock");
   const usesStryker = has("stryker");
+  const usesBombadil = has(BOMBADIL_ID);
   const usesGithubRepositoryControls = has(GITHUB_REPOSITORY_CONTROLS_ID);
 
   // --allow-empty-input keeps a project without CSS files passing (#644).
@@ -2008,6 +2023,12 @@ function buildScripts(recipe, integrations, packageManager, vitePlusQuality) {
   // test:mutation runs only on demand and quality never runs it.
   if (usesStryker) {
     scripts["test:mutation"] = "stryker run";
+  }
+
+  // ADR-0027 Decision 3: an exploration takes minutes and passes or fails by chance, so
+  // test:explore runs only on demand and quality never runs it.
+  if (usesBombadil) {
+    scripts["test:explore"] = `node ${EXPLORE_UI_RUNNER_PATH}`;
   }
 
   if (usesGithubRepositoryControls) {

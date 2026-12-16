@@ -46,7 +46,7 @@ export const vitePlusFixtureRelease = "1.0.0";
 /**
  * Absolute path of a committed `vp create` fixture. Read it; never apply to it.
  *
- * @param {"library" | "monorepo"} name
+ * @param {"library" | "monorepo" | "application"} name
  */
 export function releaseFixturePath(name) {
   return fileURLToPath(
@@ -62,7 +62,7 @@ export function releaseFixturePath(name) {
  * (`writeVitePlusFormatter`). Pass `{ vitePlus: false }` for a project whose
  * dependencies are not installed.
  *
- * @param {"library" | "monorepo"} name
+ * @param {"library" | "monorepo" | "application"} name
  * @param {{ vitePlus?: boolean }} [options]
  */
 export async function copyReleaseFixture(name, { vitePlus = true } = {}) {

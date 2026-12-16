@@ -7,6 +7,17 @@ export const integrationStatusLabels = Object.freeze({
 });
 
 /**
+ * The name the dry run, the Composer, and the MCP descriptions give each Node.js `platform-arch`
+ * pair an integration's `platforms` lists (ADR-0027 Decision 5). The keys are the values of
+ * `${process.platform}-${process.arch}`.
+ */
+export const platformLabels = Object.freeze({
+  "darwin-arm64": "macOS on Apple silicon",
+  "linux-x64": "Linux on x64",
+  "linux-arm64": "Linux on arm64",
+});
+
+/**
  * The JavaScript and TypeScript toolchain integrations ADR-0002 to ADR-0006 removed from the
  * catalog, each with what Vite+ provides in its place and the ADR that removed it. A recipe written
  * before the removals can still name them, and `doctor` warns about each one in any project: with
@@ -150,8 +161,10 @@ export const integrationCatalog = [
     // integration-notes.test.mjs fails if the two names differ.
     standaloneScript: "test:mutation",
     // ADR-0014 Decision 2: Stryker runs the project's own tests, and Calavera offers it only in a
-    // project that Vite+ manages (ADR-0009), so apply stops where it does not delegate to Vite+,
-    // and the dry run warns when no file matches the test files of the selected runner.
+    // project that Vite+ manages (ADR-0009), so apply stops where it does not delegate to Vite+.
+    // ADR-0027 Decision 2 moved the stop to requiresVitePlus; runsProjectTests still makes the dry
+    // run warn when no file matches the test files of the selected runner.
+    requiresVitePlus: true,
     runsProjectTests: true,
     // Owner decision of 2026-11-09 on #734: a workspace root has no tests of its own for Stryker
     // to run, so the integration applies in a single-package project or in a workspace member.
@@ -201,6 +214,38 @@ export const integrationCatalog = [
     // puts both in one group.
     dependabotGroups: {
       npm: { stryker: { patterns: ["@stryker-mutator/*"] } },
+    },
+  },
+  {
+    id: "bombadil",
+    label: "Bombadil",
+    summary:
+      "Bombadil explores a running app in Chrome with random actions and reports any state that breaks a property, such as an uncaught error.",
+    homepage: "https://github.com/antithesishq/bombadil",
+    group: "Property-based UI testing",
+    platform: "bombadil",
+    // ADR-0027 Decision 6: Bombadil is before 1.0, and its specification API may change between
+    // minor versions.
+    status: "experimental",
+    minimumCliVersion: "7.2.0",
+    // ADR-0027 Decision 3: a run takes minutes and is random, so quality never runs this script.
+    // Apply writes it in index.js.
+    standaloneScript: "test:explore",
+    // ADR-0027 Decision 2: the managed runner, scripts/explore-ui.mjs, builds the app with vp build
+    // and serves it with vp preview, so apply stops where it does not delegate to Vite+. The reason
+    // completes the stop's "because" clause.
+    requiresVitePlus: true,
+    vitePlusReason: "its runner builds the app with vp build and serves it with vp preview",
+    // A workspace root serves no app of its own, so the integration applies in a single-package
+    // project or in a workspace member.
+    appliesAt: "package",
+    // ADR-0027 Decision 5: the keys the package's bin/bombadil.js maps to a binary in 0.8.1. On any
+    // other platform the bin prints "bombadil: unsupported platform" and exits with code 1.
+    platforms: ["darwin-arm64", "linux-x64", "linux-arm64"],
+    dependencies: ["@antithesishq/bombadil"],
+    // ADR-0016: the runner writes each run's trace to bombadil/traces/explore.bin.
+    ignore: {
+      gitignore: ["bombadil/traces/"],
     },
   },
   {

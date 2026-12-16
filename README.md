@@ -271,6 +271,8 @@ Calavera includes curated integration packs grouped by outcome:
 - Environment variable schema and validation with [Varlock](https://varlock.dev)
 - GitHub repository governance, security settings, and drift checks
 - Mutation testing with [Stryker](https://stryker-mutator.io), for projects that Vite+ manages
+- Property-based UI testing with [Bombadil](https://github.com/antithesishq/bombadil), for apps that
+  Vite+ manages (experimental)
 
 React Doctor is a deterministic scanner for React codebases that complements
 `vp lint` with security, performance, correctness, accessibility, bundle-size,
@@ -545,6 +547,64 @@ one pull request (ADR-0014). Dependabot security updates are not grouped. Becaus
 `stryker` applies in a workspace member and `github-repository-controls` at the repository root,
 a monorepo does not get the group
 ([#889](https://github.com/schalkneethling/create-project-calavera/issues/889) tracks that gap).
+
+### Bombadil property-based UI testing
+
+The experimental `bombadil` integration sets up [Bombadil](https://github.com/antithesishq/bombadil),
+which explores a running app in Chrome with random clicks, typing, scrolling, and navigation, and
+reports any state that breaks a property. Without a specification of your own, Bombadil checks its
+four default properties: no uncaught exceptions, no unhandled promise rejections, no console errors,
+and no HTTP 4xx or 5xx responses. Apply installs `@antithesishq/bombadil` with `vp add -D`, writes
+the managed runner `scripts/explore-ui.mjs`, and adds a `test:explore` script that runs it. Run it
+with `vp run test:explore`, and pass a time limit with `--time-limit`, such as
+`vp run test:explore --time-limit 5m`. The time limit is a whole number with `s`, `m`, `h`, or `d`,
+and defaults to `2m`.
+
+The runner builds the app with `vp build`, serves the build with
+`vp preview --host 127.0.0.1 --port 0` on a port the operating system picks, and runs
+`bombadil browser test --headless --exit-on-violation` against the whole URL that `vp preview`
+prints, so a `base` in the Vite config is kept. It calls `vp build`, not the project's `build`
+script, because the script that `vp create` writes runs `tsc` first, and `vp check` already reports
+type errors. When Bombadil exits, and on Ctrl+C or SIGTERM, the runner stops the preview server and
+Bombadil's Chrome. It exits with Bombadil's code: 0 when the time limit passes with no violation, 2
+on a violation, and 1 on any other error, including a failed build or a preview that prints no URL
+within 30 seconds. Ctrl+C exits with 130 and SIGTERM with 143. A `preview.open` setting in the Vite
+config also opens a browser window, and the runner leaves it as you set it.
+
+Each run writes its trace to `bombadil/traces/explore.bin`, replacing the previous one, and prints
+the command that inspects it and the command that reproduces the run. Apply lists
+`bombadil/traces/` in a marked block in `.gitignore` (ADR-0016).
+
+Calavera writes no specification. To check properties of your own, create `bombadil/spec.ts`, and
+the runner passes it to Bombadil. Calavera never writes or records that file. The runner looks for
+`bombadil/spec.ts` alone, so a `spec.js` is not passed. To keep the default properties next to your
+own, start the file with this line:
+
+```ts
+export * from "@antithesishq/bombadil/browser/defaults";
+```
+
+`scripts/explore-ui.mjs` is a managed file: after a local edit, apply stops instead of overwriting
+it, and `--reown-managed-file scripts/explore-ui.mjs` hands it back to Calavera.
+
+`test:explore` is not part of `quality`, and Calavera adds no CI job for it (ADR-0027, Decision 3).
+An exploration takes minutes and is random: a run that passes says only that this run found
+nothing, so a pull request gate would pass or fail by chance.
+
+The integration needs a project that Vite+ manages, because the runner builds the app with
+`vp build` and serves it with `vp preview`. A dry run or apply that selects `bombadil` in any other
+project stops before it writes anything, and tells you to run `vp create` or `vp migrate` first. It
+also stops at the root of a workspace, which serves no app of its own: apply it in each app member
+instead. When the project has no `index.html` at its root, the dry run warns that Bombadil may have
+no page to explore, but it does not stop, because a Vite config can name another entry.
+
+Bombadil runs on macOS on Apple silicon and on Linux on x64 and arm64, and drives the Chrome
+installed on the machine. The dry run says so before apply. It does not stop on another platform,
+because a recipe applied there can still run on a Linux CI machine or a colleague's Mac, but on
+Windows or macOS on Intel `test:explore` stops with "bombadil: unsupported platform".
+
+The integration is `experimental`, because Bombadil is before 1.0 and its specification API may
+change between minor versions (ADR-0027, Decision 6).
 
 ### GitHub repository controls
 

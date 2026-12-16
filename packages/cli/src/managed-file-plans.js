@@ -9,6 +9,7 @@ import { HTML_VALIDATE_IGNORE_PATH, htmlValidateIgnoreText } from "./ignore-line
 import { githubRepositoryControlManagedFiles } from "./github-repository-controls.js";
 import { GITHUB_REPOSITORY_CONTROLS_ID } from "./github-repository-controls-options.js";
 import {
+  EXPLORE_UI_RUNNER_PATH,
   HTML_VALIDATE_WRAPPER_PATH,
   managedFileDeclarations,
   STRYKER_CONFIG_PATH,
@@ -30,6 +31,7 @@ import { formatterVitePlusStatus, vitePlusInstallDirectory } from "./vite-plus-d
  */
 
 const HTML_VALIDATE_WRAPPER_TEMPLATE = new URL("./templates/lint-html.mjs", import.meta.url);
+const EXPLORE_UI_RUNNER_TEMPLATE = new URL("./templates/explore-ui.mjs", import.meta.url);
 // A file that does not exist, so Stryker skips its tsconfig preprocessing (createStrykerConfig).
 const STRYKER_SKIPPED_TSCONFIG = "stryker-skips-tsconfig-preprocessing.json";
 // The arguments the tap runner passes to node for each test file: the tap reporter, which the
@@ -270,6 +272,9 @@ const managedFileContents = {
       [STRYKER_CONFIG_PATH]: `${JSON.stringify(createStrykerConfig(runner), null, 2)}\n`,
     };
   },
+  bombadil: () => ({
+    [EXPLORE_UI_RUNNER_PATH]: readBoundedTemplate(EXPLORE_UI_RUNNER_TEMPLATE, "Bombadil runner"),
+  }),
   [GITHUB_REPOSITORY_CONTROLS_ID]: (_integration, integrations, integrationOptions) =>
     Object.fromEntries(
       githubRepositoryControlManagedFiles(
