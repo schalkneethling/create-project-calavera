@@ -140,9 +140,14 @@ const integrationsWithScript = integrationCatalog.filter(
 const scriptPrefixes = [
   ...new Set(integrationsWithScript.map(({ standaloneScript }) => standaloneScript.split(":")[0])),
 ];
+// Only script names whose prefix a catalog entry already uses (today `test:`) are caught, so a
+// surface that names, say, `lint:explore` passes until an entry adds a `lint:` script.
 const scriptName = new RegExp(`\\b(?:${scriptPrefixes.join("|")}):[a-z][a-z0-9:-]*\\b`, "g");
+// Case-insensitive, and only a letter or a digit continues a word, so `_` and `-` separate words:
+// `x86_64` and `Darwin` match, but `armchair` and `intelligence` do not. Longer spellings come
+// first, so `x86_64` is reported whole rather than as `x86`.
 const platformWord =
-  /\b(?:Windows|macOS|Mac|Linux|FreeBSD|OpenBSD|Intel|Apple silicon|x86|x64|arm64|ia32|win32|darwin|linux|freebsd|aix|sunos)\b/g;
+  /(?<![a-z0-9])(?:windows|macos|mac|linux|freebsd|openbsd|intel|apple silicon|x86_64|x86|x64|amd64|aarch64|arm64|arm|ia32|win32|darwin|aix|sunos)(?![a-z0-9])/gi;
 
 /**
  * The scripts and platforms `text` names that none of `entries` lists.
@@ -172,6 +177,12 @@ test("the drift check fails on a script or platform the catalog entry does not l
     "Intel",
   ]);
   assert.deepEqual(namesOutside("Runs on `darwin-x64`.", [bombadil]), ["darwin", "x64"]);
+  assert.deepEqual(namesOutside("Not x86_64 or Darwin or aarch64 on Apple Silicon.", [bombadil]), [
+    "x86_64",
+    "Darwin",
+    "aarch64",
+    "Apple Silicon",
+  ]);
   assert.deepEqual(namesOutside(platformNote, [bombadil]), []);
 });
 
