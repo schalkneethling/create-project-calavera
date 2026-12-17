@@ -8,7 +8,7 @@
 // calavera-artifact.json and the payload.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { cp, mkdir, mkdtempDisposable, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtempDisposable, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test from "node:test";
@@ -180,14 +180,14 @@ async function tarballBytes() {
   /** @type {Record<string, string>} */
   const bytes = {};
   for (const entry of lock.artifacts) {
-    const stage = join(tmpdir(), `calavera-tarball-${process.pid}-${entry.id}`);
-    await rm(stage, { recursive: true, force: true });
+    // A folder mkdtemp creates, so no other process can have placed anything at its path.
+    await using folder = await mkdtempDisposable(join(tmpdir(), "calavera-tarball-"));
+    const stage = join(folder.path, "package");
     await packedRegistry().extract({ artifact: { id: entry.id } }, stage);
     for (const file of await collectFiles(stage)) {
       bytes[join(".calavera/packages", entry.id, entry.version, relative(stage, file))] =
         await readFile(file, "utf8");
     }
-    await rm(stage, { recursive: true, force: true });
   }
   return bytes;
 }
