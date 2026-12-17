@@ -76,6 +76,12 @@ import { rewriteLossProblem } from "./utils/json-rewrite.js";
 import { withDeadline } from "./utils/deadline.js";
 import { logger } from "./utils/logger.js";
 import { projectFormatterLoader } from "./utils/project-formatter.js";
+import {
+  checkedCopyFiles,
+  formatPackageCopy,
+  packageCopyHash,
+  uncheckedCopyFiles,
+} from "./package-copies.js";
 
 export const LOCK_PATH = ".calavera/artifacts.lock.json";
 export const STATE_PATH = ".calavera/state.json";
@@ -525,13 +531,17 @@ export async function pendingRollbackFiles() {
  * @param {boolean} dryRun
  * @param {ArtifactServices} [services]
  * @param {(sources: Map<string, string>) => Promise<unknown>} [preflight] Checks the complete set of sources before the install commits.
- * @param {{ entries?: ArtifactLockEntry[], dryRunCommand?: string, afterCommit?: () => Promise<void> }} [approval]
+ * @param {{ entries?: ArtifactLockEntry[], copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void> }} [approval]
  *   `entries` are the artifacts a dry run reported; an unlocked selection listed there installs at
  *   exactly that version and tag, with that integrity, instead of resolving its tag again.
+ *   `copies` maps `<id>@<version>` to the hash of each package copy the dry run computed; a copy
+ *   apply would write with another hash, or one the dry run did not compute, stops apply before
+ *   anything is written (ADR-0029, Decision 6). Without it, nothing is compared.
  *   `dryRunCommand` is the dry run a refusal of an approved version tells the person to run again.
  *   `afterCommit` runs right after the install's artifact transaction commits, before anything
  *   else, so apply can delete the plan it installed from (ADR-0024, Decision 4).
- * @returns {Promise<{ sources: Map<string, string>, installed: ArtifactLockEntry[], changes: AiChange[], restore: () => Promise<void>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
+ * @returns {Promise<{ sources: Map<string, string>, installed: ArtifactLockEntry[], changes: AiChange[], copies: PackageCopyPlan, restore: () => Promise<unknown[]>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
+ *   `restore` returns the failures to remove its staging folders, which apply reports.
  */
 export async function prepareArtifactSources(
   recipe,
@@ -557,10 +567,16 @@ export async function prepareArtifactSources(
   const unlocked = selections.filter(({ id }) => !lockedIds.has(id));
   if (unlocked.length === 0) {
     const locked = await lockedArtifactSources(recipe, dryRun, services);
+    try {
+      assertApprovedCopies(locked.copies.writes, approval.copies, approval.dryRunCommand);
+    } catch (error) {
+      throw await errorAfterCleanups(error, [locked.dispose]);
+    }
     return {
       sources: locked.sources,
       installed: [],
       changes: [],
+      copies: locked.copies,
       restore: locked.restore,
       dispose: locked.dispose,
       registries: [],
@@ -578,6 +594,8 @@ export async function prepareArtifactSources(
   /** @type {Awaited<ReturnType<typeof installUnlockedArtifacts>> | undefined} */
   let staged;
   try {
+    // ADR-0029, Decision 6: the locked copies are checked before the install commits anything.
+    assertApprovedCopies(locked.copies.writes, approval.copies, approval.dryRunCommand);
     staged = await installUnlockedArtifacts(
       unlocked,
       lock,
@@ -586,25 +604,40 @@ export async function prepareArtifactSources(
       preflight && ((stagedSources) => preflight(new Map([...locked.sources, ...stagedSources]))),
       {
         byId: new Map((approval.entries ?? []).map((entry) => [entry.id, entry])),
+        copies: approval.copies,
         dryRunCommand: approval.dryRunCommand,
         afterCommit: approval.afterCommit,
       },
       artifactFormatterLoader(services),
     );
     // A dry run leaves the lock untouched, so the staged install supplies the unlocked sources.
-    // Apply reads them from the packages the install just committed.
+    // Apply reads them from the packages the install just committed. It does not check those
+    // copies' shape again: the install wrote the formatter's output, which the dry run computed
+    // and the approval covers, so a rewrite here would write a copy no dry run showed (ADR-0029,
+    // Decision 6).
     const installed = dryRun
       ? undefined
-      : await lockedArtifactSources({ ai: unlocked }, false, services);
+      : await lockedArtifactSources({ ai: unlocked }, false, services, { shapeCheck: false });
+    if (installed !== undefined && installed.copies.writes.length > 0) {
+      await installed.dispose();
+      throw new Error(
+        `Calavera planned to rewrite ${installed.copies.writes.map(({ path }) => path).join(", ")} right after installing it, which no dry run showed, so it stopped before writing it. This is a bug in Calavera; run the dry run again and report it.`,
+      );
+    }
     const stagedInstall = staged;
+    // The copies and their records are the ones the install wrote.
+    const installCopies = stagedInstall.copies;
     return {
       sources: new Map([...locked.sources, ...(installed?.sources ?? stagedInstall.sourcePaths)]),
       installed: stagedInstall.entries,
       changes: stagedInstall.changes,
-      restore: async () => {
-        await locked.restore();
-        await installed?.restore();
+      copies: {
+        writes: [...locked.copies.writes, ...stagedInstall.copies.writes],
+        records: [...locked.copies.records, ...installCopies.records],
+        formatterInputs: locked.copies.formatterInputs ?? installCopies.formatterInputs,
+        unchecked: [...locked.copies.unchecked, ...stagedInstall.copies.unchecked],
       },
+      restore: () => locked.restore(),
       // Each folder is removed even when removing another fails (#988).
       dispose: () =>
         runCleanups([
@@ -630,9 +663,10 @@ export async function prepareArtifactSources(
  * @param {boolean} dryRun
  * @param {ArtifactRegistry} registry
  * @param {((sources: Map<string, string>) => Promise<unknown>) | undefined} preflight
- * @param {{ byId: Map<string, ArtifactLockEntry>, dryRunCommand?: string, afterCommit?: () => Promise<void> }} approval
- *   Selections to install at an approved version, the dry run a refusal of one of them names, and
- *   what runs right after the install commits.
+ * @param {{ byId: Map<string, ArtifactLockEntry>, copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void> }} approval
+ *   Selections to install at an approved version, the hashes of the copies the approving dry run
+ *   computed, the dry run a refusal of one of them names, and what runs right after the install
+ *   commits.
  * @param {() => Promise<ProjectFormatter>} loadFormatter Formats the state and lock the install writes.
  */
 async function installUnlockedArtifacts(
@@ -680,6 +714,8 @@ async function installUnlockedArtifacts(
       unlocked,
       {
         approvedById: approval.byId,
+        approvedCopies: approval.copies,
+        dryRunCommand: approval.dryRunCommand,
         afterCommit: approval.afterCommit,
         advanceIds: new Set(),
         dryRun,
@@ -795,36 +831,119 @@ async function holdsMoreThanTransactionLock(folder) {
 }
 
 /**
- * Finds the payload of each locked selection in `recipe`. A payload that is missing from
- * `.calavera/packages/`, or that no longer matches its lock entry, is rebuilt from the lock through
- * the offline cache into a temporary folder outside the project, and the returned sources point
- * there, so a caller can plan against them before it writes anything (#988). Unless this is a dry
- * run, call `restore` after the command's last planning step, to copy the rebuilt packages into
- * `.calavera/packages/`. Call `dispose` to remove the temporary folders.
+ * A package copy a command writes (ADR-0029). `hash` covers the whole copy as written (Decision 6),
+ * and `payloadHash` is the payload hash the lock records for it after the command (Decision 2).
+ * `previousPayloadHash` is the hash the lock recorded before, present only when it differs
+ * (Decision 4). `reason` says why the copy is written: `install` stages the package from the
+ * registry, `rebuild` copies a locked package that is missing or changed from the artifact cache,
+ * and `reformat` rewrites the files of a copy that the project's formatter would change
+ * (Decision 5).
+ *
+ * @typedef {{ id: string, version: string, path: string, hash: string, reason: "install" | "rebuild" | "reformat", payloadHash: string, previousPayloadHash?: string }} PackageCopyWrite
+ *
+ * What a command decided about the artifact package copies: the copies it writes, the state's
+ * record of every copy it checked or wrote, with the fingerprint of the formatter's inputs, and
+ * each file of a written copy that Oxfmt formats but Calavera keeps byte-exact, because it cannot
+ * check the formatter's output for its type (Decision 1). `formatterInputs` is undefined outside
+ * a Vite+ project, where copies are not formatted.
+ *
+ * @typedef {{ writes: PackageCopyWrite[], records: import("./state.js").PackageCopyRecord[], formatterInputs: string | undefined, unchecked: string[] }} PackageCopyPlan
+ */
+
+/**
+ * The path of a package copy relative to the project root, as the formatter reads it.
+ *
+ * @param {string} id
+ * @param {string} version
+ */
+function packageCopyTarget(id, version) {
+  return `${PACKAGE_PATH}/${id}/${version}`;
+}
+
+/**
+ * @param {PackageCopyWrite["reason"]} reason
+ * @param {{ id: string, version: string, payloadHash?: string }} locked The lock entry the copy
+ *   replaces, or the selection it installs.
+ * @param {string} payloadHash
+ * @param {string} hash
+ * @returns {PackageCopyWrite}
+ */
+function packageCopyWrite(reason, locked, payloadHash, hash) {
+  return {
+    id: locked.id,
+    version: locked.version,
+    path: packageCopyTarget(locked.id, locked.version),
+    hash,
+    reason,
+    payloadHash,
+    ...(locked.payloadHash !== undefined && locked.payloadHash !== payloadHash
+      ? { previousPayloadHash: locked.payloadHash }
+      : {}),
+  };
+}
+
+/**
+ * Refuses a package copy whose bytes differ from the ones the approving dry run computed, before
+ * anything is written (ADR-0029, Decision 6). `approved` maps `<id>@<version>` to the copy's hash;
+ * without it, as for an apply without a plan, nothing is compared.
+ *
+ * @param {PackageCopyWrite[]} writes
+ * @param {Map<string, string> | undefined} approved
+ * @param {string | undefined} dryRunCommand
+ */
+function assertApprovedCopies(writes, approved, dryRunCommand) {
+  if (approved === undefined) return;
+  for (const write of writes) {
+    if (approved.get(`${write.id}@${write.version}`) === write.hash) continue;
+    throw new ApprovedVersionRefusal(
+      `The dry run that approved this apply computed ${approved.has(`${write.id}@${write.version}`) ? "other bytes for" : "no write of"} ${write.path} than apply would write, so Calavera stopped before writing anything, because what apply writes must be what the dry run showed. The project's vite.config.ts, its .editorconfig, the installed vite-plus, or the copy itself may have changed since the dry run. Run ${dryRunCommand ?? "the dry run"} again and review what it shows.`,
+    );
+  }
+}
+
+/**
+ * Finds the payload of each locked selection in `recipe`, and plans the package copies the
+ * command writes (ADR-0029). A payload that is missing from `.calavera/packages/`, or that no
+ * longer matches its lock entry, is rebuilt from the lock through the offline cache into a
+ * temporary folder outside the project, and formatted with the project's formatter (#988,
+ * Decision 4). In a Vite+ project, a copy that matches its lock is checked against the formatter
+ * when the formatter's inputs or the copy changed since the state's record, and a copy with a file
+ * out of shape is formatted into a temporary folder too (Decision 5). The returned sources point
+ * at the temporary folders, so a caller can plan against them before it writes anything. Unless
+ * this is a dry run, call `restore` after the command's last planning step: it commits the copies
+ * and the lock's new payload hashes in one artifact transaction. Call `dispose` to remove the
+ * temporary folders.
  *
  * @param {{ ai?: unknown }} recipe
  * @param {boolean} [dryRun]
  * @param {ArtifactServices} [services]
- * @returns {Promise<{ sources: Map<string, string>, restore: () => Promise<void>, dispose: () => Promise<void> }>}
+ * @param {{ shapeCheck?: boolean }} [options] Without `shapeCheck`, copies that match their lock
+ *   are not checked against the formatter (Decision 5), as for copies an install just wrote.
+ * @returns {Promise<{ sources: Map<string, string>, copies: PackageCopyPlan, restore: () => Promise<unknown[]>, dispose: () => Promise<void> }>}
+ *   `restore` returns the failures to remove its staging folder, which the caller reports.
  */
-export async function lockedArtifactSources(recipe, dryRun = false, services = {}) {
+export async function lockedArtifactSources(
+  recipe,
+  dryRun = false,
+  services = {},
+  { shapeCheck = true } = {},
+) {
   await recoverArtifactTransaction({ readOnly: dryRun });
   const registry = artifactRegistry(services);
+  const loadFormatter = artifactFormatterLoader(services);
   /** @type {Map<string, string>} */
   const sources = new Map();
-  /** @type {{ stage: string, finalRoot: string }[]} */
-  const restores = [];
+  /** @type {(PackageCopyWrite & { stage: string })[]} */
+  const writes = [];
+  /** @type {PackageCopyPlan} */
+  const copies = { writes: [], records: [], formatterInputs: undefined, unchecked: [] };
   /** @type {string[]} */
   const temporaryRoots = [];
   const dispose = () =>
     runCleanups(temporaryRoots.map((root) => () => removeTemporaryFolder(root)));
-  const restore = async () => {
-    for (const { stage, finalRoot } of restores) {
-      await rm(finalRoot, { recursive: true, force: true });
-      await mkdir(dirname(finalRoot), { recursive: true });
-      await cp(stage, finalRoot, { recursive: true });
-    }
-  };
+  /** @returns {Promise<unknown[]>} */
+  const restore = async () =>
+    !dryRun && writes.length > 0 ? commitPackageCopies(writes, loadFormatter) : [];
   const packageSelections = Array.isArray(recipe.ai)
     ? recipe.ai.filter(
         (/** @type {unknown} */ item) =>
@@ -834,13 +953,22 @@ export async function lockedArtifactSources(recipe, dryRun = false, services = {
           ("id" in item || "src" in item),
       )
     : [];
-  if (packageSelections.length === 0) return { sources, restore, dispose };
+  if (packageSelections.length === 0) return { sources, copies, restore, dispose };
 
   const selections = normalizeSelections(packageSelections);
   const lock = await readLock();
   const lockedById = new Map(lock.artifacts.map((entry) => [entry.id, entry]));
+  /** @type {{ entry: ArtifactLockEntry, root: string, target: string, payload: string }[]} */
+  const kept = [];
+  /** @param {string} prefix */
+  const temporaryFolder = async (prefix) => {
+    const root = await createTemporaryFolder(prefix);
+    temporaryRoots.push(root);
+    return root;
+  };
 
   try {
+    const formatter = await loadFormatter();
     for (const selection of selections) {
       const entry = lockedById.get(selection.id);
       if (!entry) {
@@ -850,32 +978,181 @@ export async function lockedArtifactSources(recipe, dryRun = false, services = {
       }
       const artifact = artifactForId(selection.id);
       if (!artifact) throw new Error(`Unknown Calavera artifact: ${selection.id}.`);
-      const payloadPath = resolve(PACKAGE_PATH, selection.id, entry.version, artifact.payload);
+      const target = packageCopyTarget(selection.id, entry.version);
+      const root = resolve(target);
+      const payloadPath = resolve(root, artifact.payload);
       const validLocalPayload =
         (await fileExists(payloadPath)) &&
         (await hashArtifactPayload(payloadPath)) === entry.payloadHash;
       if (validLocalPayload) {
         sources.set(selection.id, payloadPath);
+        kept.push({ entry, root, target, payload: artifact.payload });
         continue;
       }
 
-      const temporaryRoot = await createTemporaryFolder("calavera-locked-artifact-");
-      temporaryRoots.push(temporaryRoot);
       const { stage, extracted } = await rebuildLockedPackage(
         entry,
-        temporaryRoot,
+        await temporaryFolder("calavera-locked-artifact-"),
         dryRun,
         registry,
       );
+      // Decision 4: the rebuilt bytes are the locked tarball's, so a formatted payload whose hash
+      // differs from the lock's means that something other than the package changed, such as the
+      // formatter's settings, and its hash is recorded.
+      const formatted = await formatPackageCopy(stage, target, formatter);
+      copies.unchecked.push(...formatted.unchecked);
+      const payloadHash = formatted.changed
+        ? await hashArtifactPayload(extracted.payloadPath)
+        : extracted.payloadHash;
+      writes.push({
+        ...packageCopyWrite("rebuild", entry, payloadHash, await packageCopyHash(stage)),
+        stage,
+      });
       sources.set(selection.id, extracted.payloadPath);
-      if (!dryRun) {
-        restores.push({ stage, finalRoot: resolve(PACKAGE_PATH, selection.id, entry.version) });
+    }
+
+    if (formatter.copies !== undefined && shapeCheck) {
+      copies.formatterInputs = await formatter.copies.inputs();
+      const recorded = (await readState()).packageCopies;
+      const recordedHashes = new Map(
+        (recorded?.copies ?? []).map(({ id, version, hash }) => [`${id}@${version}`, hash]),
+      );
+      /** @type {Map<string, string>} */
+      const keptHashes = new Map();
+      for (const { entry, root } of kept) {
+        keptHashes.set(entry.id, await packageCopyHash(root));
       }
+      // Decision 5, step 1: nothing can have moved a copy out of the formatter's shape while the
+      // formatter's inputs and every copy are as the state records them.
+      const unchanged =
+        recorded?.formatterInputs === copies.formatterInputs &&
+        kept.every(
+          ({ entry }) =>
+            recordedHashes.get(`${entry.id}@${entry.version}`) === keptHashes.get(entry.id),
+        );
+      if (!unchanged && kept.length > 0) {
+        // Step 2: one vp fmt run over the copies at their real paths lists the files out of shape,
+        // and only those go through a stdin run and its output check.
+        /** @type {string[]} */
+        const checked = [];
+        for (const { root, target } of kept)
+          checked.push(...(await checkedCopyFiles(root, target)));
+        const outOfShape = new Set(await formatter.copies.outOfShape(checked));
+        for (const { entry, root, target, payload } of kept) {
+          const files = (await checkedCopyFiles(root, target))
+            .filter((path) => outOfShape.has(path))
+            .map((path) => path.slice(target.length + 1));
+          if (files.length === 0) continue;
+          const stage = join(await temporaryFolder("calavera-package-copy-"), "package");
+          await cp(root, stage, { recursive: true });
+          // A file that vp fmt lists in place but whose stdin output is its current bytes is left
+          // alone, so the copy is not reported as rewritten with the bytes it already holds. This
+          // also keeps the check after an install from writing a copy the dry run did not plan.
+          const { changed } = await formatPackageCopy(stage, target, formatter, { only: files });
+          if (!changed) continue;
+          copies.unchecked.push(...(await uncheckedCopyFiles(stage, target)));
+          const payloadPath = resolve(stage, payload);
+          writes.push({
+            ...packageCopyWrite(
+              "reformat",
+              entry,
+              await hashArtifactPayload(payloadPath),
+              await packageCopyHash(stage),
+            ),
+            stage,
+          });
+          sources.set(entry.id, payloadPath);
+          keptHashes.delete(entry.id);
+        }
+      }
+      // The record of every copy, in the recipe's order, with its hash as this command leaves it.
+      for (const selection of selections) {
+        const write = writes.find(({ id }) => id === selection.id);
+        const entry = /** @type {ArtifactLockEntry} */ (lockedById.get(selection.id));
+        const hash = write?.hash ?? keptHashes.get(selection.id);
+        if (hash !== undefined) copies.records.push({ id: entry.id, version: entry.version, hash });
+      }
+    }
+    // The lock's new hashes are formatted in the dry run as well, so it stops where apply would.
+    if (writes.some(({ previousPayloadHash }) => previousPayloadHash !== undefined)) {
+      await formatRecordText(LOCK_PATH, lockWithPayloadHashes(lock, writes), loadFormatter);
     }
   } catch (error) {
     throw await errorAfterCleanups(error, [dispose]);
   }
-  return { sources, restore, dispose };
+  copies.writes = writes.map(({ stage: _stage, ...write }) => write);
+  return { sources, copies, restore, dispose };
+}
+
+/**
+ * `lock` with the payload hash of each copy in `writes` that changes it.
+ *
+ * @param {{ artifacts: ArtifactLockEntry[] }} lock
+ * @param {PackageCopyWrite[]} writes
+ */
+function lockWithPayloadHashes(lock, writes) {
+  const changed = new Map(
+    writes
+      .filter(({ previousPayloadHash }) => previousPayloadHash !== undefined)
+      .map(({ id, version, payloadHash }) => [`${id}@${version}`, payloadHash]),
+  );
+  return {
+    ...lock,
+    artifacts: lock.artifacts.map((entry) => {
+      const payloadHash = changed.get(`${entry.id}@${entry.version}`);
+      return payloadHash === undefined ? entry : { ...entry, payloadHash };
+    }),
+  };
+}
+
+/**
+ * Commits the package copies in `writes` and the lock's new payload hashes in one artifact
+ * transaction, so an interruption leaves either the old copies with the old hashes or the new
+ * copies with the new hashes (ADR-0029, Decision 4). The lock is read again here, because an
+ * install earlier in the same apply can have changed it since the copies were planned.
+ *
+ * @param {(PackageCopyWrite & { stage: string })[]} writes
+ * @param {() => Promise<ProjectFormatter>} loadFormatter
+ * @returns {Promise<unknown[]>} The failures to remove the staging folder after the commit.
+ */
+async function commitPackageCopies(writes, loadFormatter) {
+  const stagingRoot = resolve(TRANSACTION_ROOT, `${Date.now()}-${process.pid}-copies`);
+  let commitStarted = false;
+  try {
+    await mkdir(join(stagingRoot, "packages"), { recursive: true });
+    /** @type {{ staged: string, target: string }[]} */
+    const operations = [];
+    for (const write of writes) {
+      const staged = join(stagingRoot, "packages", write.id);
+      await cp(write.stage, staged, { recursive: true });
+      operations.push({ staged, target: resolve(write.path) });
+    }
+    if (writes.some(({ previousPayloadHash }) => previousPayloadHash !== undefined)) {
+      const lockText = await formatRecordText(
+        LOCK_PATH,
+        lockWithPayloadHashes(await readLock(), writes),
+        loadFormatter,
+      );
+      const stagedLock = join(stagingRoot, "records", "artifacts.lock.json");
+      await mkdir(dirname(stagedLock), { recursive: true });
+      await writeFile(stagedLock, lockText, { flag: "wx" });
+      operations.push({ staged: stagedLock, target: resolve(LOCK_PATH) });
+    }
+    commitStarted = true;
+    await commitArtifactTransaction(stagingRoot, operations);
+    commitStarted = false;
+  } catch (error) {
+    // A commit that failed part way leaves its journal and staging for recovery.
+    if (commitStarted && !stoppedAtForeignJournal(error) && (await fileExists(TRANSACTION_PATH))) {
+      throw error;
+    }
+    throw errorWithLeftovers(
+      error,
+      await cleanupFailures([() => removeStagingFolder(stagingRoot)]),
+    );
+  }
+  // The copies are in place, so a staging folder that stays is reported, not an error (#1033).
+  return cleanupFailures([() => removeStagingFolder(stagingRoot)]);
 }
 
 /**
@@ -1015,9 +1292,13 @@ async function copyCacheForDryRun(source, destination) {
 
 /**
  * Rebuilds the package `entry` locks, offline from the project's artifact cache, into
- * `temporaryRoot/package`, and checks its payload against the entry's `payloadHash`. A dry run
- * resolves through a copy of the cache in `temporaryRoot`, so it leaves the project's cache, and
- * the folder a linked cache points to, unchanged. The caller owns `temporaryRoot` and removes it.
+ * `temporaryRoot/package`, with the tarball's bytes. The resolved integrity must equal the lock's,
+ * and pacote verifies the cached tarball against it, so the bytes are the locked package's. The
+ * payload is not compared with the lock's `payloadHash`: that hash covers the payload as Calavera
+ * wrote it into the project, which the project's formatter can change (ADR-0029, Decision 4), so
+ * the caller formats the rebuilt copy and records its hash. A dry run resolves through a copy of
+ * the cache in `temporaryRoot`, so it leaves the project's cache, and the folder a linked cache
+ * points to, unchanged. The caller owns `temporaryRoot` and removes it.
  *
  * @param {ArtifactLockEntry} entry
  * @param {string} temporaryRoot An empty folder outside the project.
@@ -1039,9 +1320,9 @@ export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registr
       cache,
       offline: true,
     });
-    // #1364: the payload hash below catches a changed payload, but not the other files of the
-    // tarball, such as its package.json, so the integrity is compared first, before the package
-    // is extracted, as `assertLockedIntegrity` compares it for `artifacts install`.
+    // #1364: the integrity covers every file of the tarball, so it is compared before the
+    // package is extracted, as `assertLockedIntegrity` compares it for `artifacts install`, and
+    // pacote then verifies the cached bytes against it (ADR-0029, Decision 3).
     if (resolution.integrity !== entry.integrity) {
       // The rebuild has no recipe path, so the remedy names the update command's flags in words.
       throw Object.assign(
@@ -1052,9 +1333,6 @@ export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registr
       );
     }
     const extracted = await registry.extract(resolution, stage, packageJson.version);
-    if (extracted.payloadHash !== entry.payloadHash) {
-      throw new Error(`Locked payload hash mismatch for ${entry.id}.`);
-    }
     return { stage, extracted };
   } finally {
     // The copy keeps the modes of the cache's folders, so a read-only folder would stop the
@@ -1962,17 +2240,20 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
  *
  * @param {{ ai?: unknown }} recipe
  * @param {ArtifactSelection[]} selections
- * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, afterCommit?: () => Promise<void>, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
- *   `loadFormatter` formats the state and the lock the transaction commits (#838). `afterCommit`
- *   runs right after the commit, before anything else, and only apply's install passes it.
+ * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, approvedCopies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
+ *   `loadFormatter` formats the state and the lock the transaction commits (#838), and, in a Vite+
+ *   project, the package copies, whose payload hash the lock records as formatted (ADR-0029).
+ *   `approvedCopies` holds the hash of each copy the approving dry run computed, which each staged
+ *   copy must match before anything is committed (Decision 6). `afterCommit` runs right after the
+ *   commit, before anything else, and only apply's install passes it.
  * @param {ArtifactRegistry} registry
- * @returns {Promise<{ entries: ArtifactLockEntry[], changes: AiChange[], sourcePaths: Map<string, string>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
+ * @returns {Promise<{ entries: ArtifactLockEntry[], changes: AiChange[], sourcePaths: Map<string, string>, copies: PackageCopyPlan, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
  */
 async function stageArtifactInstall(recipe, selections, plan, registry) {
   const { locked: lockedPlan, approvedById, advanceIds, artifactTag, dryRun, loadFormatter } = plan;
   // A project whose formatter cannot load, or that links a folder the install writes into
   // (#1193), stops the dry run and the install alike, before anything is resolved or staged.
-  await loadFormatter();
+  const formatter = await loadFormatter();
   await refuseLinkedArtifactFolders(artifactInstallFolders(recipe, selections));
   const stagingRoot = dryRun
     ? await createTemporaryFolder("calavera-artifact-stage-")
@@ -1983,6 +2264,13 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
   const sourcePaths = new Map();
   /** @type {ArtifactLockEntry[]} */
   const nextEntries = [];
+  /** @type {PackageCopyPlan} */
+  const copies = {
+    writes: [],
+    records: [],
+    formatterInputs: formatter.copies === undefined ? undefined : await formatter.copies.inputs(),
+    unchecked: [],
+  };
   const collected = registryNotes();
   let commitStarted = false;
 
@@ -2039,6 +2327,31 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
     for (const { selection, resolution } of resolutions) {
       const stage = join(stagingRoot, "packages", selection.id);
       const extracted = await registry.extract(resolution, stage, packageJson.version);
+      // ADR-0029, Decisions 1 and 2: in a Vite+ project the copy is written in the formatter's
+      // shape, and the lock records the hash of the payload as written. Unformatted bytes are the
+      // tarball's, whose hash the extraction already computed.
+      const formatted = await formatPackageCopy(
+        stage,
+        packageCopyTarget(selection.id, resolution.version),
+        formatter,
+      );
+      copies.unchecked.push(...formatted.unchecked);
+      const payloadHash = formatted.changed
+        ? await hashArtifactPayload(extracted.payloadPath)
+        : extracted.payloadHash;
+      const locked = lockedPlan?.byId.get(selection.id);
+      const write = packageCopyWrite(
+        "install",
+        {
+          id: selection.id,
+          version: resolution.version,
+          ...(locked?.version === resolution.version ? { payloadHash: locked.payloadHash } : {}),
+        },
+        payloadHash,
+        await packageCopyHash(stage),
+      );
+      copies.writes.push(write);
+      copies.records.push({ id: write.id, version: write.version, hash: write.hash });
       sourcePaths.set(selection.id, extracted.payloadPath);
       const resolvedArtifact = resolveAiArtifacts({ ai: [selection] }, sourcePaths)[0];
       if (!resolvedArtifact) throw new Error(`Could not resolve artifact ${selection.id}.`);
@@ -2053,9 +2366,12 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
         manifestVersion: 1,
         ...(selection.target ? { target: selection.target } : {}),
         destination: resolvedArtifact.path,
-        payloadHash: extracted.payloadHash,
+        payloadHash,
       });
     }
+    // ADR-0029, Decision 6: a copy whose bytes differ from what the approving dry run computed
+    // stops the install before anything is committed.
+    assertApprovedCopies(copies.writes, plan.approvedCopies, plan.dryRunCommand);
 
     const state = await readState();
     const outputRoot = join(stagingRoot, "outputs");
@@ -2126,6 +2442,7 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
       entries: nextEntries,
       changes: applied.changes,
       sourcePaths,
+      copies,
       dispose,
       ...collected.notes(),
     };

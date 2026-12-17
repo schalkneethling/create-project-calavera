@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -19,6 +20,8 @@ import {
   composerRecipe,
 } from "../../../apps/composer/recipe-builder.js";
 import { aiArtifactOutputPaths } from "../src/ai/artifacts.js";
+import { packageCopyHash } from "../src/package-copies.js";
+import { writeVitePlusFormatter } from "./vite-plus-fixtures.mjs";
 import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { callMcpTool } from "../src/mcp.js";
 import { aiArtifactRecipeItems, buildRecipe, validateRecipe } from "../src/recipe.js";
@@ -29,6 +32,10 @@ import {
 } from "./project-snapshot.mjs";
 
 const execFileAsync = promisify(execFile);
+// pacote is artifact-core's dependency, which extracts a packed tarball as Calavera does.
+const pacote = createRequire(
+  fileURLToPath(import.meta.resolve("@schalkneethling/calavera-artifact-core")),
+)("pacote");
 const artifactPackagesRoot = fileURLToPath(new URL("../../artifacts/", import.meta.url));
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const packedRegistryPreload = fileURLToPath(
@@ -92,6 +99,22 @@ async function packArtifact(directory) {
       .update(await readFile(path))
       .digest("base64")}`,
   };
+}
+
+/**
+ * The hash of the package copy the tarball at `path` extracts to, as a project without Vite+ keeps
+ * it (ADR-0029, Decision 6).
+ *
+ * @param {string} path
+ */
+async function packedCopyHash(path) {
+  const destination = await mkdtemp(join(tmpdir(), "calavera-packed-copy-"));
+  try {
+    await pacote.extract(`file:${path}`, destination);
+    return await packageCopyHash(destination);
+  } finally {
+    await rm(destination, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -304,6 +327,15 @@ test("a first apply of a Composer-built recipe with artifacts installs them thro
         assert.ok(packed);
         return { id, version: packed.version, tag: "latest", integrity: packed.integrity };
       }),
+      // ADR-0029, Decision 6: the project does not use Vite+, so each copy holds the tarball's
+      // bytes, and the plan records the hash of the extracted tarball.
+      packageCopies: await Promise.all(
+        ids.map(async (id) => {
+          const packed = packedArtifacts.get(id);
+          assert.ok(packed);
+          return { id, version: packed.version, hash: await packedCopyHash(packed.path) };
+        }),
+      ),
     }),
     projectDirectory,
   );
@@ -321,6 +353,82 @@ test("a first apply of a Composer-built recipe with artifacts installs them thro
     assert.equal(packageJson.devDependencies, undefined);
   } finally {
     process.chdir(originalDirectory);
+  }
+});
+
+// ADR-0029, Decision 9: in a project that Vite+ manages, with formatter settings other than
+// Oxfmt's defaults, the real CLI installs the packed tarballs in the shape `vp fmt` gives them, so
+// the project's format check passes on every copy and a second apply rewrites nothing. The Vite+
+// stand-in hands `vp fmt` to this repository's Oxfmt, which reads `.oxfmtrc.json`.
+test("a first apply in a Vite+ project with non-default formatter settings writes the packed artifacts in the formatter's shape", async () => {
+  const ids = ["skill-code-review", "skill-css-tokens", "skill-release-with-confidence"];
+  const recipe = {
+    ...buildRecipe("minimal", [], "npm"),
+    ai: aiArtifactRecipeItems(ids.map((id) => ({ id }))),
+  };
+  const projectDirectory = await freshProject("vite-plus-formatted-copies");
+  await writeFile(
+    join(projectDirectory, "package.json"),
+    `${JSON.stringify({ name: "vite-plus-formatted-copies", private: true, type: "module", devDependencies: { "vite-plus": "1.0.0" } }, null, 2)}\n`,
+  );
+  await writeVitePlusFormatter(projectDirectory);
+  await writeFile(join(projectDirectory, "vite.config.ts"), "export default {};\n");
+  await writeFile(
+    join(projectDirectory, ".oxfmtrc.json"),
+    `${JSON.stringify({ semi: false, singleQuote: true, printWidth: 60, useTabs: true }, null, 2)}\n`,
+  );
+  await writeFile(
+    join(projectDirectory, "calavera.config.json"),
+    `${JSON.stringify(recipe, null, 2)}\n`,
+  );
+  /** @param {string[]} args */
+  const runCli = (args) =>
+    execFileAsync(process.execPath, ["--import", packedRegistryPreload, cliPath, ...args], {
+      cwd: projectDirectory,
+    });
+  const vpFmt = (/** @type {string[]} */ args) =>
+    execFileAsync(
+      process.execPath,
+      [join(projectDirectory, "node_modules/vite-plus/bin/vp"), "fmt", ...args],
+      { cwd: projectDirectory },
+    );
+
+  await runCli(["apply", "--yes", "--no-install"]);
+
+  // The format check that `vp check` runs passes on every copy.
+  await vpFmt(["--check", ".calavera/packages"]);
+  const lock = JSON.parse(
+    await readFile(join(projectDirectory, ".calavera/artifacts.lock.json"), "utf8"),
+  );
+  let rewritten = 0;
+  for (const id of ids) {
+    const packed = packedArtifacts.get(id);
+    const artifact = artifactForId(id);
+    assert.ok(packed && artifact);
+    const entry = lock.artifacts.find((/** @type {{ id: string }} */ item) => item.id === id);
+    const payload = join(
+      projectDirectory,
+      ".calavera/packages",
+      id,
+      packed.version,
+      artifact.payload,
+    );
+    // The lock's payload hash is the hash of the payload as written, and the integrity is the
+    // packed tarball's.
+    assert.equal(entry.payloadHash, await hashArtifactPayload(payload), id);
+    assert.equal(entry.integrity, packed.integrity, id);
+    const shipped = await hashArtifactPayload(join(artifactPackagesRoot, id, artifact.payload));
+    if (entry.payloadHash !== shipped) rewritten += 1;
+  }
+  assert.ok(rewritten > 0, "the settings reformatted no payload, so the case checks nothing");
+
+  const before = await snapshotDirectory(projectDirectory);
+  await runCli(["apply", "--yes", "--no-install"]);
+  const after = await snapshotDirectory(projectDirectory);
+  for (const path of Object.keys({ ...before, ...after })) {
+    if (path.startsWith(".calavera/packages/") || path === ".calavera/artifacts.lock.json") {
+      assert.equal(after[path], before[path], `the second apply changed ${path}`);
+    }
   }
 });
 
@@ -349,6 +457,7 @@ test("a first apply of a Composer-built recipe with artifacts installs them thro
       expectedApplyPlan({
         recipe: preview.result.recipe,
         artifacts: preview.result.autoInstalledArtifacts,
+        packageCopies: preview.result.packageCopies,
       }),
     );
 
