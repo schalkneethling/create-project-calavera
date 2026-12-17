@@ -608,6 +608,13 @@ other platform, such as Windows or macOS on Intel, `test:explore` stops with
 The integration is `experimental`, because Bombadil is before 1.0 and its specification API may
 change between minor versions (ADR-0027, Decision 6).
 
+The hosted Composer offers `bombadil` only when the published CLI is 7.2.0 or later. It marks it
+Experimental and lists the Vite+ requirement, the `test:explore` script, the platforms, and the
+workspace-member scope under the Property-based UI testing heading. The `notes` of
+`list_integrations` and `describe_integration` and the `explain_recipe` reason in the MCP server
+build the same conditions from the catalog entry. The Calavera skill tells an agent to show them,
+and a test keeps its Bombadil guidance in step with the catalog entry.
+
 ### fast-check property-based testing
 
 The optional `fast-check` integration installs [fast-check](https://fast-check.dev) with

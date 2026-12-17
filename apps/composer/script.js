@@ -249,6 +249,16 @@ const integrationHintIds = {
 };
 
 /**
+ * The id of the chip that shows an integration's status, so the integration's checkbox names the
+ * status, such as Experimental, in aria-describedby before its notes.
+ *
+ * @param {string} id
+ */
+function integrationStatusId(id) {
+  return `integration-status-${id}`;
+}
+
+/**
  * The id of the group hint that holds an integration's notes, so the integration's checkbox
  * names them in aria-describedby.
  *
@@ -270,16 +280,19 @@ function integrationRow(integration) {
     name: "integration",
     id: integration.id,
     label: integration.label,
-    describedBy:
-      [
-        integrationHintIds[integration.id],
-        integration.notes.length > 0 ? integrationNotesId(integration.id) : undefined,
-      ]
-        .filter(Boolean)
-        .join(" ") || undefined,
+    describedBy: [
+      integrationStatusId(integration.id),
+      integrationHintIds[integration.id],
+      integration.notes.length > 0 ? integrationNotesId(integration.id) : undefined,
+    ]
+      .filter(Boolean)
+      .join(" "),
     chip: element(
       "span",
-      { class: `chip ${statusChipClasses[integration.status] ?? "chip-optional"}` },
+      {
+        class: `chip ${statusChipClasses[integration.status] ?? "chip-optional"}`,
+        id: integrationStatusId(integration.id),
+      },
       [integration.statusLabel],
     ),
     details,

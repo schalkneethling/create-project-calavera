@@ -16,6 +16,24 @@ export const platformLabels = Object.freeze({
   "linux-arm64": "Linux on arm64",
 });
 
+/** Joins items as a sentence lists them: "a", "a and b", or "a, b, and c". */
+const sentenceList = new Intl.ListFormat("en", { type: "conjunction" });
+
+/**
+ * The platforms an integration's `platforms` lists, named and joined as a sentence lists them, so
+ * the dry-run finding and the notes in the Composer and the MCP descriptions name them alike.
+ *
+ * @param {string[]} platforms
+ */
+export function platformSentence(platforms) {
+  return sentenceList.format(
+    platforms.map(
+      (platform) =>
+        platformLabels[/** @type {keyof typeof platformLabels} */ (platform)] ?? platform,
+    ),
+  );
+}
+
 /**
  * The JavaScript and TypeScript toolchain integrations ADR-0002 to ADR-0006 removed from the
  * catalog, each with what Vite+ provides in its place and the ADR that removed it. A recipe written

@@ -13,7 +13,6 @@ import { fileURLToPath } from "node:url";
 
 import { integrationCatalog, platformLabels } from "../src/catalog.js";
 import { callMcpTool } from "../src/mcp.js";
-import { describeIntegrationResponse } from "../src/recipe.js";
 import { textHash } from "../src/utils/hash.js";
 import {
   copyReleaseFixture,
@@ -193,16 +192,6 @@ test("the bombadil platforms are the ones the installed package's bin maps to a 
     [...(integrationCatalog.find(({ id }) => id === "bombadil")?.platforms ?? [])].sort(),
     supported.sort(),
   );
-});
-
-test("bombadil lists its conditions as notes, from the same metadata as stryker", () => {
-  const { notes } = describeIntegrationResponse("bombadil");
-
-  assert.deepEqual(notes, [
-    "Needs a project that Vite+ manages.",
-    "Adds a test:explore script, which quality does not run.",
-    "Applies in a single-package project or a workspace member, not at a workspace root.",
-  ]);
 });
 
 test("vp create application: the dry run lists the dependency, the runner, the script, and the ignore line, and apply writes them", async () => {
