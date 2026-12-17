@@ -17,6 +17,7 @@ import {
   APPLY_PLAN_PATH,
   assertOnlyApplyPlanWritten,
   expectedApplyPlan,
+  payloadOnlyCopyHash,
   snapshotDirectory,
 } from "./project-snapshot.mjs";
 
@@ -113,6 +114,7 @@ for (const [dryRunCommand, applyCommand] of [
         expectedApplyPlan({
           recipe,
           artifacts: [{ id: GOAL, version: "0.1.0", tag: "latest", integrity: INTEGRITY }],
+          packageCopies: [{ id: GOAL, version: "0.1.0", hash: await payloadOnlyCopyHash(GOAL) }],
         }),
         root,
       );

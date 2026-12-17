@@ -1,7 +1,8 @@
 // @ts-check
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { execa } from "execa";
 
@@ -28,6 +29,19 @@ import { FormatterFailure } from "./formatter-failure.js";
  *   `path`, relative to the project root. The path decides the language and which settings and
  *   ignore patterns apply, so one formatter handles JSON and Markdown alike; a file type Oxfmt
  *   does not support is an error. It never writes the file.
+ * @property {PackageCopyFormatting} [copies] Present only in a project Vite+ manages, where the
+ *   artifact package copies are written in the formatter's shape (ADR-0029). A formatter without
+ *   it leaves the copies byte-exact.
+ */
+
+/**
+ * @typedef {object} PackageCopyFormatting
+ * @property {() => Promise<string>} inputs A fingerprint of the formatter's inputs: the installed
+ *   vite-plus version and the bytes of the project's Vite config and `.editorconfig` (ADR-0029,
+ *   Decision 5). It changes when one of them changes.
+ * @property {(paths: string[]) => Promise<string[]>} outOfShape The files among `paths`, which are
+ *   relative to the project root and exist there, that `vp fmt` would change, from one
+ *   `vp fmt --list-different` run that reads each file at its path.
  */
 
 /**
@@ -130,7 +144,89 @@ export async function loadProjectFormatter(
       }
       return result.stdout;
     },
+    copies: {
+      inputs: () => formatterInputs(projectDirectory, manifest.version),
+      async outOfShape(paths) {
+        if (paths.length === 0) return [];
+        // --list-different prints the path of each file vp fmt would change, one per line, as it
+        // was given, and exits with 1 when there is one. --no-error-on-unmatched-pattern keeps a
+        // run whose files the project's ignore patterns all cover from failing (vite-plus 1.8.0).
+        const result = await execa(
+          process.execPath,
+          [vp, "fmt", "--list-different", "--no-error-on-unmatched-pattern", ...paths],
+          { cwd: projectDirectory, reject: false, timeout },
+        );
+        if (result.timedOut) {
+          throw new FormatterFailure(
+            "timeout",
+            `${description} did not finish checking the artifact package copies within ${timeout / 1000} seconds, so Calavera stopped it. Check that vite.config.ts does not wait on anything when vp fmt loads it, then run Calavera again.`,
+          );
+        }
+        // Only a line that names one of the paths counts, so a line vite.config.ts prints can
+        // never add a file, and a file it names by chance only costs a stdin run, whose output
+        // Calavera checks.
+        const requested = new Set(paths);
+        // Oxfmt may name a path with the operating system's separator, as on Windows.
+        const listed = result.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim().replaceAll("\\", "/"))
+          .filter((line) => requested.has(line));
+        if (result.exitCode === 0 || (result.exitCode === 1 && listed.length > 0)) {
+          return [...new Set(listed)];
+        }
+        // #1157: vp fmt's output is not quoted, because vite.config.ts can print anything.
+        throw new FormatterFailure(
+          "failed",
+          `${description} could not check the artifact package copies: ${howItEnded(result)}. Calavera does not show vp fmt's output. Check that vite.config.ts loads without errors, which vp fmt --check in the project reports, then run Calavera again.`,
+        );
+      },
+    },
   };
+}
+
+/** The names Vite+ reads its configuration from, in the project root. */
+const VITE_CONFIG_NAMES = [
+  "vite.config.ts",
+  "vite.config.mts",
+  "vite.config.cts",
+  "vite.config.js",
+  "vite.config.mjs",
+  "vite.config.cjs",
+];
+
+/**
+ * The fingerprint of what decides how vp fmt formats a file in `projectDirectory`, as far as
+ * Calavera can name it: the vite-plus version, which brings the Oxfmt version, the bytes of each
+ * Vite config file in the project root, and the bytes of each `.editorconfig` from the project root
+ * up to the file system's root, because an EditorConfig file in a parent folder applies too until
+ * one sets `root = true`. A setting that the config reads from somewhere else, such as an
+ * environment variable, is not in it (ADR-0029, Decision 5).
+ *
+ * @param {string} projectDirectory
+ * @param {string} vitePlusVersion
+ */
+async function formatterInputs(projectDirectory, vitePlusVersion) {
+  const hash = createHash("sha256").update(`vite-plus ${vitePlusVersion}\0`);
+  /** @param {string} path @param {string} label */
+  const add = async (path, label) => {
+    try {
+      const bytes = await readFile(path);
+      hash.update(`${label}\0`).update(bytes).update("\0");
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") throw error;
+    }
+  };
+  for (const name of VITE_CONFIG_NAMES) await add(join(projectDirectory, name), name);
+  // Each folder's `.editorconfig` is labeled by how many folders above the project it is, so the
+  // fingerprint does not change when the project moves.
+  let folder = resolve(projectDirectory);
+  for (let level = 0; ; level += 1) {
+    await add(join(folder, ".editorconfig"), `${"../".repeat(level)}.editorconfig`);
+    const parent = dirname(folder);
+    if (parent === folder) break;
+    folder = parent;
+  }
+  return `sha256-${hash.digest("base64")}`;
 }
 
 /**

@@ -131,7 +131,11 @@ test("dry_run_apply shows the wiring and the warnings, returns the recipe with t
     await assertOnlyApplyPlanWritten(
       before,
       await snapshot(),
-      expectedApplyPlan({ recipe: result.recipe, artifacts: result.autoInstalledArtifacts }),
+      expectedApplyPlan({
+        recipe: result.recipe,
+        artifacts: result.autoInstalledArtifacts,
+        packageCopies: result.packageCopies,
+      }),
     );
   });
 });

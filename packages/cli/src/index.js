@@ -60,6 +60,7 @@ import {
   deleteApplyPlan,
   isTemporaryPlanName,
   lockHash,
+  APPLY_PLAN_SCHEMA_VERSION,
   plannedArtifacts,
   planLeftover,
   readPlanOnDisk,
@@ -224,6 +225,7 @@ import {
   optionalStringArray,
   stateShowsEarlierApply,
   withCodeRabbitFilters,
+  withPackageCopies,
 } from "./state.js";
 import { planStagingLeftovers, removeStagingLeftovers } from "./staging-leftovers.js";
 import {
@@ -322,6 +324,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {InitPrompts} [initPrompts] Replaces the terminal prompts that `init` itself asks, so tests can answer them in-process (#1092). The input and test runner prompts that apply also asks are not part of it.
  * @property {import("./manifest-decision.js").AskForManifestChoice} [askForManifestChoice] Replaces the terminal prompt for the manifest choice, so tests can answer it (#430). It is used only where apply could prompt, and never in a dry run.
  * @property {ArtifactLockEntry[]} [approvedArtifacts] Artifacts a dry run reported it would lock; apply installs them at exactly those versions, and refuses one the registry serves with another integrity (#1364).
+ * @property {PackageCopyWrite[]} [approvedPackageCopies] The package copies a dry run reported it would write, as `init --apply` passes them in memory instead of through a plan (ADR-0024, Decision 2); apply stops before writing anything when a copy it would write has another hash (ADR-0029, Decision 6).
  * @property {string} [approvalDryRun] The dry-run command that a refusal of an approved artifact version, or of the apply plan, tells the person to run again.
  * @property {boolean} [applyPlan] Turns the apply plan on (ADR-0024): a dry run of a recipe that selects an artifact writes `.calavera/apply-plan.json`, and an apply reads, checks, installs from, and deletes it. Only `apply`, `update`, `dry_run_apply`, and `apply_recipe` pass it, and the apply-at-ancestor branch passes it on.
  * @property {PackageManager} [packageManager]
@@ -438,6 +441,8 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {string[]} wiringWarnings Why written wiring would not act yet, such as Git hooks that no dispatcher runs, with the remedy. They never stop apply.
  * @property {IgnoreChange[]} ignoreChanges The lines each integration adds to or removes from .gitignore and .htmlvalidateignore (ADR-0016), and the block that keeps the artifact cache out of Git (#841), so the approval boundary shows the exact lines.
  * @property {StagingLeftover[]} stagingLeftovers Each entry of `.calavera/.staging/` (#1034): an old copy of a locked package that apply removes, or anything else, which apply keeps and reports.
+ * @property {PackageCopyWrite[]} packageCopies Each artifact package copy under `.calavera/packages/` that apply writes (ADR-0029): an install, a locked package rebuilt from the artifact cache, or a copy rewritten in the project's formatter's shape, with the hash of the whole copy and the payload hash the lock records for it, and the one it replaces.
+ * @property {string[]} uncheckedPackageFiles Each file of a copy apply writes that Oxfmt formats but Calavera keeps byte-exact, because it cannot check the formatter's output for that type, so `vp check` may report it (ADR-0029, Decision 1).
  * @property {TemporaryFolderLeftover[]} temporaryFolderLeftovers Each temporary folder the command could not remove once it no longer needed it (#1033), with the error's code and the remedy. The command still finishes.
  * @property {Recipe} recipe The recipe apply used, with every artifact input filled in. After a dry run, pass this recipe to apply, so the values cannot change between approval and apply.
  * @property {RolledBackTransaction} [rolledBackTransaction] Present when apply first rolled back an artifact transaction that an interrupted command left (#612): the project paths the rollback restored from their backups, and those it removed because they did not exist before that transaction.
@@ -516,6 +521,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  *
  * @typedef {{ command: `artifacts ${string}`, [key: string]: unknown }} ArtifactCommandResult
  * @typedef {import("./artifact-lifecycle.js").ArtifactLockEntry} ArtifactLockEntry
+ * @typedef {import("./artifact-lifecycle.js").PackageCopyWrite} PackageCopyWrite
  * @typedef {ArtifactLockEntry & { filesAlreadyMatch: boolean }} AutoInstalledArtifact An artifact apply locks; `filesAlreadyMatch` is true when the files in the project already match its payload, so apply writes none of its outputs (#1021).
  * @typedef {import("./artifact-lifecycle.js").ArtifactRegistryReport} ArtifactRegistryReport
  * @typedef {import("./artifact-lifecycle.js").ArtifactServices} ArtifactServices
@@ -3458,6 +3464,8 @@ async function manifestDecisionResult(recipe, applyOptions, decision) {
     wiringWarnings: [],
     ignoreChanges: [],
     stagingLeftovers: [],
+    packageCopies: [],
+    uncheckedPackageFiles: [],
     temporaryFolderLeftovers: [],
     recipe,
     manifestDecision: decision,
@@ -3990,6 +3998,9 @@ async function applyRecipeHere(
     },
     {
       entries: plan?.approved ?? applyOptions.approvedArtifacts,
+      // ADR-0029, Decision 6: the copies the approving dry run computed, from the plan or, for
+      // init --apply, from its dry run in memory.
+      copies: approvedCopyHashes(plan?.approvedCopies ?? applyOptions.approvedPackageCopies),
       dryRunCommand: applyOptions.approvalDryRun,
       afterCommit: plan?.consume,
     },
@@ -4154,6 +4165,16 @@ async function applyRecipeHere(
       // #1408: the filters apply added to .coderabbit.yaml, recorded where apply plans the file.
       aiResult.codeRabbitFilters,
     );
+    // ADR-0029, Decision 5: what the next apply compares the copies with, in a Vite+ project.
+    nextState = withPackageCopies(
+      nextState,
+      artifactPlan.copies.formatterInputs === undefined
+        ? undefined
+        : {
+            formatterInputs: artifactPlan.copies.formatterInputs,
+            copies: artifactPlan.copies.records,
+          },
+    );
     stateText = await formatStateText(withCreatedPackageJSON(nextState, undefined), loadFormatter);
     // #1085: the install that follows can change package.json, so the record that Calavera
     // created it stays, with the hash of the text apply writes, until the install has finished
@@ -4171,7 +4192,7 @@ async function applyRecipeHere(
       // #988: a locked package that is missing from .calavera/packages/ was rebuilt outside the
       // project during planning, and is copied into place only now, after the last planning step,
       // as the first write apply makes after the auto-install.
-      await artifactPlan.restore();
+      leftoverFailures.push(...(await artifactPlan.restore()));
       await buildAiApplyResult(recipe, applyOptions, aiPreviousState, artifactPlan.sources);
     }
   } catch (error) {
@@ -4396,7 +4417,7 @@ async function applyRecipeHere(
   /** @type {PlanReport} */
   const planReport = plan
     ? applyOptions.dryRun
-      ? await plan.write(autoInstalledArtifacts, loadFormatter)
+      ? await plan.write(autoInstalledArtifacts, artifactPlan.copies.writes, loadFormatter)
       : await plan.finish()
     : {};
   /** @type {ApplyResult} */
@@ -4439,6 +4460,8 @@ async function applyRecipeHere(
     wiringWarnings,
     ignoreChanges,
     stagingLeftovers,
+    packageCopies: artifactPlan.copies.writes,
+    uncheckedPackageFiles: artifactPlan.copies.unchecked,
     temporaryFolderLeftovers: [...leftoverFolders, ...(planReport.leftovers ?? [])],
     recipe,
     ...(manifestDecision ? { manifestDecision } : {}),
@@ -4482,19 +4505,21 @@ async function readApplyPlanForRecipe(recipe, applyOptions) {
   if (applyOptions.dryRun) {
     return {
       approved: undefined,
+      approvedCopies: undefined,
       consume: undefined,
       /** @returns {Promise<PlanReport>} */
       finish: async () => ({}),
       /**
        * @param {ArtifactLockEntry[]} artifacts The dry run's auto-installed artifacts.
+       * @param {PackageCopyWrite[]} copies The package copies the dry run computed (ADR-0029).
        * @param {() => Promise<import("./utils/project-formatter.js").ProjectFormatter>} loadFormatter
        * @returns {Promise<PlanReport>}
        */
-      write: async (artifacts, loadFormatter) => {
+      write: async (artifacts, copies, loadFormatter) => {
         if (!selectsArtifact) return {};
         const { path, leftovers } = await writeApplyPlan(
           {
-            schemaVersion: 1,
+            schemaVersion: APPLY_PLAN_SCHEMA_VERSION,
             ...expected,
             artifacts: artifacts.map(({ id, version, tag, integrity }) => ({
               id,
@@ -4502,6 +4527,7 @@ async function readApplyPlanForRecipe(recipe, applyOptions) {
               tag,
               integrity,
             })),
+            packageCopies: copies.map(({ id, version, hash }) => ({ id, version, hash })),
           },
           loadFormatter,
         );
@@ -4527,7 +4553,7 @@ async function readApplyPlanForRecipe(recipe, applyOptions) {
       reason: `Calavera could not read the plan an earlier dry run wrote${typeof code === "string" ? ` (${code})` : ""}, so it left it in place. Nothing uses it once apply has run, so remove it yourself.`,
     });
   }
-  const approved = selectsArtifact
+  const planned = selectsArtifact
     ? plannedArtifacts(onDisk, {
         ...expected,
         unlockedIds: await unlockedSelectionIds(recipe),
@@ -4545,7 +4571,8 @@ async function readApplyPlanForRecipe(recipe, applyOptions) {
     };
   };
   return {
-    approved: /** @type {ArtifactLockEntry[] | undefined} */ (approved),
+    approved: /** @type {ArtifactLockEntry[] | undefined} */ (planned?.artifacts),
+    approvedCopies: planned?.packageCopies,
     consume: async () => {
       consumed = await remove();
     },
@@ -4553,6 +4580,17 @@ async function readApplyPlanForRecipe(recipe, applyOptions) {
     /** @returns {Promise<PlanReport>} */
     write: async () => ({}),
   };
+}
+
+/**
+ * The hash of each package copy an approval lists, keyed `<id>@<version>`, or undefined without
+ * an approval, so apply without a plan compares nothing (ADR-0029, Decision 6).
+ *
+ * @param {{ id: string, version: string, hash: string }[] | undefined} copies
+ * @returns {Map<string, string> | undefined}
+ */
+function approvedCopyHashes(copies) {
+  return copies && new Map(copies.map(({ id, version, hash }) => [`${id}@${version}`, hash]));
 }
 
 /**
@@ -6886,6 +6924,8 @@ export async function initRecipe(options) {
         assumeYes: true,
         packageManager,
         approvedArtifacts: applyDryRun.autoInstalledArtifacts,
+        // ADR-0029, Decision 6: the package copies the approved dry run computed.
+        approvedPackageCopies: applyDryRun.packageCopies,
         // ADR-0024, Decision 4: init has written the recipe by now, so the remedy for a refused
         // approved version is apply's dry run, with the same --config.
         approvalDryRun: calaveraCommand(recipe, options.config, ["apply"], ["--dry-run"]),

@@ -4,10 +4,27 @@
 // vite-plus 1.0.0. Each case applies to a temporary copy of the committed
 // fixture, never to the fixture itself.
 import assert from "node:assert/strict";
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtempDisposable,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { artifactForId } from "@schalkneethling/calavera-artifact-core";
+import { extractArtifactPackage } from "@schalkneethling/calavera-artifact-core/registry";
+import cliPackageJson from "../package.json" with { type: "json" };
 
 import { containedProjectWriter } from "../src/contained-project-writer.js";
 import { callMcpTool } from "../src/mcp.js";
@@ -352,6 +369,7 @@ async function runFlow({ directory, integrations, quality, guard }, root) {
         expectedApplyPlan({
           recipe: dryRun.result.recipe,
           artifacts: dryRun.result.autoInstalledArtifacts,
+          packageCopies: dryRun.result.packageCopies,
         }),
         root,
         directory,
@@ -768,30 +786,150 @@ test(`vp create ${memberCase?.name}: Given the guard in a workspace member, when
   assert.deepEqual(await snapshotTree(fixture.root), before, "the refusal changed a file");
 });
 
-test("vp create library: Given a registry stand-in that serves a payload whose hash differs from the lock, when apply runs, then it refuses and writes nothing", async () => {
+// pacote's own dependencies, which pack and hash a tarball the way a registry serves one.
+const pacoteRequire = createRequire(
+  createRequire(
+    fileURLToPath(import.meta.resolve("@schalkneethling/calavera-artifact-core")),
+  ).resolve("pacote"),
+);
+const tar = pacoteRequire("tar");
+const ssri = pacoteRequire("ssri");
+
+/**
+ * Packs the workspace package of artifact `id` at `version` as a gzipped tarball under `package/`,
+ * with `added` appended to the payload's SKILL.md, and returns its bytes and sha512 integrity.
+ *
+ * @param {string} id
+ * @param {string} version
+ * @param {string} [added]
+ */
+async function packTarball(id, version, added = "") {
+  const source = fileURLToPath(new URL(`../../artifacts/${id}/`, import.meta.url));
+  const artifact = artifactForId(id);
+  assert.ok(artifact);
+  await using stagedFolder = await mkdtempDisposable(join(tmpdir(), "calavera-packed-"));
+  const staged = stagedFolder.path;
+  for (const file of ["package.json", "calavera-artifact.json", artifact.payload]) {
+    await cp(join(source, file), join(staged, file), { recursive: true });
+  }
+  const manifest = JSON.parse(await readFile(join(staged, "package.json"), "utf8"));
+  await writeFile(join(staged, "package.json"), `${JSON.stringify({ ...manifest, version })}\n`);
+  if (added) {
+    const skill = join(staged, artifact.payload, "SKILL.md");
+    await writeFile(skill, `${await readFile(skill, "utf8")}${added}`);
+  }
+  /** @type {Buffer[]} */
+  const chunks = [];
+  for await (const chunk of tar.c({ gzip: true, cwd: staged, prefix: "package", portable: true }, [
+    "package.json",
+    "calavera-artifact.json",
+    artifact.payload,
+  ])) {
+    chunks.push(chunk);
+  }
+  const bytes = Buffer.concat(chunks);
+  return { bytes, integrity: ssri.fromData(bytes, { algorithms: ["sha512"] }).toString() };
+}
+
+// ADR-0029, Decision 9 (owner approval on #1356, 2026-12-17): this case replaced the stand-in that
+// returned a made-up payload hash, because apply no longer reads the hash the extraction returns
+// (Decision 4). The property it guards, that bytes other than the locked package's are refused
+// under a matching integrity and nothing is written, rests on pacote's verification, so the case
+// runs the real pacote over the project's artifact cache. The cache holds a valid tarball with a
+// changed payload under the locked tarball's digest. pacote reads it, rejects it with EINTEGRITY,
+// discards the entry, and then finds nothing for the offline download, so apply stops with
+// ENOTCACHED, not with the EINTEGRITY that ADR-0029 expected; the owner accepted this on #1356, and
+// #1561 tracks reporting EINTEGRITY. The case still passes when the integrity option is left out of
+// the pacote call, because cacache checks the content against the digest its index records, so
+// this case does not guard that option. The artifact-core tests do: "verified extraction rejects a
+// tarball that fails npm integrity" and "integrity verification is unchanged when the registry is
+// configured", in packages/artifact-core/test/registry.test.mjs.
+test("vp create library: Given an artifact cache that serves other bytes under the locked tarball's integrity, when apply rebuilds the locked package with the real pacote, then it refuses and writes nothing", async () => {
   const [flowCase] = cases;
   await afterApply(flowCase, async ({ recipe, root, project }) => {
-    // Without the stored package, apply restores the locked payload from the registry.
+    const lockPath = join(project, ".calavera/artifacts.lock.json");
+    const lock = JSON.parse(await readFile(lockPath, "utf8"));
+    const { version } = lock.artifacts.find(
+      (/** @type {{ id: string }} */ entry) => entry.id === guardId,
+    );
+    const locked = await packTarball(guardId, version);
+    const changed = await packTarball(guardId, version, "\nA line the registry never published.\n");
+    const cache = join(project, ".calavera/cache/npm");
+    // The download that filled the cache, from a loopback server that is gone before apply runs.
+    const server = createServer((_request, response) => response.end(locked.bytes));
+    await new Promise((listening) => server.listen(0, "127.0.0.1", () => listening(undefined)));
+    const url = `http://127.0.0.1:${/** @type {import("node:net").AddressInfo} */ (server.address()).port}/${guardId}.tgz`;
+    /** @param {{ version?: string, cache: string, offline?: boolean }} request */
+    const resolution = async (request) => ({
+      ...(await registry().resolve({ ...request, id: guardId })),
+      resolved: url,
+      integrity: locked.integrity,
+      cache: request.cache,
+      offline: request.offline ?? false,
+    });
+    await using filled = await mkdtempDisposable(join(tmpdir(), "calavera-filled-cache-"));
+    try {
+      await extractArtifactPackage(
+        await resolution({ cache, offline: false }),
+        filled.path,
+        cliPackageJson.version,
+      );
+    } finally {
+      await new Promise((closed) => server.close(() => closed(undefined)));
+    }
+    await writeFile(
+      lockPath,
+      `${JSON.stringify(
+        {
+          ...lock,
+          artifacts: lock.artifacts.map((/** @type {{ id: string }} */ entry) =>
+            entry.id === guardId ? { ...entry, resolved: url, integrity: locked.integrity } : entry,
+          ),
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    // The cache keeps the locked digest and index entry, with the changed tarball's bytes.
+    const content = join(
+      cache,
+      "content-v2/sha512",
+      Buffer.from(locked.integrity.slice("sha512-".length), "base64")
+        .toString("hex")
+        .replace(/^(..)(..)/, "$1/$2/"),
+    );
+    await chmod(content, 0o644);
+    await writeFile(content, changed.bytes);
+    // Without the stored package, apply rebuilds it from the cache.
     await rm(join(project, ".calavera/packages"), { recursive: true });
-    const served = registry();
-    const tampered = {
-      resolve: served.resolve,
-      extract: async (/** @type {any} */ resolution, /** @type {string} */ destination) => ({
-        ...(await served.extract(resolution, destination)),
-        payloadHash: "f".repeat(64),
-      }),
-    };
-    // #988: the refused restore leaves no staging folder behind.
-    const snapshot = () => snapshotTree(root);
-    const before = await snapshot();
+    const pacoteRegistry = { resolve: resolution, extract: extractArtifactPackage };
+    // pacote discards the cache entry it rejects, so the cache is compared apart from the project.
+    const outsideCache = async () =>
+      new Map(
+        [...(await snapshotTree(root))].filter(
+          ([path]) => !path.startsWith(join(flowCase.directory, ".calavera/cache/")),
+        ),
+      );
+    const before = await outsideCache();
 
     await inDirectory(project, () =>
       assert.rejects(
-        callMcpTool("apply_recipe", { recipe, noInstall: true }, tampered),
-        /Locked payload hash mismatch for skill-protected-branch-guard/,
+        callMcpTool("apply_recipe", { recipe, noInstall: true }, pacoteRegistry),
+        (/** @type {Error} */ error) => {
+          /** @type {unknown} */
+          let current = error;
+          const codes = [];
+          while (current instanceof Error) {
+            codes.push(/** @type {{ code?: string }} */ (current).code);
+            current = current.cause;
+          }
+          assert.ok(codes.includes("ENOTCACHED"), `codes: ${codes.join(", ")}`);
+          return true;
+        },
       ),
     );
 
-    assert.deepEqual(await snapshot(), before, "the refused apply changed a file");
+    assert.deepEqual(await outsideCache(), before, "the refused apply changed a file");
+    await assert.rejects(stat(content), { code: "ENOENT" }, "pacote kept the rejected bytes");
   });
 });

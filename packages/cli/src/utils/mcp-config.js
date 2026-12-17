@@ -2,7 +2,7 @@
 import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 
-import { parse as parseJsonc } from "jsonc-parser";
+import { applyEdits, findNodeAtLocation, parse as parseJsonc, parseTree } from "jsonc-parser";
 import { TomlError, parse as parseToml } from "smol-toml";
 
 import { normalizePinnedVersion, normalizePublishedPin } from "./earlier-guidance.js";
@@ -95,9 +95,11 @@ async function writeNewProjectJsonConfig(path, config, dryRun, changes, loadForm
 /**
  * The text of a person's harness file after `edits`, which change only Calavera's entry: every other
  * byte stays as the person wrote it (brief C8, #1221). The edited text then goes through the
- * project's formatter only when the file already passes it, as a Vite+ project's `vp check` passes
- * a file it formatted. A file the formatter would change keeps the person's bytes, because
- * formatting it would rewrite the person's lines as well as the entry.
+ * project's formatter, as a Vite+ project's `vp check` passes a file it formatted, when the file
+ * already passes it, or when formatting the edited text changes nothing outside the members the
+ * edits set (ADR-0029, Decision 7), as when only an entry an earlier release wrote is out of shape.
+ * A file the formatter would change elsewhere keeps the person's bytes, because formatting it would
+ * rewrite the person's lines as well as the entry.
  *
  * @param {string} path
  * @param {string} contents
@@ -110,8 +112,50 @@ async function editedProjectJsonText(path, contents, edits, loadFormatter) {
   const formatter = await generatedJSONFormatter(path, loadFormatter);
   // Validated like the edited text, so output that vite.config.ts prints, or a formatter that
   // changes values, stops with its remedy instead of passing as a file the formatter would change.
-  if ((await formatJSONText(contents, path, formatter)) !== contents) return edited;
-  return formatJSONText(edited, path, formatter);
+  const passes = (await formatJSONText(contents, path, formatter)) === contents;
+  const formatted = await formatJSONText(edited, path, formatter);
+  if (passes) return formatted;
+  return changesOnlyMembers(edited, formatted, edits) ? formatted : edited;
+}
+
+/**
+ * Whether `formatted`, the formatter's text for `edited`, differs from it only inside the values of
+ * the members `edits` set: putting each such value from `formatted` in place of the same member's
+ * value in `edited` gives `formatted` back, byte for byte. A member an edit removes has no value
+ * in either text.
+ *
+ * @param {string} edited
+ * @param {string} formatted
+ * @param {import("./json-edit.js").JsonEdit[]} edits
+ */
+function changesOnlyMembers(edited, formatted, edits) {
+  const editedTree = parseTree(withoutBom(edited));
+  const formattedTree = parseTree(withoutBom(formatted));
+  if (editedTree === undefined || formattedTree === undefined) return false;
+  const editedOffset = edited.length - withoutBom(edited).length;
+  const formattedOffset = formatted.length - withoutBom(formatted).length;
+  /** @type {import("jsonc-parser").Edit[]} */
+  const replacements = [];
+  for (const { path, value } of edits) {
+    if (value === undefined) continue;
+    const before = findNodeAtLocation(editedTree, path);
+    const after = findNodeAtLocation(formattedTree, path);
+    if (before === undefined || after === undefined) return false;
+    replacements.push({
+      offset: before.offset,
+      length: before.length,
+      content: formatted.slice(
+        formattedOffset + after.offset,
+        formattedOffset + after.offset + after.length,
+      ),
+    });
+  }
+  // Applied from the last member to the first, so an earlier offset still holds.
+  const body = applyEdits(
+    withoutBom(edited),
+    replacements.sort((a, b) => b.offset - a.offset),
+  );
+  return `${edited.slice(0, editedOffset)}${body}` === formatted;
 }
 
 /**
