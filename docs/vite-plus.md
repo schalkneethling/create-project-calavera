@@ -41,6 +41,11 @@ Calavera adds, on top of that toolchain:
   Calavera offers it only in a project that Vite+ manages, whichever runner the
   recipe names, and not at a workspace root (ADR-0009, ADR-0014). It adds a
   `test:mutation` script and stays out of `quality`.
+- Property-based testing with fast-check, which neither vite-plus nor Vitest
+  provides. The project's own tests import fast-check, so its properties run in
+  `vp test` under Vitest, or under `node --test`. ADR-0028 decides that Calavera will
+  offer it only in a project that Vite+ manages, and not at a workspace root,
+  with no script of its own (#1502).
 - AI artifacts: skills, hooks, and subagents under `.agents/`, versioned as npm
   packages and tracked for updates (`docs/evolution-brief.md` Section 3, C3).
 - MCP registration: a project-local server for Claude Code, Codex, Cursor, or
