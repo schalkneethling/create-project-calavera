@@ -274,10 +274,12 @@ function normalizeCodeRabbitFilters(value) {
     !isPlainObject(value) ||
     !isStringArray(value.added) ||
     !isStringArray(value.removed) ||
-    !value.removed.every((filter) => /** @type {string[]} */ (value.added).includes(filter))
+    !value.removed.every((filter) => /** @type {string[]} */ (value.added).includes(filter)) ||
+    new Set(value.added).size !== value.added.length ||
+    new Set(value.removed).size !== value.removed.length
   ) {
     throw new Error(
-      "Calavera state codeRabbitFilters must be an object with an added and a removed array of strings, and removed may hold only filters in added.",
+      "Calavera state codeRabbitFilters must be an object with an added and a removed array of distinct strings, and removed may hold only filters in added.",
     );
   }
 

@@ -24,7 +24,9 @@ const binPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const artifactPackagesRoot = fileURLToPath(new URL("../../artifacts/", import.meta.url));
 const CONFIG = ".coderabbit.yaml";
 const STATE = ".calavera/state.json";
+const LOCK = ".calavera/artifacts.lock.json";
 const SKILL_ID = "skill-frontend-engineering";
+const SECOND_SKILL_ID = "skill-frontend-testing";
 const REMOVED = "!.claude/skills/**";
 const DRY_RUN_LINE = `    Would leave out the path filter "${REMOVED}", which Calavera added earlier and the project removed.`;
 const APPLY_LINE = `    Left out the path filter "${REMOVED}", which Calavera added earlier and the project removed.`;
@@ -283,6 +285,8 @@ test("apply refuses a damaged codeRabbitFilters record and leaves the file uncha
     ["an added list that is not an array of strings", { added: [1], removed: [] }],
     ["a removed list that is missing", { added: [] }],
     ["a removed filter that was never added", { added: [], removed: [REMOVED] }],
+    ["an added list with a duplicate", { added: [REMOVED, REMOVED], removed: [] }],
+    ["a removed list with a duplicate", { added: [REMOVED], removed: [REMOVED, REMOVED] }],
   ]) {
     await t.test(name, async () => {
       await using fixture = await project();
@@ -427,6 +431,31 @@ test("an apply that installs the skill first keeps the record the install wrote"
       leftOutFilters: [REMOVED],
     });
     assert.equal(await readConfig(fixture.root), edited);
+
+    // A second skill joins the recipe, so this apply installs it first: the install, not the
+    // earlier state, now decides the file, and it must still leave the removed filter out.
+    const withSecondSkill = buildRecipe("minimal", [], "npm", [
+      { id: SKILL_ID },
+      { id: SECOND_SKILL_ID },
+    ]);
+    await applyRecipeObject(
+      withSecondSkill,
+      options,
+      stubRegistry(
+        new Map([
+          [SKILL_ID, "1.0.0"],
+          [SECOND_SKILL_ID, "1.0.0"],
+        ]),
+      ),
+    );
+
+    const lock = JSON.parse(await readFile(join(fixture.root, LOCK), "utf8"));
+    assert.ok(
+      lock.artifacts.some(({ id }) => id === SECOND_SKILL_ID),
+      "the second skill installed",
+    );
+    assert.equal(await readConfig(fixture.root), edited);
+    assert.deepEqual((await readState(fixture.root)).codeRabbitFilters.removed, [REMOVED]);
   } finally {
     process.chdir(originalDirectory);
   }
