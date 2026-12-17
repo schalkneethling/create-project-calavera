@@ -1311,6 +1311,10 @@ link, because the update check fills the registry cache in `.calavera/cache`.
 the Calavera state file into it. A run that ends at the `package.json` choice,
 such as one with `--manifest-choice abandon`, writes nothing and ends before
 this check.
+They also stop, as `--init` does, when `.calavera/state.json` is a symbolic link
+that leads outside the project, or a link to a missing file outside the project
+that writing would create. A `.calavera/state.json` link whose target is inside
+the project is not refused.
 `--init`, `agent-init`, and `bootstrap` stop before they write anything, with or
 without `--dry-run`, when `.agents`, `.agents/skills`, `.agents/skills/calavera`,
 `.agents/calavera`, or `.calavera` is a symbolic link, because those are the
