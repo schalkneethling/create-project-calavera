@@ -1,6 +1,6 @@
 # ADR-0029: Artifact Package Copies Are Written in the Shape the Project's Formatter Produces
 
-- **Status:** Proposed (2026-12-16)
+- **Status:** Accepted (2026-12-17, Schalk Neethling, on #1356)
 - **Date:** 2026-12-16
 - **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1356; extended by https://github.com/schalkneethling/create-project-calavera/issues/1413
 - **Code references:** Line numbers refer to `main` at commit e639fce.
