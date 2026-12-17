@@ -26,6 +26,7 @@ Load reference files based on test type:
 - **E2E tests**: `references/locator-strategies.md`, `references/aria-snapshots.md`
 - **Visual regression tests**: `references/visual-regression.md`
 - **Accessibility audits**: `references/accessibility-testing.md`
+- **Property-based tests (fast-check, Bombadil)**: `references/property-based-testing.md`
 - **Structure validation**: `references/aria-snapshots.md` — consolidate multiple assertions into one
 - **All tests**: Start with this file for core workflow
 
@@ -85,6 +86,8 @@ Function: filterProducts(products, category)
 ```
 
 The distinction: acceptance tests should rarely change on refactor; implementation tests may need updates when internals change.
+
+When a rule must hold for every input, such as an encoder that must match the platform's own, or a parser that must refuse every malformed value, add a property-based test next to the examples. Load `references/property-based-testing.md` before writing one: it covers choosing an oracle, building generators that reach the case under test, and breaking the code on purpose to show that the property can fail.
 
 ### Step 4: Choose Test Type
 
@@ -346,3 +349,4 @@ Load these files for detailed guidance:
 - `references/aria-snapshots.md` — Structure validation, consolidating assertions
 - `references/accessibility-testing.md` — axe-core integration, WCAG targeting
 - `references/visual-regression.md` — Screenshot testing, baseline management
+- `references/property-based-testing.md` — fast-check and Bombadil properties, oracles, generators, and replaying failures
