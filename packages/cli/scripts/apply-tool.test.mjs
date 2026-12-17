@@ -20,6 +20,7 @@ import {
   APPLY_PLAN_PATH,
   assertOnlyApplyPlanWritten,
   expectedApplyPlan,
+  payloadOnlyCopyHash,
   snapshotDirectory,
 } from "./project-snapshot.mjs";
 import {
@@ -265,6 +266,7 @@ test("the dry run's apply plan covers the added ids, and an apply whose --tool l
       expectedApplyPlan({
         recipe: { ...JSON.parse(text), integrations: ["editorconfig", "knip"] },
         artifacts: [{ id: GOAL, version: "0.1.0", tag: "latest", integrity: INTEGRITY }],
+        packageCopies: [{ id: GOAL, version: "0.1.0", hash: await payloadOnlyCopyHash(GOAL) }],
       }),
       root,
     );
