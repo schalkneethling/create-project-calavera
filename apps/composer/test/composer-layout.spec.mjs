@@ -150,6 +150,43 @@ test("bombadil is offered from CLI 7.2.0 as experimental, with its script and pl
   await expect(checkbox).toHaveAccessibleDescription(`Experimental ${notes}`);
 });
 
+// #1504: fast-check needs only its catalog fields. One package serves every runner (ADR-0028
+// Decision 3), so selecting it shows no runner choice and records no integration options.
+test("fast-check is offered from CLI 7.2.0 as optional, with no runner choice", async ({
+  page,
+}) => {
+  const fastCheckRow = page.locator(".row", {
+    has: page.locator('[name="integration"][value="fast-check"]'),
+  });
+  const group = page.locator(".group", {
+    has: page.getByRole("heading", { name: "Property-based testing", exact: true }),
+  });
+  const notes =
+    "Needs a project that Vite+ manages. Applies in a single-package project or a workspace member, not at a workspace root.";
+
+  await openComposer(page, "7.1.0");
+  await expect(fastCheckRow).toHaveCount(0);
+
+  await openComposer(page, "7.2.0");
+  const checkbox = fastCheckRow.getByRole("checkbox", { name: "fast-check" });
+  await expect(checkbox).toBeAttached();
+  await expect(fastCheckRow.locator(".chip")).toHaveText("Optional");
+  await expect(group.locator(".hint")).toHaveText(notes);
+  await expect(group.locator(".hint")).toBeVisible();
+  await expect(checkbox).toHaveAccessibleDescription(`Optional ${notes}`);
+
+  // Selecting it reveals no options panel, such as the one Stryker shows for its runners.
+  const regions = page.getByRole("region");
+  const regionCount = await regions.count();
+  await checkbox.check();
+  await expect(checkbox).toBeChecked();
+  await expect(regions).toHaveCount(regionCount);
+  await expect(page.getByRole("region", { name: "fast-check" })).toHaveCount(0);
+  const recipe = await recipeOutput(page);
+  expect(recipe.integrations).toContain("fast-check");
+  expect(recipe.integrationOptions).toBeUndefined();
+});
+
 test("the Stryker test runner control appears with stryker and records only node:test", async ({
   page,
 }) => {
