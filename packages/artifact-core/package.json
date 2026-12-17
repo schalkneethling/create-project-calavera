@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@npmcli/agent": "5.0.2",
+    "cacache": "21.0.2",
     "ini": "7.0.0",
     "pacote": "22.0.2",
     "semver": "7.8.6",

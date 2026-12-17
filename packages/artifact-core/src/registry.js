@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 
+import cacache from "cacache";
 import pacote from "pacote";
 import semver from "semver";
 
@@ -126,6 +127,7 @@ export async function extractArtifactPackage(resolution, destination, cliVersion
   // tarball URL check judges that same rewritten URL (#1194).
   const tarballUrl = pacoteTarballUrl(resolution.resolved, npm.registryUrl);
   assertTarballUrl(resolution.packageName, resolution.resolved, tarballUrl);
+  if (resolution.offline) await assertCachedIntegrity(resolution);
   await withTarballRefusal(resolution.packageName, resolution.resolved, () =>
     withNpmDiagnostics(npm, () =>
       withAuthFailure(
@@ -164,6 +166,31 @@ export async function extractArtifactPackage(resolution, destination, cliVersion
   }
 
   return { manifest, payloadPath, payloadHash: await hashArtifactPayload(payloadPath) };
+}
+
+/**
+ * Checks the content the npm cache holds for an offline extraction against the integrity the
+ * resolution expects (#1561). pacote 22 removes cached content that fails the integrity and then
+ * tries the offline download, which reports ENOTCACHED, so its error hides the cause. cacache reads
+ * the content by its digest and fails with EINTEGRITY when the bytes do not match. A cache that
+ * holds no content for the digest is left to pacote, which reports ENOTCACHED as before.
+ *
+ * @param {{ packageName: string, version: string, integrity?: string, cache: string }} resolution
+ */
+async function assertCachedIntegrity({ packageName, version, integrity, cache }) {
+  if (!integrity) return;
+  try {
+    await cacache.get.byDigest(cache, integrity);
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EINTEGRITY") return;
+    throw Object.assign(
+      new Error(
+        `The artifact cache in ${cache} holds other bytes for ${packageName}@${version} than the integrity ${integrity} requires, so Calavera stopped before it extracted the package. The cache may have been changed or damaged. Remove ${cache} and run Calavera again with network access, which downloads the package again and verifies it.`,
+        { cause: error },
+      ),
+      { code: "EINTEGRITY" },
+    );
+  }
 }
 
 /**

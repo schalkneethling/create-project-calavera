@@ -834,14 +834,15 @@ async function packTarball(id, version, added = "") {
 // ADR-0029, Decision 9 (owner approval on #1356, 2026-12-17): this case replaced the stand-in that
 // returned a made-up payload hash, because apply no longer reads the hash the extraction returns
 // (Decision 4). The property it guards, that bytes other than the locked package's are refused
-// under a matching integrity and nothing is written, rests on pacote's verification, so the case
-// runs the real pacote over the project's artifact cache. The cache holds a valid tarball with a
-// changed payload under the locked tarball's digest. pacote reads it, rejects it with EINTEGRITY,
-// discards the entry, and then finds nothing for the offline download, so apply stops with
-// ENOTCACHED, not with the EINTEGRITY that ADR-0029 expected; the owner accepted this on #1356, and
-// #1561 tracks reporting EINTEGRITY. The case still passes when the integrity option is left out of
-// the pacote call, because cacache checks the content against the digest its index records, so
-// this case does not guard that option. The artifact-core tests do: "verified extraction rejects a
+// under a matching integrity and nothing is written, rests on the cache's verification, so the case
+// runs the real extraction over the project's artifact cache. The cache holds a valid tarball with
+// a changed payload under the locked tarball's digest. #1561 (owner approval on #1561): before
+// pacote runs, the offline extraction reads the cached content against the lock's integrity, so
+// apply stops with EINTEGRITY, the real cause, and the cache stays as it was. Before #1561, pacote
+// rejected the bytes, discarded the entry, and then reported ENOTCACHED for its offline download,
+// so this case asserted ENOTCACHED and left the cache out of its snapshot. The case does not guard
+// pacote's integrity option, because cacache checks the content against the digest its index
+// records. The artifact-core tests do: "verified extraction rejects a
 // tarball that fails npm integrity" and "integrity verification is unchanged when the registry is
 // configured", in packages/artifact-core/test/registry.test.mjs.
 test("vp create library: Given an artifact cache that serves other bytes under the locked tarball's integrity, when apply rebuilds the locked package with the real pacote, then it refuses and writes nothing", async () => {
@@ -903,14 +904,8 @@ test("vp create library: Given an artifact cache that serves other bytes under t
     // Without the stored package, apply rebuilds it from the cache.
     await rm(join(project, ".calavera/packages"), { recursive: true });
     const pacoteRegistry = { resolve: resolution, extract: extractArtifactPackage };
-    // pacote discards the cache entry it rejects, so the cache is compared apart from the project.
-    const outsideCache = async () =>
-      new Map(
-        [...(await snapshotTree(root))].filter(
-          ([path]) => !path.startsWith(join(flowCase.directory, ".calavera/cache/")),
-        ),
-      );
-    const before = await outsideCache();
+    // The whole project, its artifact cache included.
+    const before = await snapshotTree(root);
 
     await inDirectory(project, () =>
       assert.rejects(
@@ -923,13 +918,12 @@ test("vp create library: Given an artifact cache that serves other bytes under t
             codes.push(/** @type {{ code?: string }} */ (current).code);
             current = current.cause;
           }
-          assert.ok(codes.includes("ENOTCACHED"), `codes: ${codes.join(", ")}`);
+          assert.ok(codes.includes("EINTEGRITY"), `codes: ${codes.join(", ")}`);
           return true;
         },
       ),
     );
 
-    assert.deepEqual(await outsideCache(), before, "the refused apply changed a file");
-    await assert.rejects(stat(content), { code: "ENOENT" }, "pacote kept the rejected bytes");
+    assert.deepEqual(await snapshotTree(root), before, "the refused apply changed a file");
   });
 });
