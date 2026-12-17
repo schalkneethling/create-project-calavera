@@ -126,7 +126,8 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
     dryRun &&
     result.changes.length > 0 &&
     result.changes.every(({ type }) => type === "unchanged") &&
-    result.autoInstalledArtifacts.length === 0
+    result.autoInstalledArtifacts.length === 0 &&
+    result.packageCopies.length === 0
   ) {
     lines.push(info("Nothing to change: the project already matches this recipe."));
   }
@@ -500,6 +501,16 @@ function artifactLines(result) {
     if (written.length > 0) {
       lines.push(...unchanged.map((path) => info(`${DETAIL}Unchanged ${path}`)));
     }
+    // ADR-0029, Decision 6: the package copy the install writes, and the payload hash it replaces
+    // when the lock held the same version with another hash.
+    for (const copy of result.packageCopies) {
+      if (copy.id !== id || copy.reason !== "install") continue;
+      lines.push(
+        info(`${DETAIL}${tense(dryRun, "Would write", "Wrote")} its package copy ${copy.path}`),
+      );
+      const recorded = payloadHashLine(copy, dryRun);
+      if (recorded) lines.push(recorded);
+    }
     for (const { name, ...input } of inputs) {
       lines.push(info(`${DETAIL}${name} = ${formatInputValue(input)}`));
     }
@@ -524,11 +535,70 @@ function artifactLines(result) {
           ...lines,
         ]
       : []),
+    ...packageCopyLines(result),
     ...result.artifactWarnings.map((warning) => warn(`${ITEM}${warning}`)),
     ...result.wiringWarnings.map((warning) =>
       warn(`${ITEM}${summaryWiringWarning(warning, result.recipe)}`),
     ),
   ];
+}
+
+/**
+ * The artifact package copies apply restores or rewrites, and each payload hash it records in the
+ * lock with the one that hash replaces, so the approval boundary shows every copy and every lock
+ * change (ADR-0029, Decisions 4 and 6). A copy an install writes is named under its artifact.
+ * Then each file of a written copy that `vp check` may report, because Calavera keeps it
+ * byte-exact (Decision 1). The text names the first 12 characters of each hash; the result holds
+ * them whole.
+ *
+ * @param {ApplyResult} result
+ * @returns {SummaryLine[]}
+ */
+function packageCopyLines({ dryRun, packageCopies, uncheckedPackageFiles }) {
+  /** @type {SummaryLine[]} */
+  const lines = [];
+  for (const copy of packageCopies) {
+    if (copy.reason === "rebuild") {
+      lines.push(
+        info(
+          `${ITEM}${tense(dryRun, "Would restore", "Restored")} ${copy.path} from the artifact cache`,
+        ),
+      );
+    } else if (copy.reason === "reformat") {
+      lines.push(
+        info(
+          `${ITEM}${tense(dryRun, "Would rewrite", "Rewrote")} ${copy.path} in the shape vp fmt gives it`,
+        ),
+      );
+    } else {
+      continue;
+    }
+    const recorded = payloadHashLine(copy, dryRun);
+    if (recorded) lines.push(recorded);
+  }
+  for (const path of uncheckedPackageFiles) {
+    lines.push(
+      warn(
+        `${ITEM}vp check may report ${path}: Calavera keeps it byte-exact, because it cannot check what vp fmt prints for its type.`,
+      ),
+    );
+  }
+  return lines;
+}
+
+/**
+ * The detail line for the payload hash apply records for `copy` in the lock, with the hash it
+ * replaces, or none when the lock keeps its hash. It names the first 12 characters of each hash.
+ *
+ * @param {ApplyResult["packageCopies"][number]} copy
+ * @param {boolean} dryRun
+ * @returns {SummaryLine | undefined}
+ */
+function payloadHashLine(copy, dryRun) {
+  if (copy.previousPayloadHash === undefined) return undefined;
+  return info(
+    `${DETAIL}${tense(dryRun, "Would record", "Recorded")} payload hash ${copy.payloadHash.slice(0, 12)} for ${copy.id} in .calavera/artifacts.lock.json, in place of ${copy.previousPayloadHash.slice(0, 12)}`,
+  );
 }
 
 /**

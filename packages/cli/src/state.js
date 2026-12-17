@@ -32,8 +32,18 @@ const VITE_HOOK_NAMES = new Set(
  * @property {IgnoreLines[]} gitignoreBlocks The lines apply wrote in each integration's .gitignore block, and in the block that keeps the artifact cache out of Git (ADR-0016).
  * @property {{ hash: string }} [createdPackageJSON] Present while an apply that created package.json with the package manager's init command has not finished its install (#1085): the hash of the package.json text Calavera last wrote. While package.json still has that text, apply formats it with the project's formatter, so a run that stopped after init leaves a file the next run formats. A file with other text is the person's, and keeps its key order. The apply that runs the install drops the record.
  * @property {Record<string, PackageScriptRecord>} [packageScripts] Who owns each package.json script under a name Calavera generates that apply has classified, and Calavera's value for it (ADR-0025, Decision 2). A state file from a release before ADR-0025 does not have it, and apply reads that absence (Decision 3).
+ * @property {PackageCopiesRecord} [packageCopies] In a project Vite+ manages, what apply last checked the artifact package copies against (ADR-0029, Decision 5). Apply skips the check while the record still holds. A state file without it, such as one from a release before ADR-0029, makes apply check every copy once.
  * @property {CodeRabbitFilterRecord} [codeRabbitFilters] The path filters apply, `artifacts install`, and the bootstrap added to a `.coderabbit.yaml` the project owns, so a filter the project removes is not added again (#1408). A state file without it records none, and a record with an empty `added` list is not written.
  * @property {string | null} [qualityScript] Written by releases 7.0.0 to 7.0.1: the value apply last wrote to the package.json `quality` script, or null. Apply reads it once, to convert it into a `quality` entry of `packageScripts`, and no longer writes it (ADR-0025, Decisions 2 and 3).
+ *
+ * @typedef {object} PackageCopiesRecord
+ * @property {string} formatterInputs The fingerprint of the formatter's inputs when apply last checked the copies: the vite-plus version and the bytes of the Vite config and `.editorconfig`.
+ * @property {PackageCopyRecord[]} copies Each copy apply checked or wrote, with the hash of the whole copy as apply left it.
+ *
+ * @typedef {object} PackageCopyRecord
+ * @property {string} id
+ * @property {string} version
+ * @property {string} hash
  *
  * @typedef {object} CodeRabbitFilterRecord
  * @property {string[]} added Each filter Calavera added to the file, in the order it added them.
@@ -255,11 +265,68 @@ export function normalizeState(rawState) {
     ...(rawState.qualityScript === undefined
       ? {}
       : { qualityScript: normalizeQualityScript(rawState.qualityScript) }),
+    ...(rawState.packageCopies === undefined
+      ? {}
+      : { packageCopies: normalizePackageCopies(rawState.packageCopies) }),
     // Last, where `withCodeRabbitFilters` writes it, so a run that changes nothing keeps the order.
     ...(rawState.codeRabbitFilters === undefined
       ? {}
       : { codeRabbitFilters: normalizeCodeRabbitFilters(rawState.codeRabbitFilters) }),
   };
+}
+
+/**
+ * Checks the shape of the `packageCopies` record (ADR-0029, Decision 5). Its values are only
+ * compared with values apply computes, never written into a file or printed.
+ *
+ * @param {unknown} value
+ * @returns {PackageCopiesRecord}
+ */
+function normalizePackageCopies(value) {
+  if (
+    !isPlainObject(value) ||
+    !isNotEmptyString(value.formatterInputs) ||
+    !Array.isArray(value.copies) ||
+    !value.copies.every(
+      (/** @type {unknown} */ copy) =>
+        isPlainObject(copy) &&
+        isNotEmptyString(copy.id) &&
+        isNotEmptyString(copy.version) &&
+        isNotEmptyString(copy.hash),
+    )
+  ) {
+    throw new Error(
+      "Calavera state packageCopies must be an object with a formatterInputs string and a copies array of objects with id, version, and hash strings.",
+    );
+  }
+  return {
+    formatterInputs: value.formatterInputs,
+    copies: value.copies.map((/** @type {PackageCopyRecord} */ { id, version, hash }) => ({
+      id,
+      version,
+      hash,
+    })),
+  };
+}
+
+/**
+ * `state` with `record` as its `packageCopies` record, in the place `normalizeState` reads it,
+ * before `codeRabbitFilters`, so a run that changes nothing keeps the key order. An undefined
+ * record keeps the earlier one.
+ *
+ * @template {CalaveraState} State
+ * @param {State} state
+ * @param {PackageCopiesRecord | undefined} record
+ * @returns {State}
+ */
+export function withPackageCopies(state, record) {
+  if (record === undefined) return state;
+  const { packageCopies: _previous, codeRabbitFilters, ...rest } = state;
+  return /** @type {State} */ ({
+    ...rest,
+    packageCopies: record,
+    ...(codeRabbitFilters === undefined ? {} : { codeRabbitFilters }),
+  });
 }
 
 /**

@@ -687,6 +687,8 @@ test("apply --dry-run through the CLI rebuilds a locked package offline from a c
         expectedApplyPlan({
           recipe: JSON.parse(dryRun.stdout).recipe,
           lock: await readFile(join(project, ".calavera/artifacts.lock.json")),
+          // ADR-0029, Decision 6: the plan records the hash of the copy the rebuild would restore.
+          packageCopies: JSON.parse(dryRun.stdout).packageCopies,
         }),
         project,
       );

@@ -422,6 +422,7 @@ test("dry_run_apply and apply_recipe auto-install unlocked artifacts the same wa
       expectedApplyPlan({
         recipe: preview.result.recipe,
         artifacts: preview.result.autoInstalledArtifacts,
+        packageCopies: preview.result.packageCopies,
       }),
     );
 
@@ -539,6 +540,7 @@ test("dry_run_apply through the MCP server resolves artifacts from the registry 
       expectedApplyPlan({
         recipe: dryRunResult.recipe,
         artifacts: dryRunResult.autoInstalledArtifacts,
+        packageCopies: dryRunResult.packageCopies,
       }),
     );
   });
@@ -816,8 +818,11 @@ test("when removing the install's staging folder fails, apply finishes, still re
       fsPromises,
       "rm",
       (/** @type {string} */ path, /** @type {import("node:fs").RmOptions} */ rmOptions) =>
-        // Only the cleanup after the install committed fails, not the install's own preparation.
+        // Only the cleanup after the install committed fails, not the install's own preparation,
+        // nor the transaction that restores the rebuilt copy, whose folder ends in -copies
+        // (ADR-0029, Decision 4).
         String(path).includes(join(".calavera", ".transactions", "")) &&
+        !String(path).endsWith("-copies") &&
         readFileSync(LOCK_PATH, "utf8").includes("skill-code-review")
           ? Promise.reject(busy)
           : remove(path, rmOptions),
