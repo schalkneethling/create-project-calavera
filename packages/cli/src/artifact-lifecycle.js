@@ -611,33 +611,33 @@ export async function prepareArtifactSources(
       artifactFormatterLoader(services),
     );
     // A dry run leaves the lock untouched, so the staged install supplies the unlocked sources.
-    // Apply reads them from the packages the install just committed.
+    // Apply reads them from the packages the install just committed. It does not check those
+    // copies' shape again: the install wrote the formatter's output, which the dry run computed
+    // and the approval covers, so a rewrite here would write a copy no dry run showed (ADR-0029,
+    // Decision 6).
     const installed = dryRun
       ? undefined
-      : await lockedArtifactSources({ ai: unlocked }, false, services);
+      : await lockedArtifactSources({ ai: unlocked }, false, services, { shapeCheck: false });
+    if (installed !== undefined && installed.copies.writes.length > 0) {
+      await installed.dispose();
+      throw new Error(
+        `Calavera planned to rewrite ${installed.copies.writes.map(({ path }) => path).join(", ")} right after installing it, which no dry run showed, so it stopped before writing it. This is a bug in Calavera; run the dry run again and report it.`,
+      );
+    }
     const stagedInstall = staged;
-    // A dry run reports the copies the install would write; apply has written them, and checks
-    // them again through `installed`, as the next apply would.
-    const installCopies = installed?.copies ?? stagedInstall.copies;
+    // The copies and their records are the ones the install wrote.
+    const installCopies = stagedInstall.copies;
     return {
       sources: new Map([...locked.sources, ...(installed?.sources ?? stagedInstall.sourcePaths)]),
       installed: stagedInstall.entries,
       changes: stagedInstall.changes,
       copies: {
-        writes: [
-          ...locked.copies.writes,
-          ...stagedInstall.copies.writes,
-          ...(installed?.copies.writes ?? []),
-        ],
+        writes: [...locked.copies.writes, ...stagedInstall.copies.writes],
         records: [...locked.copies.records, ...installCopies.records],
         formatterInputs: locked.copies.formatterInputs ?? installCopies.formatterInputs,
-        unchecked: [
-          ...locked.copies.unchecked,
-          ...stagedInstall.copies.unchecked,
-          ...(installed?.copies.unchecked ?? []),
-        ],
+        unchecked: [...locked.copies.unchecked, ...stagedInstall.copies.unchecked],
       },
-      restore: async () => [...(await locked.restore()), ...((await installed?.restore()) ?? [])],
+      restore: () => locked.restore(),
       // Each folder is removed even when removing another fails (#988).
       dispose: () =>
         runCleanups([
@@ -917,10 +917,17 @@ function assertApprovedCopies(writes, approved, dryRunCommand) {
  * @param {{ ai?: unknown }} recipe
  * @param {boolean} [dryRun]
  * @param {ArtifactServices} [services]
+ * @param {{ shapeCheck?: boolean }} [options] Without `shapeCheck`, copies that match their lock
+ *   are not checked against the formatter (Decision 5), as for copies an install just wrote.
  * @returns {Promise<{ sources: Map<string, string>, copies: PackageCopyPlan, restore: () => Promise<unknown[]>, dispose: () => Promise<void> }>}
  *   `restore` returns the failures to remove its staging folder, which the caller reports.
  */
-export async function lockedArtifactSources(recipe, dryRun = false, services = {}) {
+export async function lockedArtifactSources(
+  recipe,
+  dryRun = false,
+  services = {},
+  { shapeCheck = true } = {},
+) {
   await recoverArtifactTransaction({ readOnly: dryRun });
   const registry = artifactRegistry(services);
   const loadFormatter = artifactFormatterLoader(services);
@@ -1004,7 +1011,7 @@ export async function lockedArtifactSources(recipe, dryRun = false, services = {
       sources.set(selection.id, extracted.payloadPath);
     }
 
-    if (formatter.copies !== undefined) {
+    if (formatter.copies !== undefined && shapeCheck) {
       copies.formatterInputs = await formatter.copies.inputs();
       const recorded = (await readState()).packageCopies;
       const recordedHashes = new Map(

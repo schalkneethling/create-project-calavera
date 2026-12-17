@@ -838,8 +838,12 @@ async function packTarball(id, version, added = "") {
 // runs the real pacote over the project's artifact cache. The cache holds a valid tarball with a
 // changed payload under the locked tarball's digest. pacote reads it, rejects it with EINTEGRITY,
 // discards the entry, and then finds nothing for the offline download, so apply stops with
-// ENOTCACHED, not with the EINTEGRITY that ADR-0029 expected. Without pacote's verification, the
-// changed payload would be extracted and apply would succeed, so the case fails.
+// ENOTCACHED, not with the EINTEGRITY that ADR-0029 expected; the owner accepted this on #1356, and
+// #1561 tracks reporting EINTEGRITY. The case still passes when the integrity option is left out of
+// the pacote call, because cacache checks the content against the digest its index records, so
+// this case does not guard that option. The artifact-core tests do: "verified extraction rejects a
+// tarball that fails npm integrity" and "integrity verification is unchanged when the registry is
+// configured", in packages/artifact-core/test/registry.test.mjs.
 test("vp create library: Given an artifact cache that serves other bytes under the locked tarball's integrity, when apply rebuilds the locked package with the real pacote, then it refuses and writes nothing", async () => {
   const [flowCase] = cases;
   await afterApply(flowCase, async ({ recipe, root, project }) => {

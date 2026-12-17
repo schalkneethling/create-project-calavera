@@ -21,6 +21,7 @@ import { hashArtifactPayload } from "@schalkneethling/calavera-artifact-core/reg
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { applySummaryLines } from "../src/apply-summary.js";
+import { packageCopyHash } from "../src/package-copies.js";
 import { collectFiles } from "../src/utils/hash.js";
 import { snapshotDirectory } from "./project-snapshot.mjs";
 import { writeVitePlusFormatter } from "./vite-plus-fixtures.mjs";
@@ -452,6 +453,71 @@ test("Given a dry run that wrote the apply plan, when the formatter's settings c
       /computed other bytes for \.calavera\/packages\/skill-css-tokens\/[^ ]+ than apply would write/,
     );
     assert.deepEqual(await snapshotDirectory(), before, "the refused apply changed a file");
+  });
+});
+
+test("Given an approved dry run, when vp fmt would format a copy differently right after apply installs it, then apply writes the copy the dry run computed and rewrites nothing", async () => {
+  await inProject({}, async () => {
+    await applyRecipeObject(
+      recipe,
+      { ...applyOptions, dryRun: true, applyPlan: true },
+      packedRegistry(),
+    );
+    const plan = JSON.parse(await readFile(".calavera/apply-plan.json", "utf8"));
+    // Once the lock holds the skill, this vp lists every Markdown file it is asked about as out of
+    // shape and adds a paragraph before the end comment of each Markdown file it formats, so a
+    // check of the copies right after the install would rewrite them.
+    const stub = await readFile("node_modules/vite-plus/bin/vp", "utf8");
+    const changing = stub
+      .replace(
+        'import { spawnSync } from "node:child_process";',
+        `import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+const installed = (() => {
+  try {
+    return readFileSync(".calavera/artifacts.lock.json", "utf8").includes(${JSON.stringify(SKILL)});
+  } catch {
+    return false;
+  }
+})();`,
+      )
+      .replace(
+        'if (command !== "fmt") {',
+        `if (installed && args.includes("--list-different")) {
+  for (const arg of args) if (arg.endsWith(".md")) console.log(arg);
+  process.exit(1);
+}
+if (command !== "fmt") {`,
+      )
+      .replace(
+        '{ stdio: "inherit" });\nprocess.exit(result.status ?? 1);',
+        `{ stdio: ["inherit", "pipe", "inherit"], encoding: "utf8" });
+const output = result.stdout ?? "";
+process.stdout.write(installed ? output.replace(/(<!-- end of the text Calavera sent)/, "Changed after the install.\\n\\n$1") : output);
+process.exit(result.status ?? 1);`,
+      );
+    assert.notEqual(changing, stub);
+    assert.match(changing, /Changed after the install/);
+    assert.match(changing, /encoding: "utf8"/);
+    await writeFile("node_modules/vite-plus/bin/vp", changing);
+
+    const applied = await applyRecipeObject(
+      recipe,
+      { ...applyOptions, applyPlan: true },
+      packedRegistry(),
+    );
+
+    assert.deepEqual(
+      applied.packageCopies.map(({ reason }) => reason),
+      ["install", "install"],
+    );
+    for (const { id, version, hash } of plan.packageCopies) {
+      assert.equal(
+        await packageCopyHash(join(".calavera/packages", id, version)),
+        hash,
+        `${id}: apply wrote a copy the dry run did not compute`,
+      );
+    }
   });
 });
 
