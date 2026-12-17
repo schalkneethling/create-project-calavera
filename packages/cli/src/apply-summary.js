@@ -333,6 +333,10 @@ function fileLines(result) {
 function fileChangeLine(change, dryRun) {
   const { path } = change;
   if (change.type === "unchanged") return `Unchanged ${path}`;
+  // #1566: `apply --tool` adds integrations to the recipe.
+  if (change.addedIntegrations !== undefined) {
+    return `${tense(dryRun, "Would add", "Added")} integrations ${change.addedIntegrations.join(", ")} to ${path}`;
+  }
   if (change.type === "update") return `${tense(dryRun, "Would update", "Updated")} ${path}`;
   if (change.type !== "write") return undefined;
   if (change.ownership === "calavera") {

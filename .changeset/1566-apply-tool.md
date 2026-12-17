@@ -1,0 +1,5 @@
+---
+"create-project-calavera": minor
+---
+
+`apply --tool <id>`, which you can repeat, adds integrations to a project that already uses Calavera (#1566). It adds each id or label to the `integrations` of the project's `calavera.config.json`, after the last one and in the catalog's order, keeps every other byte of the recipe as written, and then applies as usual. The dry run changes no file apart from the apply plan a recipe that selects artifacts already gets, and lists the recipe change with the added ids; in `--json` output that change carries `addedIntegrations`. An id the recipe already selects changes nothing. An unknown id, or one the catalog refuses for the project, such as `bombadil` or `fast-check` without Vite+, stops before anything is written, with the message apply gives for the same recipe edited by hand. The apply plan records the recipe with the ids added, so an apply whose `--tool` ids differ from its dry run's stops, and the remedy names the dry run with the same `--tool` flags. `--tool` with a recipe from outside the project, given with `--config`, stops with the two commands to run instead. `update` still ignores `--tool`.
