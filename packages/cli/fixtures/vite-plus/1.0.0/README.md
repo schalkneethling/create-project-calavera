@@ -32,7 +32,7 @@ Every command ran its dependency install. The output was then copied here withou
 
 The application keeps everything else `vp create` wrote, its `src/` and `public/` included, so it builds and serves after an install, which `monorepo/apps/website` cannot (ADR-0027, Consequences).
 
-The repository excludes this directory from `tsc` (root `tsconfig.json`) and from Knip (root `knip.json`), because the configuration files import `vite-plus`, which is not installed, and from Stylelint (root `.stylelintignore`), because the application's `src/style.css` is the template's, not this repository's. The CLI package publishes only the paths in its `files` allowlist, which does not include `fixtures/`.
+The repository excludes this directory from `tsc` (root `tsconfig.json`) and from Knip (root `knip.json`), because the configuration files import `vite-plus`, which is not installed. Root `.stylelintignore` also excludes `application/` from Stylelint, because its `src/style.css` is the template's, not this repository's. The CLI package publishes only the paths in its `files` allowlist, which does not include `fixtures/`.
 
 ## Differences from the synthetic fixtures
 

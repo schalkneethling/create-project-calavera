@@ -132,6 +132,12 @@ function startPreview() {
       if (found) {
         clearTimeout(timer);
         resolve(found);
+        // From here the output is only drained, so the server never blocks on a full pipe and the
+        // runner neither keeps nor searches it.
+        for (const stream of [server.stdout, server.stderr]) {
+          stream?.off("data", onData);
+          stream?.resume();
+        }
       }
     };
     server.stdout?.on("data", onData);

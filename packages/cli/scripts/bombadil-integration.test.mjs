@@ -93,15 +93,25 @@ const bombadilFindings = (findings) =>
   findings.filter(({ kind }) => ["supported-platforms", "no-index-html"].includes(kind));
 
 /**
- * Runs the real CLI's dry run in `directory` with `recipe` as its calavera.config.json, which the
- * test writes first, so the snapshot taken after that write shows what the CLI itself changed.
+ * Writes `recipe` as the calavera.config.json the real CLI reads in `directory`. A test takes its
+ * snapshot after this write and before it runs the CLI, so the snapshot shows anything the CLI
+ * itself writes.
  *
  * @param {string} directory
  * @param {object} recipe
  */
-async function cliDryRun(directory, recipe) {
+async function writeRecipe(directory, recipe) {
   await writeFile(join(directory, "calavera.config.json"), `${JSON.stringify(recipe, null, 2)}\n`);
-  return spawnSync(process.execPath, [cliPath, "apply", "--dry-run"], {
+}
+
+/**
+ * Runs the real CLI's `apply` with `args` in `directory`.
+ *
+ * @param {string} directory
+ * @param {string[]} args
+ */
+function runCliApply(directory, args) {
+  return spawnSync(process.execPath, [cliPath, "apply", ...args], {
     cwd: directory,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -317,8 +327,12 @@ test("a project that Vite+ does not manage stops on bombadil with its own reason
   });
 
   const recipe = await inDirectory(fixture.root, () => composeRecipe(["editorconfig", "bombadil"]));
-  const cli = await cliDryRun(fixture.root, recipe);
+  await writeRecipe(fixture.root, recipe);
   const before = await snapshotTree(fixture.root);
+
+  const cli = runCliApply(fixture.root, ["--dry-run"]);
+  assert.notEqual(cli.status, 0, cli.stdout);
+  assert.deepEqual(await snapshotTree(fixture.root), before, "the CLI dry run changed a file");
 
   await inDirectory(fixture.root, async () => {
     const refuses = (/** @type {unknown} */ error) =>
@@ -333,13 +347,8 @@ test("a project that Vite+ does not manage stops on bombadil with its own reason
     await assert.rejects(callMcpTool("apply_recipe", { recipe, noInstall: true }), refuses);
   });
 
-  assert.notEqual(cli.status, 0, cli.stdout);
   assert.ok(cli.stderr.includes(vitePlusRefusal), cli.stderr);
-  const apply = spawnSync(process.execPath, [cliPath, "apply", "--no-install"], {
-    cwd: fixture.root,
-    encoding: "utf8",
-    timeout: 60_000,
-  });
+  const apply = runCliApply(fixture.root, ["--no-install"]);
   assert.notEqual(apply.status, 0, apply.stdout);
   assert.ok(apply.stderr.includes(vitePlusRefusal), apply.stderr);
   assert.deepEqual(await snapshotTree(fixture.root), before, "the refusal changed a file");
@@ -349,8 +358,12 @@ test("vp create monorepo root: bombadil stops, through the MCP tools and the CLI
   await using fixture = await copyReleaseFixture("monorepo");
 
   const recipe = await inDirectory(fixture.root, () => composeRecipe(["editorconfig", "bombadil"]));
-  const cli = await cliDryRun(fixture.root, recipe);
+  await writeRecipe(fixture.root, recipe);
   const before = await snapshotTree(fixture.root);
+
+  const cli = runCliApply(fixture.root, ["--dry-run"]);
+  assert.notEqual(cli.status, 0, cli.stdout);
+  assert.deepEqual(await snapshotTree(fixture.root), before, "the CLI dry run changed a file");
 
   await inDirectory(fixture.root, async () => {
     const refuses = (/** @type {unknown} */ error) =>
@@ -360,13 +373,8 @@ test("vp create monorepo root: bombadil stops, through the MCP tools and the CLI
     await assert.rejects(callMcpTool("apply_recipe", { recipe, noInstall: true }), refuses);
   });
 
-  assert.notEqual(cli.status, 0, cli.stdout);
   assert.ok(cli.stderr.includes(workspaceRootRefusal), cli.stderr);
-  const apply = spawnSync(process.execPath, [cliPath, "apply", "--no-install"], {
-    cwd: fixture.root,
-    encoding: "utf8",
-    timeout: 60_000,
-  });
+  const apply = runCliApply(fixture.root, ["--no-install"]);
   assert.notEqual(apply.status, 0, apply.stdout);
   assert.ok(apply.stderr.includes(workspaceRootRefusal), apply.stderr);
   assert.deepEqual(await snapshotTree(fixture.root), before, "the refusal changed a file");
