@@ -231,27 +231,31 @@ test("apply keeps the matching folder's siblings and .calavera/.staging when it 
   });
 });
 
-test("apply keeps an old staging folder when the package it rebuilds does not match the lock's payload hash", async () => {
+// ADR-0029, Decision 9 (owner approval on #1356): this test replaces one that kept the folder when
+// the rebuilt package did not match the lock's payload hash. The lock's integrity, which pacote
+// verifies, covers every file of the tarball, and apply records a new payload hash instead of
+// refusing (Decision 3), so a payload hash that differs no longer stops the comparison.
+test("apply removes an old staging folder that matches the rebuilt package when the lock's payload hash differs (ADR-0029)", async () => {
   await inInstalledProject(async (registry) => {
     await writeOldStagingFolder();
     const lockPath = ".calavera/artifacts.lock.json";
     const lock = JSON.parse(await readFile(lockPath, "utf8"));
-    // The lock no longer describes the files the folder holds, so nothing shows Calavera wrote them.
     lock.artifacts[0].payloadHash = "0".repeat(64);
     await writeFile(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
 
-    const result = await applyRecipeObject(
+    const dryRun = await applyRecipeObject(
       { ...recipe, ai: [] },
       { ...applyOptions, dryRun: true },
       registry,
     );
 
-    assert.equal(leftover(result, LEFTOVER).action, "keep");
-    // The mismatch has no error code, so the reason names none.
-    assert.match(
-      leftover(result, LEFTOVER).reason,
-      /could not rebuild .+ from the artifact cache to compare it with\. Remove it yourself/,
-    );
+    assert.equal(leftover(dryRun, LEFTOVER).action, "remove");
+    assert.match(leftover(dryRun, LEFTOVER).reason, /^A copy of .+ that an earlier release/);
+
+    const applied = await applyRecipeObject({ ...recipe, ai: [] }, applyOptions, registry);
+
+    assert.equal(leftover(applied, LEFTOVER).action, "remove");
+    assert.equal(await exists(LEFTOVER), false);
   });
 });
 

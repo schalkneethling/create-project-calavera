@@ -38,6 +38,7 @@ import {
   APPLY_PLAN_PATH,
   assertOnlyApplyPlanWritten,
   expectedApplyPlan,
+  payloadOnlyCopyHash,
   snapshotDirectory as snapshot,
 } from "./project-snapshot.mjs";
 import { createTemporaryFixture, json, plainViteManifest } from "./vite-plus-fixtures.mjs";
@@ -155,7 +156,11 @@ test("dry_run_apply writes only the plan, and apply_recipe installs the planned 
     await assertOnlyApplyPlanWritten(
       before,
       await snapshot(),
-      expectedApplyPlan({ recipe: preview.result.recipe, artifacts: [planned("0.1.0")] }),
+      expectedApplyPlan({
+        recipe: preview.result.recipe,
+        artifacts: [planned("0.1.0")],
+        packageCopies: [{ id: GOAL, version: "0.1.0", hash: await payloadOnlyCopyHash(GOAL) }],
+      }),
     );
     assert.equal(preview.result.planPath, join(project, APPLY_PLAN_PATH));
     assert.match(preview.approvalBoundary, /wrote only .*apply-plan\.json/);
@@ -306,9 +311,9 @@ for (const [name, damage, reason] of /** @type {const} */ ([
     "another schema version",
     async (/** @type {string} */ path) => {
       const plan = JSON.parse(await readFile(path, "utf8"));
-      await writeFile(path, JSON.stringify({ ...plan, schemaVersion: 2 }));
+      await writeFile(path, JSON.stringify({ ...plan, schemaVersion: 3 }));
     },
-    /schemaVersion 2/,
+    /schemaVersion 3/,
   ],
   [
     "artifacts other than the recipe's unlocked selections",

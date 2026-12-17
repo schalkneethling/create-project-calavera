@@ -26,7 +26,12 @@ export const APPLY_PLAN_PATH = ".calavera/apply-plan.json";
 
 const PLAN_FOLDER = dirname(APPLY_PLAN_PATH);
 const PLAN_NAME = "apply-plan.json";
-const SCHEMA_VERSION = 1;
+/**
+ * The plan's schema version. Version 2 added `packageCopies` (ADR-0029, Decision 6), so a plan an
+ * earlier release wrote, which does not record the copies, is refused with the remedy to run the
+ * dry run again.
+ */
+export const APPLY_PLAN_SCHEMA_VERSION = 2;
 
 /**
  * The `.gitignore` pattern of the temporary files a dry run writes the plan through, which an
@@ -36,7 +41,10 @@ export const APPLY_PLAN_TEMPORARY_PATTERN = `${APPLY_PLAN_PATH}.*.tmp`;
 
 /**
  * @typedef {{ id: string, version: string, tag: string, integrity: string }} PlannedArtifact
- * @typedef {{ schemaVersion: 1, recipeHash: string, lockHash: string | null, artifacts: PlannedArtifact[] }} ApplyPlan
+ * @typedef {{ id: string, version: string, hash: string }} PlannedPackageCopy The hash of a whole
+ *   artifact package copy the dry run computed, which apply must write exactly (ADR-0029,
+ *   Decision 6).
+ * @typedef {{ schemaVersion: 2, recipeHash: string, lockHash: string | null, artifacts: PlannedArtifact[], packageCopies: PlannedPackageCopy[] }} ApplyPlan
  * @typedef {{ kind: "missing" } | { kind: "file", bytes: Buffer } | { kind: "link", target: string } | { kind: "other" }} PlanOnDisk
  *   What apply found at the plan's path, kept so it deletes only what it read (Decision 4).
  * @typedef {import("./utils/cleanup.js").TemporaryFolderLeftover} Leftover
@@ -258,13 +266,14 @@ export async function readPlanOnDisk() {
 /**
  * Checks the plan apply read against the recipe and the lock it applies, in the order ADR-0024,
  * Decision 3, fixes, so a changed recipe or lock is reported as such and never as a damaged plan,
- * and returns the artifacts to install at the planned versions. Each check that fails throws an
+ * and returns the artifacts to install at the planned versions, with the package copies the dry
+ * run computed (ADR-0029, Decision 6). Each check that fails throws an
  * error that names the file, the possible causes, and `dryRunCommand`, the dry run to run again.
  * A missing plan returns undefined: apply then resolves each tag, as before the plan existed.
  *
  * @param {PlanOnDisk} onDisk
  * @param {{ recipeHash: string, lockHash: string | null, unlockedIds: string[], dryRunCommand: string }} expected
- * @returns {(PlannedArtifact & { package: string })[] | undefined}
+ * @returns {{ artifacts: (PlannedArtifact & { package: string })[], packageCopies: PlannedPackageCopy[] } | undefined}
  */
 export function plannedArtifacts(onDisk, expected) {
   if (onDisk.kind === "missing") return undefined;
@@ -298,9 +307,9 @@ export function plannedArtifacts(onDisk, expected) {
   if (plan === null || typeof plan !== "object" || Array.isArray(plan)) {
     throw unusable("does not hold a plan object");
   }
-  if (plan.schemaVersion !== SCHEMA_VERSION) {
+  if (plan.schemaVersion !== APPLY_PLAN_SCHEMA_VERSION) {
     throw unusable(
-      `has schemaVersion ${JSON.stringify(plan.schemaVersion)}, and this Calavera reads only schemaVersion ${SCHEMA_VERSION}`,
+      `has schemaVersion ${JSON.stringify(plan.schemaVersion)}, and this Calavera reads only schemaVersion ${APPLY_PLAN_SCHEMA_VERSION}`,
     );
   }
   if (!isPlanShape(plan)) {
@@ -322,10 +331,13 @@ export function plannedArtifacts(onDisk, expected) {
       `lists the artifacts ${plannedIds.join(", ") || "none"}, but the artifacts this recipe selects without a lock entry are ${expected.unlockedIds.join(", ") || "none"}, so the file was edited or damaged`,
     );
   }
-  return plan.artifacts.map((artifact) => ({
-    ...artifact,
-    package: /** @type {{ packageName: string }} */ (artifactForId(artifact.id)).packageName,
-  }));
+  return {
+    artifacts: plan.artifacts.map((artifact) => ({
+      ...artifact,
+      package: /** @type {{ packageName: string }} */ (artifactForId(artifact.id)).packageName,
+    })),
+    packageCopies: plan.packageCopies,
+  };
 }
 
 /**
@@ -346,6 +358,15 @@ function isPlanShape(plan) {
           text(/** @type {Record<string, unknown>} */ (artifact)[key]),
         ) &&
         artifactForId(String(/** @type {{ id: unknown }} */ (artifact).id)) !== undefined,
+    ) &&
+    Array.isArray(plan.packageCopies) &&
+    plan.packageCopies.every(
+      (/** @type {unknown} */ copy) =>
+        copy !== null &&
+        typeof copy === "object" &&
+        ["id", "version", "hash"].every((key) =>
+          text(/** @type {Record<string, unknown>} */ (copy)[key]),
+        ),
     )
   );
 }

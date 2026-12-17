@@ -405,6 +405,8 @@ test("init --apply says in the dry run headline whether it has written the recip
     wiringChanges: [],
     scriptChanges: [],
     stagingLeftovers: [],
+    packageCopies: [],
+    uncheckedPackageFiles: [],
     temporaryFolderLeftovers: [],
     autoInstalledArtifacts: [],
     artifactInputs: [],

@@ -115,6 +115,32 @@ test("a .mcp.json the formatter would change keeps the person's bytes, with only
   });
 });
 
+// ADR-0029, Decision 7 (#1356): an earlier release wrote the entry with its arguments one per line,
+// which the formatter would put on one line. When formatting the edited file changes nothing
+// outside the entry, the formatted text is written, so `vp check` passes on it.
+for (const person of ["", '    "other": { "command": "node", "args": ["server.js"] },\n']) {
+  const label = person ? " beside a server of the person's" : "";
+  test(`a .mcp.json whose only out-of-shape lines are an entry an earlier release wrote${label} is written in the formatter's shape when --init updates the entry`, async () => {
+    await inVitePlusProject(async (format, load) => {
+      const written = JSON.stringify({ calavera: earlier }, null, 2)
+        .slice(2, -2)
+        .replaceAll("\n", "\n  ");
+      const before = `{\n  "mcpServers": {\n${person}  ${written}\n  }\n}\n`;
+      assert.ok(before.includes('"args": [\n'), "precondition: one argument per line");
+      assert.notEqual(await format(".mcp.json", before), before, "precondition: vp fmt changes it");
+      await writeFile(".mcp.json", before);
+
+      const { action } = await writeEntry(".mcp.json", pnpmLaunch(current), load);
+      const after = await readFile(".mcp.json", "utf8");
+
+      assert.equal(action, "update");
+      assert.equal(after, await format(".mcp.json", after), "vp fmt --check passes");
+      if (person) assert.ok(after.includes(person), "the person's server keeps its line");
+      assert.deepEqual(JSON.parse(after).mcpServers.calavera, pnpmLaunch(current));
+    });
+  });
+}
+
 test("a formatted opencode.json stays formatted when the entry moves from mcp to mcp.servers", async () => {
   await inVitePlusProject(async (format, load) => {
     const before = await format(

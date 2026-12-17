@@ -1,8 +1,14 @@
 // Shared by the tests that assert a command left a project directory unchanged.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile, readdir, readlink, stat } from "node:fs/promises";
+import { cp, mkdtempDisposable, readFile, readdir, readlink, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { artifactForId } from "@schalkneethling/calavera-artifact-core";
+
+import { packageCopyHash } from "../src/package-copies.js";
 
 /**
  * Maps every directory below `directory` to "directory", every symbolic link to its target, without
@@ -67,14 +73,14 @@ export function sha256Integrity(bytes) {
 
 /**
  * The plan a dry run of `recipe` writes (ADR-0024, Decision 1): the hash of the filled-in recipe,
- * the digest of the lock's bytes, or null without a lock, and each unlocked artifact the dry run
- * would install.
+ * the digest of the lock's bytes, or null without a lock, each unlocked artifact the dry run
+ * would install, and the hash of each package copy it would write (ADR-0029, Decision 6).
  *
- * @param {{ recipe: unknown, lock?: string | Buffer | null, artifacts?: { id: string, version: string, tag: string, integrity: string }[] }} plan
+ * @param {{ recipe: unknown, lock?: string | Buffer | null, artifacts?: { id: string, version: string, tag: string, integrity: string }[], packageCopies?: { id: string, version: string, hash: string }[] }} plan
  */
-export function expectedApplyPlan({ recipe, lock = null, artifacts = [] }) {
+export function expectedApplyPlan({ recipe, lock = null, artifacts = [], packageCopies = [] }) {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     recipeHash: sha256Integrity(canonicalJSON(recipe)),
     lockHash: lock === null ? null : sha256Integrity(lock),
     artifacts: artifacts.map(({ id, version, tag, integrity }) => ({
@@ -83,7 +89,27 @@ export function expectedApplyPlan({ recipe, lock = null, artifacts = [] }) {
       tag,
       integrity,
     })),
+    packageCopies: packageCopies.map(({ id, version, hash }) => ({ id, version, hash })),
   };
+}
+
+/**
+ * The hash of the package copy that a registry stand-in serving only the workspace payload of
+ * artifact `id` writes in a project without Vite+, where the copy keeps the served bytes, computed
+ * apart from the dry run, from the workspace files (ADR-0029, Decision 6).
+ *
+ * @param {string} id
+ */
+export async function payloadOnlyCopyHash(id) {
+  const artifact = artifactForId(id);
+  assert.ok(artifact, id);
+  await using copy = await mkdtempDisposable(join(tmpdir(), "calavera-copy-hash-"));
+  await cp(
+    fileURLToPath(new URL(`../../artifacts/${id}/${artifact.payload}`, import.meta.url)),
+    join(copy.path, artifact.payload),
+    { recursive: true },
+  );
+  return packageCopyHash(copy.path);
 }
 
 /**

@@ -153,10 +153,11 @@ test("removing leftover temporary plan files removes only regular files that mat
 });
 
 const plan = /** @type {const} */ ({
-  schemaVersion: 1,
+  schemaVersion: 2,
   recipeHash: "sha256-recipe",
   lockHash: null,
   artifacts: [],
+  packageCopies: [],
 });
 
 test("a leftover whose error has no code is reported without one", async (t) => {
@@ -351,7 +352,9 @@ test("apply refuses a plan that is not a plan object, lacks a field, or names an
     ["null", "does not hold a plan object"],
     ["[]", "does not hold a plan object"],
     ['"text"', "does not hold a plan object"],
-    [{ ...plan, schemaVersion: "1" }, 'has schemaVersion "1"'],
+    [{ ...plan, schemaVersion: "2" }, 'has schemaVersion "2"'],
+    // ADR-0029, Decision 6: a plan an earlier release wrote has no package copy hashes.
+    [{ ...plan, schemaVersion: 1 }, "has schemaVersion 1"],
     [{ ...plan, recipeHash: "" }, "does not have the fields a plan holds"],
     [{ ...plan, recipeHash: 1 }, "does not have the fields a plan holds"],
     [{ ...plan, lockHash: "" }, "does not have the fields a plan holds"],
@@ -359,6 +362,12 @@ test("apply refuses a plan that is not a plan object, lacks a field, or names an
     [{ ...plan, artifacts: [null] }, "does not have the fields a plan holds"],
     [{ ...plan, artifacts: ["skill-project-goal"] }, "does not have the fields a plan holds"],
     [{ ...plan, artifacts: [{ ...artifact, tag: "" }] }, "does not have the fields a plan holds"],
+    [{ ...plan, packageCopies: undefined }, "does not have the fields a plan holds"],
+    [{ ...plan, packageCopies: [null] }, "does not have the fields a plan holds"],
+    [
+      { ...plan, packageCopies: [{ id: "skill-project-goal", version: "0.1.0" }] },
+      "does not have the fields a plan holds",
+    ],
     [
       { ...plan, artifacts: [{ ...artifact, id: "not-an-artifact" }] },
       "does not have the fields a plan holds",
@@ -369,7 +378,7 @@ test("apply refuses a plan that is not a plan object, lacks a field, or names an
       (/** @type {Error} */ error) => {
         assert.equal(
           error.message,
-          `${APPLY_PLAN_PATH} ${problem}${problem.startsWith("has schemaVersion") ? ", and this Calavera reads only schemaVersion 1" : ""}, so apply cannot use it, and Calavera stopped before writing anything. Run dry_run_apply again, which replaces it, and review what it shows, or delete ${APPLY_PLAN_PATH} to apply without it.`,
+          `${APPLY_PLAN_PATH} ${problem}${problem.startsWith("has schemaVersion") ? ", and this Calavera reads only schemaVersion 2" : ""}, so apply cannot use it, and Calavera stopped before writing anything. Run dry_run_apply again, which replaces it, and review what it shows, or delete ${APPLY_PLAN_PATH} to apply without it.`,
         );
         return true;
       },
@@ -408,9 +417,10 @@ test("apply refuses planned artifacts in another order, or none where the recipe
       plannedArtifacts(file({ ...plan, artifacts: [artifact] }), { ...expected, unlockedIds: [] }),
     /lists the artifacts skill-project-goal, but .* are none, so/,
   );
-  assert.deepEqual(plannedArtifacts(file({ ...plan, artifacts: [artifact] }), expected), [
-    { ...artifact, package: "@schalkneethling/calavera-skill-project-goal" },
-  ]);
+  assert.deepEqual(plannedArtifacts(file({ ...plan, artifacts: [artifact] }), expected), {
+    artifacts: [{ ...artifact, package: "@schalkneethling/calavera-skill-project-goal" }],
+    packageCopies: [],
+  });
   assert.equal(plannedArtifacts({ kind: "missing" }, expected), undefined);
 });
 

@@ -289,7 +289,10 @@ test("Given a locked hook whose package is missing from .calavera/packages, in a
   const hook = { id: "hook-block-dangerous-commands" };
   const options = { ...applyOptions, writeConfig: false };
   const registry = stubRegistry(new Map([["hook-block-dangerous-commands", "0.4.0"]]));
-  const stop = /Calavera's \.editorconfig would change how vp fmt formats \.calavera\/state\.json/;
+  // ADR-0029, Decision 1: apply formats the rebuilt package copy while it plans, before the state,
+  // so the stop names the first file of the copy that the setting changes.
+  const stop =
+    /Calavera's \.editorconfig would change how vp fmt formats \.calavera\/packages\/hook-block-dangerous-commands\/0\.4\.0\/payload\//;
 
   await inDirectory(root, async () => {
     await applyRecipeObject(
