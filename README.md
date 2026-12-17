@@ -759,6 +759,51 @@ Apply a recipe:
 npm create project-calavera apply
 ```
 
+### Add integrations to an existing project
+
+How you add an integration, such as `bombadil` or `fast-check`, depends on
+whether the project already has a `calavera.config.json`.
+
+A project that does not use Calavera yet gets a recipe from `init`, which you
+then preview and apply:
+
+```bash
+npm create project-calavera init -- --profile minimal --tool bombadil --tool fast-check
+npm create project-calavera apply -- --dry-run
+npm create project-calavera apply
+```
+
+A project that already uses Calavera keeps its recipe. `apply --tool`, which you
+can repeat, adds each id to the recipe's `integrations` and then applies as
+usual:
+
+```bash
+npm create project-calavera apply -- --tool bombadil --tool fast-check --dry-run
+npm create project-calavera apply -- --tool bombadil --tool fast-check
+```
+
+The dry run changes no file, apart from the apply plan that a recipe selecting
+artifacts gets, and lists the recipe change along with every other write. Apply
+then adds the ids after the recipe's last integration, in the catalog's order,
+and leaves the rest of the recipe's text as you wrote it. When apply asks you
+for a value, such as the test runner Stryker drives, it records the answer in
+the recipe's `integrationOptions` or `ai` member and changes nothing else. An id
+the recipe already selects, directly or through another integration that
+includes it, changes nothing. An unknown id, or one the project cannot use,
+such as `bombadil` or `fast-check` in a project that Vite+ does not manage,
+stops before anything is written. An integration that needs options of its
+own, such as `github-repository-controls`, stops until you add those options to
+the recipe's `integrationOptions`. When the recipe selects artifacts, the apply
+must name the same `--tool` ids as its dry run, or it stops and asks you to run
+the dry run and apply with the same `--tool` flags. If you save an edit
+to the recipe while apply runs, apply stops before writing the recipe and keeps
+your edit. `--tool` works with the project's own recipe only: to apply a recipe
+from outside the project with `--config`, apply it first, then run
+`apply --tool`. Under `--manifest-choice apply-at-ancestor`, which writes
+nothing in the folder you ran it in, `--tool` stops and names the commands to
+run instead. `update` ignores `--tool`, and `init` still composes a new
+recipe, which would replace the integrations the existing one selects.
+
 Inspect the current project:
 
 ```bash
@@ -1112,7 +1157,8 @@ approves the proposed recipe and dry-run result.
 - `--package-manager npm|pnpm|yarn|bun`; in a Vite+-managed project it does not
   change the dev dependency install command, `vp add -D`
 - `--integration <id-or-label>` or `--tool <id-or-label>` for scripted
-  composition; quote labels with spaces, or use ids/slugs in scripts and CI
+  composition with `init`, or, with `apply`, to add integrations to the
+  project's recipe; quote labels with spaces, or use ids/slugs in scripts and CI
 - `--ai-artifact <id-or-label-or-source>`; use `<artifact>@<target>` for hook
   and agent targets, or omit this flag to select from the interactive option list
 - `--agents-md append|fallback` with `--init` to script how existing `AGENTS.md`

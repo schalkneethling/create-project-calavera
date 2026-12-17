@@ -9,7 +9,9 @@
 //   as a mirror that serves other bytes for a version would.
 // - `unavailable`: `id@version` pairs the registry no longer serves.
 // - `origin`: the registry's origin.
-import { cp, mkdir, readFile } from "node:fs/promises";
+// - `appendOnResolve`: when set, `{ path, text }`: each resolution first appends `text` to the file
+//   at `path`, as a person saving an edit while apply installs artifacts would (#1568).
+import { appendFile, cp, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,6 +33,9 @@ export async function resolveArtifactPackage(request) {
   const artifact = artifactForId(request.id);
   if (!artifact) throw new Error(`Unknown Calavera artifact: ${request.id}.`);
   const stub = await settings();
+  if (stub.appendOnResolve) {
+    await appendFile(stub.appendOnResolve.path, stub.appendOnResolve.text);
+  }
   const version = request.version ?? stub.releases?.[request.id];
   if (!version) throw new Error(`No release for ${request.id}.`);
   if ((stub.unavailable ?? []).includes(`${request.id}@${version}`)) {

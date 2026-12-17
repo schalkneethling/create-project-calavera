@@ -218,3 +218,37 @@ export function editJson(text, edits) {
   }
   return `${bom}${body}`;
 }
+
+/**
+ * Appends `values` to the array at `path` in the JSON object `text`, after its last item and in
+ * the array's own layout: on that item's line when the array is on one line, otherwise each on a
+ * line of its own at the item's indentation and line ending (#1566). An empty or missing array is
+ * set as `editJson` sets a member. Every other byte, a byte order mark included, stays.
+ *
+ * @param {string} text JSON whose value is an object.
+ * @param {string[]} path
+ * @param {unknown[]} values
+ * @returns {string}
+ */
+export function appendJsonArray(text, path, values) {
+  if (values.length === 0) return text;
+  const bom = text.startsWith(BOM) ? BOM : "";
+  const body = withoutBom(text);
+  const node = findNodeAtLocation(
+    /** @type {import("jsonc-parser").Node} */ (parseTree(body)),
+    path,
+  );
+  if (node !== undefined && node.type !== "array") {
+    throw new Error(`The JSON at ${path.join(".")} is not an array.`);
+  }
+  const last = node?.children?.at(-1);
+  if (last === undefined) {
+    return editJson(text, [{ path, value: values }]);
+  }
+  const offset = last.offset + last.length;
+  const separator = startsLine(body, last.offset)
+    ? `,${eolAt(body, offset)}${indentAt(body, last.offset)}`
+    : ", ";
+  const content = values.map((value) => `${separator}${JSON.stringify(value)}`).join("");
+  return `${bom}${applyEdits(body, [{ offset, length: 0, content }])}`;
+}
