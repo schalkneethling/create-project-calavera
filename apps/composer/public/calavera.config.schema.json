@@ -371,6 +371,7 @@
         "github-repository-controls",
         "stryker",
         "bombadil",
+        "fast-check",
         "react-doctor",
         "stylelint",
         "stylelint-standard",

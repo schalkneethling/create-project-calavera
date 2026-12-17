@@ -273,6 +273,7 @@ Calavera includes curated integration packs grouped by outcome:
 - Mutation testing with [Stryker](https://stryker-mutator.io), for projects that Vite+ manages
 - Property-based UI testing with [Bombadil](https://github.com/antithesishq/bombadil), for apps that
   Vite+ manages (experimental)
+- Property-based testing with [fast-check](https://fast-check.dev), for projects that Vite+ manages
 
 React Doctor is a deterministic scanner for React codebases that complements
 `vp lint` with security, performance, correctness, accessibility, bundle-size,
@@ -613,6 +614,32 @@ workspace-member scope under the Property-based UI testing heading. The `notes` 
 `list_integrations` and `describe_integration` and the `explain_recipe` reason in the MCP server
 build the same conditions from the catalog entry. The Calavera skill tells an agent to show them,
 and a test keeps its Bombadil guidance in step with the catalog entry.
+
+### fast-check property-based testing
+
+The optional `fast-check` integration installs [fast-check](https://fast-check.dev) with
+`vp add -D`, so the project's own tests can state a rule that must hold for every input and let
+fast-check generate the inputs. When a rule fails, fast-check shrinks the input to a minimal one
+that still fails and prints the seed that replays the run. Write each property inside an ordinary
+test with `fc.assert(fc.property(...))`: Vitest properties run in `vp test`, and `node:test`
+properties run in `node --test`. The same package serves both runners, because fast-check imports no
+test runner (ADR-0028, Decision 3).
+
+Apply writes nothing else: no script, no configuration, no `.gitignore` line, and no starter test.
+Properties are tests, so they run wherever the project's tests already run, and `quality` gains no
+step for them (ADR-0028, Decision 4). To change how many inputs a property checks, pass
+`numRuns` to that property's `fc.assert`. The frontend testing skill's
+`references/property-based-testing.md` shows how to write a first property that can fail.
+
+The integration needs a project that Vite+ manages, because Calavera provides no JavaScript or
+TypeScript tooling to a project that has not adopted Vite+ (ADR-0009). A dry run or apply that
+selects `fast-check` in any other project stops before it writes anything, and tells you to run
+`vp create` or `vp migrate` first. It also stops at the root of a workspace, which has no tests of
+its own: apply it in each workspace member instead.
+
+`apply` with `fast-check` was run under Yarn 4 through `vp add`
+([#1502](https://github.com/schalkneethling/create-project-calavera/issues/1502)), and
+`vp add -D fast-check` under pnpm, npm, and Bun (ADR-0028).
 
 ### GitHub repository controls
 
