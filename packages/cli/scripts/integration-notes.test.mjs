@@ -153,16 +153,18 @@ const platformWord =
 // Issue #1504: a surface may name a package only as a catalog entry's dependency, or as an AI
 // artifact's package. A package is named in one of three ways: as a scoped name, such as
 // `@fast-check/vitest`; in an npm package URL; or as an argument to an install or run command that
-// opens a code span or a string, such as `vp add -D fast-check` or `npx fc-extra`. A bare unscoped
-// name in prose, or a command written as prose without backticks or quotes, is not caught,
-// because neither can be told apart from ordinary words.
+// opens a code span or a string, such as `vp add -D fast-check` or `npx fc-extra`. A command that
+// follows `&&`, `||`, `;`, or `|` in the same span is read as its own command. A bare unscoped name
+// in prose, or a command written as prose without backticks or quotes, is not caught, because
+// neither can be told apart from ordinary words. Nor is an `exec` command, such as `vp exec` or
+// `pnpm exec`, because it runs a binary the project already has rather than naming a package.
 const scopedPackage = /(?<![\w@/.-])@[a-z0-9][\w.-]*\/[a-z0-9][\w.-]*/gi;
 const packageUrl = /npmjs\.com\/package\/((?:@[\w.-]+\/)?[\w.-]+)/gi;
 // Flags that take the next word as their value, so that word is not read as a package.
 const valueFlags = new Set(["--filter", "-F", "--dir", "-C", "--workspace"]);
 const flagBeforeVerb = `[ \\t]+(?:(?:${[...valueFlags].join("|")})[ \\t]+[^\\s\`"'<]+|-{1,2}[\\w-]+(?:=[^\\s\`"'<]+)?)`;
 const installCommand = new RegExp(
-  `(?<=[\`"'>])(?:(npx|bunx)|(?:vp|npm|pnpm|yarn|bun)(?:${flagBeforeVerb})*[ \\t]+(?:add|install|i|(dlx)))(?![\\w-])([^\`"'<\\n]*)`,
+  `(?<=[\`"'>]|(?:&&|\\|\\||;|\\|)[ \\t]*)(?:(npx|bunx|vpx)|(?:vp|npm|pnpm|yarn|bun)(?:${flagBeforeVerb})*[ \\t]+(?:(?:global[ \\t]+)?add|install|i|(dlx)))(?![\\w-])([^\`"'<\\n&|;]*)`,
   "gi",
 );
 const packageShape = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i;
@@ -307,6 +309,12 @@ test("the drift check fails on a package the catalog entry does not list", () =>
     '"pnpm add fast-check -D fc-extra"',
     "`pnpm --filter web add fc-extra`",
     "`npm install --save-exact=true fc-extra`",
+    "`vpx fc-extra`",
+    "`yarn global add fc-extra`",
+    "`vp add fast-check && vp add fc-extra`",
+    "`vp add fc-extra || true`",
+    "`vp add fc-extra; echo done`",
+    "`vp add fc-extra | tee log`",
   ]) {
     assert.deepEqual(namesOutside(text, [fastCheck]), ["fc-extra"], text);
   }
@@ -330,9 +338,17 @@ test("the import stripping keeps a package named in a user-visible string", () =
     "export * from `@x/reexported`;",
     "const b = await import(`@x/dynamic`);",
     "const text = \"Install it from '@evil/pkg' today\";",
+    'import {\n  c,\n  d,\n} from "@x/multiline";',
+    "export { e } from '@x/named-reexport';",
+    "export const hint = \"Install it from '@evil/exported' today\";",
+    "export function note() {\n  return \"Install it from '@evil/returned' today\";\n}",
   ].join("\n");
 
-  assert.deepEqual(namesOutside(stripImports(source), [fastCheck]), ["@evil/pkg"]);
+  assert.deepEqual(namesOutside(stripImports(source), [fastCheck]), [
+    "@evil/pkg",
+    "@evil/exported",
+    "@evil/returned",
+  ]);
 });
 
 test("each integration's notes name only its own script and platforms", () => {
@@ -364,14 +380,16 @@ test("the MCP tool and input descriptions name no script, platform, or package t
 
 /**
  * `source` without its import and re-export specifiers, which name packages the surface's code
- * loads, not packages it offers. Only a statement that starts a line is stripped, so a string that
- * says "from '@x/y'" is still checked.
+ * loads, not packages it offers. Only an `import` statement, or an `export *` or `export {`
+ * re-export, that starts a line is stripped. The text before `from` may span lines, as a
+ * multi-line import does, but cannot contain a quote or a `;`, so a string that says
+ * "from '@x/y'", in an `export const` or anywhere else, is still checked.
  *
  * @param {string} source
  */
 function stripImports(source) {
   return source.replaceAll(
-    /^[ \t]*(?:import|export)\b[^;]*?\bfrom\s*(["'`])[^"'`]+\1|^[ \t]*import\s*(["'`])[^"'`]+\2|\bimport\s*\(\s*(["'`])[^"'`]+\3\s*\)/gm,
+    /^[ \t]*(?:import\b|export[ \t]*[*{])[^;"'`]*?\bfrom\s*(["'`])[^"'`]+\1|^[ \t]*import\s*(["'`])[^"'`]+\2|\bimport\s*\(\s*(["'`])[^"'`]+\3\s*\)/gm,
     "",
   );
 }
@@ -446,6 +464,7 @@ test("list_integrations, describe_integration, and explain_recipe carry the fast
     assert.ok(text.includes(`${viteNote} ${packageNote}`), text);
   }
   assert.deepEqual(fromList.notes, [viteNote, packageNote]);
+  assert.equal(fromList.testRunners, undefined);
   assert.deepEqual(described.dependencies, fastCheck?.dependencies);
 });
 

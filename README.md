@@ -647,7 +647,9 @@ testing heading, and offers no test runner choice. The MCP server builds the sam
 catalog entry, and `list_integrations` and `describe_integration` list no `testRunners` for it. The
 Calavera skill tells an agent when to suggest it and not to ask which runner the project uses. A
 test fails if the Composer, the MCP descriptions, or the skill name a package that the catalog does
-not list as a scoped name, in an npm package URL, or in an install command.
+not list as a scoped name, in an npm package URL, or in an install or run command, such as
+`vp add` or `vpx`. It does not read `exec` commands, such as `vp exec`, which run a binary the
+project already has.
 
 ### GitHub repository controls
 
