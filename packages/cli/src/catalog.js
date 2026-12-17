@@ -248,6 +248,31 @@ export const integrationCatalog = [
     },
   },
   {
+    id: "fast-check",
+    label: "fast-check",
+    summary:
+      "fast-check checks a rule that a test states on generated inputs, and shrinks any failing input to the smallest one that still fails.",
+    homepage: "https://fast-check.dev",
+    group: "Property-based testing",
+    platform: "fast-check",
+    // ADR-0028 Decision 6: fast-check is well past 1.0.
+    status: "optional",
+    minimumCliVersion: "7.2.0",
+    // ADR-0028 Decision 2: Calavera offers fast-check only in a project that Vite+ manages
+    // (ADR-0009), so apply stops where it does not delegate to Vite+. The entry gives no
+    // vitePlusReason, so the stop gives ADR-0009's reason, and it does not declare
+    // runsProjectTests, because fast-check has no runner of its own whose test files the dry run
+    // could look for.
+    requiresVitePlus: true,
+    // A workspace root has no tests of its own, so the integration applies in a single-package
+    // project or in a workspace member.
+    appliesAt: "package",
+    // ADR-0028 Decision 3: fast-check imports no test runner, so one package serves Vitest and
+    // node:test alike, and the entry has no testRunners list. Decisions 4 and 5: no script, no
+    // configuration, and no starter file.
+    dependencies: ["fast-check"],
+  },
+  {
     id: "react-doctor",
     label: "React Doctor",
     summary:

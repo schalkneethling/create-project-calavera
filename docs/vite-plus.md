@@ -29,11 +29,11 @@ Vite+ provides the toolchain (`vp --help` and `vp create --help`, vite-plus
 
 Calavera adds, on top of that toolchain:
 
-- The integration catalog's sixteen entries: EditorConfig, Stylelint,
+- The integration catalog's seventeen entries: EditorConfig, Stylelint,
   Stylelint standard config, CSS property ordering, CSS Baseline, SCSS support,
   Stylelint stylistic rules, Logical CSS, CSS property type validation, Knip,
   HTML Validate, Varlock, GitHub repository controls, Stryker mutation testing,
-  Bombadil, and React Doctor (`packages/cli/src/catalog.js`).
+  Bombadil, fast-check, and React Doctor (`packages/cli/src/catalog.js`).
 - Mutation testing with Stryker, which neither vite-plus nor Vitest provides.
   Stryker runs the project's Vitest tests with the Vitest that vite-plus
   installs, or, when the recipe sets `integrationOptions.stryker.testRunner` to
@@ -50,9 +50,10 @@ Calavera adds, on top of that toolchain:
   `experimental`.
 - Property-based testing with fast-check, which neither vite-plus nor Vitest
   provides. The project's own tests import fast-check, so its properties run in
-  `vp test` under Vitest, or under `node --test`. Calavera will offer it only in
-  a project that Vite+ manages, and not at a workspace root (ADR-0028). It adds
-  no script of its own. The catalog will list it as `optional` (#1502).
+  `vp test` under Vitest, or under `node --test`. Calavera offers it only in a
+  project that Vite+ manages, and not at a workspace root (ADR-0028). It adds
+  no script of its own and stays out of `quality`. The catalog lists it as
+  `optional`.
 - AI artifacts: skills, hooks, and subagents under `.agents/`, versioned as npm
   packages and tracked for updates (`docs/evolution-brief.md` Section 3, C3).
 - MCP registration: a project-local server for Claude Code, Codex, Cursor, or
