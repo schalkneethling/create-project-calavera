@@ -1332,7 +1332,21 @@ export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registr
         { code: INTEGRITY_MISMATCH },
       );
     }
-    const extracted = await registry.extract(resolution, stage, packageJson.version);
+    const extracted = await registry
+      .extract(resolution, stage, packageJson.version)
+      .catch((/** @type {unknown} */ error) => {
+        if (/** @type {{ code?: unknown }} */ (error)?.code !== "EINTEGRITY") throw error;
+        // #1561: the cache holds other bytes under the lock's integrity. A dry run reads a copy
+        // of the cache, so the message names the project's cache, not the copy, and the remedy
+        // names the command that downloads the locked versions again: the rebuild never does.
+        throw Object.assign(
+          new Error(
+            `The project's artifact cache in ${CACHE_PATH} holds other bytes for ${entry.id} ${entry.version} than its lock entry's integrity allows, so Calavera stopped before it rebuilt the locked package. The cache may have been changed or damaged. Remove ${CACHE_PATH}, then run create-project-calavera artifacts install, with --config when the recipe is not calavera.config.json, which downloads the locked versions again and checks them against the lock.`,
+            { cause: error },
+          ),
+          { code: "EINTEGRITY" },
+        );
+      });
     return { stage, extracted };
   } finally {
     // The copy keeps the modes of the cache's folders, so a read-only folder would stop the

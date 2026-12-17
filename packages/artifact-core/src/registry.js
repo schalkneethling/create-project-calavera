@@ -173,11 +173,13 @@ export async function extractArtifactPackage(resolution, destination, cliVersion
  * resolution expects (#1561). pacote 22 removes cached content that fails the integrity and then
  * tries the offline download, which reports ENOTCACHED, so its error hides the cause. cacache reads
  * the content by its digest and fails with EINTEGRITY when the bytes do not match. A cache that
- * holds no content for the digest is left to pacote, which reports ENOTCACHED as before.
+ * holds no content for the digest is left to pacote, which reports ENOTCACHED as before. The
+ * message names the cache this call read, which may be a copy; the caller adds the remedy.
  *
  * @param {{ packageName: string, version: string, integrity?: string, cache: string }} resolution
  */
 async function assertCachedIntegrity({ packageName, version, integrity, cache }) {
+  // Without an integrity there is nothing to compare, and pacote resolves the package as before.
   if (!integrity) return;
   try {
     await cacache.get.byDigest(cache, integrity);
@@ -185,7 +187,7 @@ async function assertCachedIntegrity({ packageName, version, integrity, cache })
     if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EINTEGRITY") return;
     throw Object.assign(
       new Error(
-        `The artifact cache in ${cache} holds other bytes for ${packageName}@${version} than the integrity ${integrity} requires, so Calavera stopped before it extracted the package. The cache may have been changed or damaged. Remove ${cache} and run Calavera again with network access, which downloads the package again and verifies it.`,
+        `The artifact cache in ${cache} holds other bytes for ${packageName}@${version} than the integrity ${integrity} requires, so Calavera stopped before it extracted the package.`,
         { cause: error },
       ),
       { code: "EINTEGRITY" },

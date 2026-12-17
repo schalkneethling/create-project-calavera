@@ -194,7 +194,6 @@ test("offline extraction reports EINTEGRITY, with the cause, when the cache hold
       assert.equal(error.cause?.code, "EINTEGRITY");
       assert.ok(error.message.includes(`${artifact.packageName}@${packed.version}`), error.message);
       assert.ok(error.message.includes(cache), error.message);
-      assert.match(error.message, /Remove .+ and run Calavera again/);
       return true;
     },
   );
