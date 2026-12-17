@@ -16,7 +16,12 @@ import {
 import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs as parseNodeArgs, stripVTControlCharacters, styleText } from "node:util";
+import {
+  isDeepStrictEqual,
+  parseArgs as parseNodeArgs,
+  stripVTControlCharacters,
+  styleText,
+} from "node:util";
 
 import {
   cancel,
@@ -281,7 +286,7 @@ import {
 } from "./utils/fs.js";
 import { isNotEmptyString, isPlainObject } from "./utils/guards.js";
 import { textHash } from "./utils/hash.js";
-import { appendJsonArray, withoutBom } from "./utils/json-edit.js";
+import { appendJsonArray, editJson, withoutBom } from "./utils/json-edit.js";
 import { logger } from "./utils/logger.js";
 import { redactSecrets } from "./utils/redact.js";
 import {
@@ -3131,6 +3136,9 @@ export async function applyRecipe(options) {
   // recipe; update still ignores it.
   const tools = options.command === "apply" ? (options.integrations ?? []) : [];
   const toolFlags = tools.flatMap((tool) => ["--tool", tool]);
+  // The manifest choice decides which folder's plan the dry run writes, so the remedy keeps it.
+  const manifestChoiceFlags =
+    options.manifestChoice === undefined ? [] : ["--manifest-choice", options.manifestChoice];
 
   // ADR-0024, Decision 2: apply and update both read and write the apply plan, and a refusal of
   // it names the dry run of the command the person ran, with the recipe path they gave.
@@ -3145,9 +3153,7 @@ export async function applyRecipe(options) {
         "--dry-run",
         // The dry run that approves this apply adds the same ids (#1566).
         ...toolFlags,
-        ...(options.manifestChoice === undefined
-          ? []
-          : ["--manifest-choice", options.manifestChoice]),
+        ...manifestChoiceFlags,
       ],
     );
 
@@ -3162,7 +3168,7 @@ export async function applyRecipe(options) {
     );
     if (tools.length > 0) {
       throw new Error(
-        `apply refused: --tool adds integrations to the project's own recipe, but ${configPath}, given with --config, is outside the project, and apply copies it into the project byte for byte. Calavera stopped before writing anything. Copy and apply it first with ${calaveraCommand(recipe, options.config, ["apply"], [])}, then add the integrations with ${calaveraCommand(recipe, CONFIG_FILE, ["apply"], toolFlags)}.`,
+        `apply refused: --tool adds integrations to the project's own recipe, but ${configPath}, given with --config, is outside the project, and apply copies it into the project byte for byte. Calavera stopped before writing anything. Copy and apply it first with ${calaveraCommand(recipe, options.config, ["apply"], manifestChoiceFlags)}, then add the integrations with ${calaveraCommand(recipe, CONFIG_FILE, ["apply"], [...toolFlags, ...manifestChoiceFlags])}.`,
       );
     }
     return applyRecipeObject(recipe, {
@@ -3179,7 +3185,10 @@ export async function applyRecipe(options) {
   const text = await readFile(configPath, "utf8");
   const recipe = recipeFromJSON(parseJSON(text, configPath), configPath);
   const selected = recipe.integrations ?? [];
-  const added = integrationsToAdd(selected, tools);
+  const added = integrationsToAdd(
+    resolveRecipeIntegrations(recipe).map(({ id }) => id),
+    tools,
+  );
   return applyRecipeObject(
     // The recipe as it reads once the ids are added, so the dry run's apply plan records them, and
     // an apply that adds other ids stops on the plan (ADR-0024). An unknown id, or one the catalog
@@ -3204,11 +3213,11 @@ export async function applyRecipe(options) {
 
 /**
  * The integration ids `apply --tool` adds (#1566): each id or label in `tools` that the recipe does
- * not select yet, once, in catalog order, so the same ids give the same recipe whatever order the
+ * not select yet, directly or through another integration's `includes`, once, in catalog order, so the same ids give the same recipe whatever order the
  * flags name them in. A value that names no integration stays as given, after the known ids, for
  * the recipe's validation to refuse.
  *
- * @param {string[]} selected The recipe's integrations.
+ * @param {string[]} selected The integrations the recipe selects, those it includes among them.
  * @param {string[]} tools The `--tool` values.
  */
 function integrationsToAdd(selected, tools) {
@@ -3218,6 +3227,24 @@ function integrationsToAdd(selected, tools) {
   return unique(normalizeIntegrationInputs(tools))
     .filter((id) => !selected.includes(id))
     .sort((left, right) => rank(left) - rank(right));
+}
+
+/**
+ * `text`, the recipe `apply --tool` edited, with the members that a value the person typed changed
+ * set to their values in `recipe`: the integration options and the AI artifacts, which hold every
+ * value apply asks for. Every other byte stays as the person wrote it (#1566).
+ *
+ * @param {string} text
+ * @param {Recipe} recipe
+ */
+function withRecordedValues(text, recipe) {
+  const written = /** @type {Record<string, unknown>} */ (JSON.parse(withoutBom(text)));
+  return editJson(
+    text,
+    /** @type {const} */ (["integrationOptions", "ai"])
+      .filter((key) => !isDeepStrictEqual(written[key], recipe[key]))
+      .map((key) => ({ path: [key], value: recipe[key] })),
+  );
 }
 
 /**
@@ -3893,12 +3920,16 @@ async function applyRecipeHere(
         )
       : []),
   ];
+  // #1566: after `apply --tool`, a recorded value changes only its own member of the recipe's text,
+  // so the person's layout stays; otherwise apply writes the whole recipe in its own format.
   const configText = writesRecipe
-    ? await formatGeneratedText(
-        relative(process.cwd(), configPath),
-        `${JSON.stringify(recipe, null, 2)}\n`,
-        loadFormatter,
-      )
+    ? applyOptions.recipeEdit !== undefined
+      ? withRecordedValues(applyOptions.recipeEdit.text, recipe)
+      : await formatGeneratedText(
+          relative(process.cwd(), configPath),
+          `${JSON.stringify(recipe, null, 2)}\n`,
+          loadFormatter,
+        )
     : undefined;
   const configUnchanged =
     configText !== undefined &&
@@ -4299,10 +4330,12 @@ async function applyRecipeHere(
 
   if (configText !== undefined) {
     changes.push({
-      type: configUnchanged ? "unchanged" : "write",
       path: relative(process.cwd(), configPath),
-      action: "write",
       ownership: "project",
+      // #1566: the ids `apply --tool` added are part of this write.
+      ...(applyOptions.recipeEdit === undefined
+        ? { type: configUnchanged ? "unchanged" : "write", action: "write" }
+        : { type: "update", action: "update", addedIntegrations: applyOptions.recipeEdit.added }),
     });
     if (!applyOptions.dryRun && !configUnchanged) {
       await writeFile(configPath, configText);

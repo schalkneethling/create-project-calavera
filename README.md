@@ -775,10 +775,15 @@ npm create project-calavera apply -- --tool bombadil --tool fast-check
 The dry run changes no file, apart from the apply plan that a recipe selecting
 artifacts gets, and lists the recipe change along with every other write. Apply
 then adds the ids after the recipe's last integration, in the catalog's order,
-and leaves the rest of the recipe's text as you wrote it. An id the recipe
-already selects changes nothing. An unknown id, or one the project cannot use,
+and leaves the rest of the recipe's text as you wrote it. When apply asks you
+for a value, such as the test runner Stryker drives, it records the answer in
+the recipe's `integrationOptions` or `ai` member and changes nothing else. An id
+the recipe already selects, directly or through another integration that
+includes it, changes nothing. An unknown id, or one the project cannot use,
 such as `bombadil` or `fast-check` in a project that Vite+ does not manage,
-stops before anything is written. When the recipe selects artifacts, the apply
+stops before anything is written. An integration that needs options of its
+own, such as `github-repository-controls`, stops until you add those options to
+the recipe's `integrationOptions`. When the recipe selects artifacts, the apply
 must name the same `--tool` ids as its dry run, or it stops and asks for a new
 dry run. `--tool` works with the project's own recipe only: to apply a recipe
 from outside the project with `--config`, apply it first, then run

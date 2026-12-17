@@ -6,7 +6,7 @@
 // (ADR-0024) covers the added ids, so an apply whose --tool list differs from the plan stops.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { applySummaryLines } from "../src/apply-summary.js";
 import { integrationCatalog } from "../src/catalog.js";
 import { applyRecipe } from "../src/index.js";
+import { editJson } from "../src/utils/json-edit.js";
 import {
   APPLY_PLAN_PATH,
   assertOnlyApplyPlanWritten,
@@ -455,4 +456,87 @@ test("in process: apply --tool with a recipe from outside the project names the 
     });
     await assert.rejects(readFile(join(root, "calavera.config.json")), { code: "ENOENT" });
   });
+});
+
+test("in process: a recipe that is a link to a file outside the project stops apply --tool before anything is written (#1208)", async () => {
+  await inProject(recipeText(), async ({ root, outer }) => {
+    const outside = join(outer, "recipe.json");
+    await writeFile(outside, recipeText());
+    await rm(join(root, "calavera.config.json"));
+    await symlink(outside, join(root, "calavera.config.json"));
+    const before = await snapshotDirectory(root);
+
+    await inDirectory(root, async () => {
+      for (const dryRun of [true, false]) {
+        await assert.rejects(applyRecipe(cliOptions(["knip"], { dryRun })), {
+          message: new RegExp(
+            `^Calavera refused to write the recipe: .*calavera\\.config\\.json is a link to ${outside.replaceAll(".", "\\.")}, which is outside `,
+          ),
+        });
+      }
+    });
+    assert.deepEqual(await snapshotDirectory(root), before);
+    assert.equal(await readFile(outside, "utf8"), recipeText());
+  });
+});
+
+test("in process: an id another selected integration already includes changes nothing", async () => {
+  const text = recipeText().replace('["editorconfig"]', '["editorconfig", "stylelint-order"]');
+  await inProject(text, async ({ root }) => {
+    await inDirectory(root, async () => {
+      const result = await applyRecipe(cliOptions(["stylelint"], { dryRun: true }));
+      assert.deepEqual(result.recipe.integrations, ["editorconfig", "stylelint-order"]);
+      assert.deepEqual(
+        result.changes.filter(({ path }) => path === "calavera.config.json"),
+        [],
+      );
+    });
+    assert.equal(await recipeOn(root), text);
+  });
+});
+
+test("in process: a value typed during apply --tool changes only its own member of the recipe's text", async () => {
+  await using fixture = await copyReleaseFixture("library");
+  const root = fixture.root;
+  const text = recipeText().replace('"packageManager": "npm"', '"packageManager": "pnpm"');
+  await writeFile(join(root, "calavera.config.json"), text);
+  const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+
+  let result;
+  try {
+    result = await inDirectory(root, () =>
+      applyRecipe({
+        ...cliOptions(["stryker"]),
+        json: false,
+        assumeYes: false,
+        askForTestRunner: {
+          testRunner: async () => "node:test",
+          testFiles: async () => [],
+        },
+      }),
+    );
+  } finally {
+    if (original) Object.defineProperty(process.stdin, "isTTY", original);
+    else delete (/** @type {any} */ (process.stdin).isTTY);
+  }
+
+  assert.deepEqual(
+    result.changes.filter(({ path }) => path === "calavera.config.json"),
+    [
+      {
+        type: "update",
+        path: "calavera.config.json",
+        action: "update",
+        ownership: "project",
+        addedIntegrations: ["stryker"],
+      },
+    ],
+  );
+  const written = await readFile(join(root, "calavera.config.json"), "utf8");
+  assert.equal(JSON.parse(written).integrationOptions?.stryker?.testRunner, "node:test");
+  assert.equal(
+    editJson(written, [{ path: ["integrationOptions"], value: undefined }]),
+    text.replace('["editorconfig"]', '["editorconfig", "stryker"]'),
+  );
 });
