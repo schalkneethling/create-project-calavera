@@ -3600,8 +3600,9 @@ async function applyRecipeHere(
   if (!applyOptions.dryRun) {
     rollback.report = await recoverArtifactTransaction();
     // #1434: the rollback can put a symbolic link back at the state file, such as one a cloned
-    // repository's journal names as a backup, after applyRecipeObject checked it, so the state file
-    // is checked again before anything reads or writes it.
+    // repository's journal names as a backup, after planAndApplyRecipe checked it, so the state
+    // file is checked again before anything reads or writes it. In a real run, this is the check
+    // that refuses a link that leads outside the project; the first one refuses a dry run.
     await refuseFileLinksOutsideProject([STATE_FILE]);
   }
   // A recipe that cannot apply in this directory stops before anyone is asked for an input value.
