@@ -8,7 +8,7 @@ import {
   chmod,
   cp,
   mkdir,
-  mkdtemp,
+  mkdtempDisposable,
   readFile,
   readdir,
   rm,
@@ -807,7 +807,8 @@ async function packTarball(id, version, added = "") {
   const source = fileURLToPath(new URL(`../../artifacts/${id}/`, import.meta.url));
   const artifact = artifactForId(id);
   assert.ok(artifact);
-  const staged = await mkdtemp(join(tmpdir(), "calavera-packed-"));
+  await using stagedFolder = await mkdtempDisposable(join(tmpdir(), "calavera-packed-"));
+  const staged = stagedFolder.path;
   for (const file of ["package.json", "calavera-artifact.json", artifact.payload]) {
     await cp(join(source, file), join(staged, file), { recursive: true });
   }
@@ -826,7 +827,6 @@ async function packTarball(id, version, added = "") {
   ])) {
     chunks.push(chunk);
   }
-  await rm(staged, { recursive: true, force: true });
   const bytes = Buffer.concat(chunks);
   return { bytes, integrity: ssri.fromData(bytes, { algorithms: ["sha512"] }).toString() };
 }
@@ -863,10 +863,11 @@ test("vp create library: Given an artifact cache that serves other bytes under t
       cache: request.cache,
       offline: request.offline ?? false,
     });
+    await using filled = await mkdtempDisposable(join(tmpdir(), "calavera-filled-cache-"));
     try {
       await extractArtifactPackage(
         await resolution({ cache, offline: false }),
-        await mkdtemp(join(tmpdir(), "calavera-filled-cache-")),
+        filled.path,
         cliPackageJson.version,
       );
     } finally {

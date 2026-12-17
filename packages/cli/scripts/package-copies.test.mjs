@@ -4,16 +4,18 @@
 // repository's Oxfmt and, with `loadsConfig`, imports the project's vite.config.ts first, as Vite+
 // does, so whatever that file prints reaches the output.
 import assert from "node:assert/strict";
-import { mkdir, mkdtempDisposable, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, mkdtempDisposable, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import {
+  checkedCopyFiles,
   copyFileKind,
   formatCopyFile,
   formatPackageCopy,
   packageCopyHash,
+  uncheckedCopyFiles,
 } from "../src/package-copies.js";
 import { FormatterFailure } from "../src/utils/formatter-failure.js";
 import { loadProjectFormatter } from "../src/utils/project-formatter.js";
@@ -49,6 +51,8 @@ const samples = {
   "scripts/types.mts": 'export const name: string = "x";\n',
   "references/tokens.css": "a{color:red}\n",
   "SKILL.md": "# Example\n\n* item\n",
+  "references/notes.markdown": "# Notes\n\n* item\n",
+  "agents/claude.yml": 'interface:\n  display_name:   "Example"\n',
   "package.json": '{\n  "name": "x",\n  "version": "1.0.0"\n}',
 };
 
@@ -224,4 +228,196 @@ test("the formatter's inputs change with an .editorconfig in a folder above the 
   // An EditorConfig file in a parent folder applies to the project as well.
   await writeFile(join(parent, ".editorconfig"), "[*]\nindent_size = 4\n");
   assert.notEqual(await inputsAt("third"), first);
+});
+
+/**
+ * A formatter stand-in whose output is `transform` of the text Calavera sends, so each case can
+ * return what a misbehaving `vp fmt` would.
+ *
+ * @param {(input: string) => string} [transform]
+ */
+function fakeFormatter(transform = (input) => input) {
+  /** @type {string[]} */
+  const sent = [];
+  return {
+    sent,
+    formatter: /** @type {import("../src/utils/project-formatter.js").ProjectFormatter} */ (
+      /** @type {unknown} */ ({
+        description: "vp fmt",
+        format: async (/** @type {string} */ _path, /** @type {string} */ input) => {
+          sent.push(input);
+          return transform(input);
+        },
+        copies: { inputs: async () => "", outOfShape: async () => [] },
+      })
+    ),
+  };
+}
+
+/** @param {() => Promise<unknown>} run @param {string} kind */
+async function rejectsWith(run, kind) {
+  await assert.rejects(run, (/** @type {unknown} */ error) => {
+    assert.ok(error instanceof FormatterFailure, String(error));
+    assert.equal(error.kind, kind);
+    return true;
+  });
+}
+
+test("formatCopyFile sends nothing for a type it cannot check or for text that is only white space", async () => {
+  const { sent, formatter } = fakeFormatter(() => "printed\n");
+  assert.equal(await formatCopyFile(`${TARGET}/LICENSE.txt`, "MIT\n", formatter), "MIT\n");
+  assert.equal(await formatCopyFile(`${TARGET}/run.mjs`, "\n", formatter), "\n");
+  assert.equal(await formatCopyFile(`${TARGET}/run.mjs`, "", formatter), "");
+  assert.deepEqual(sent, []);
+});
+
+test("formatCopyFile brackets the text with comments in the type's syntax, and a blank line after the start in Markdown", async () => {
+  for (const [file, open, blank] of [
+    ["SKILL.md", "<!-- ", true],
+    ["notes.markdown", "<!-- ", true],
+    ["agents/a.yaml", "# ", false],
+    ["agents/a.yml", "# ", false],
+    ["run.mjs", "/* ", false],
+  ]) {
+    const { sent, formatter } = fakeFormatter();
+    // Front matter markers that are not on the first line do not keep the first line.
+    const text = "a: 1\n---\nb\n";
+    assert.equal(await formatCopyFile(`${TARGET}/${file}`, text, formatter), text, file);
+    const [input] = sent;
+    assert.ok(input?.startsWith(open), `${file}: ${input}`);
+    assert.equal(input?.split("\n")[1] === "", blank, `${file}: ${input}`);
+  }
+});
+
+test("formatCopyFile adds the final newline a text without one lacks only where the formatter does", async () => {
+  const { formatter } = fakeFormatter();
+  assert.equal(await formatCopyFile(`${TARGET}/run.mjs`, "a", formatter), "a\n");
+  // A formatter whose settings turn the final newline off returns the text without one.
+  const { formatter: noFinal } = fakeFormatter((input) => input.replace(/\n$/, ""));
+  assert.equal(await formatCopyFile(`${TARGET}/run.mjs`, "a\n", noFinal), "a");
+});
+
+test("formatCopyFile keeps each line end a formatter gives, such as CRLF from .editorconfig", async () => {
+  for (const file of ["run.mjs", "SKILL.md", "guard.mjs"]) {
+    const { formatter } = fakeFormatter((input) => input.replaceAll("\n", "\r\n"));
+    const text = file === "guard.mjs" ? "#!/usr/bin/env node\na\nb\n" : "a\nb\n";
+    assert.equal(
+      await formatCopyFile(`${TARGET}/${file}`, text, formatter),
+      text.replaceAll("\n", "\r\n"),
+      file,
+    );
+  }
+});
+
+test("formatCopyFile refuses output with a line before the text or after the end comment, without quoting it", async () => {
+  const before = fakeFormatter((input) => `printed\n${input}`).formatter;
+  await rejectsWith(() => formatCopyFile(`${TARGET}/run.mjs`, "a\n", before), "printed-output");
+  await rejectsWith(
+    () => formatCopyFile(`${TARGET}/guard.mjs`, "#!/usr/bin/env node\na\n", before),
+    "printed-output",
+  );
+  const after = fakeFormatter((input) => `${input}printed\n`).formatter;
+  await rejectsWith(() => formatCopyFile(`${TARGET}/run.mjs`, "a\n", after), "printed-output");
+  const trailing = fakeFormatter((input) => `${input} `).formatter;
+  await rejectsWith(() => formatCopyFile(`${TARGET}/run.mjs`, "a\n", trailing), "printed-output");
+});
+
+test("formatCopyFile refuses output that lost the blank line after the Markdown start comment, the blank line before the end comment, or the end comment", async () => {
+  const noBlankAfterStart = fakeFormatter((input) => input.replace(/^(.*\n)\n/, "$1")).formatter;
+  await rejectsWith(
+    () => formatCopyFile(`${TARGET}/SKILL.md`, "a\n", noBlankAfterStart),
+    "changed-content",
+  );
+  const noBlankBeforeEnd = fakeFormatter((input) => input.replace(/\n\n(\/\*)/, "\n$1")).formatter;
+  await rejectsWith(
+    () => formatCopyFile(`${TARGET}/run.mjs`, "a\n", noBlankBeforeEnd),
+    "changed-content",
+  );
+  // A blank line earlier in the text does not stand in for the one before the end comment.
+  await rejectsWith(
+    () => formatCopyFile(`${TARGET}/run.mjs`, "a\n\nb\n", noBlankBeforeEnd),
+    "changed-content",
+  );
+  const noEnd = fakeFormatter((input) => input.replace(/\/\* end of[^\n]*\n$/, "")).formatter;
+  await rejectsWith(() => formatCopyFile(`${TARGET}/run.mjs`, "a\n", noEnd), "changed-content");
+});
+
+test("formatPackageCopy formats only the files named in only, and reports no change when the formatter changes nothing", async () => {
+  await using directory = await mkdtempDisposable(join(tmpdir(), "calavera-package-copies-only-"));
+  const root = directory.path;
+  await writeFile(join(root, "a.mjs"), "a\n");
+  await writeFile(join(root, "b.mjs"), "b\n");
+  const { formatter } = fakeFormatter();
+  assert.deepEqual(await formatPackageCopy(root, TARGET, formatter), {
+    changed: false,
+    unchecked: [],
+  });
+  const { sent, formatter: upper } = fakeFormatter((input) => input.replace("\nb\n", "\nB\n"));
+  assert.equal((await formatPackageCopy(root, TARGET, upper, { only: ["b.mjs"] })).changed, true);
+  assert.equal(sent.length, 1);
+  assert.equal(await readFile(join(root, "a.mjs"), "utf8"), "a\n");
+  assert.equal(await readFile(join(root, "b.mjs"), "utf8"), "B\n");
+});
+
+test("packageCopyHash covers each file's name and bytes, and where one ends and the next begins", async () => {
+  await using directory = await mkdtempDisposable(join(tmpdir(), "calavera-package-copies-hash-"));
+  const root = directory.path;
+  await writeFile(join(root, "a"), "bc");
+  const first = await packageCopyHash(root);
+  assert.match(first, /^sha256-[A-Za-z0-9+/]+=*$/);
+  assert.equal(await packageCopyHash(root), first);
+  await rename(join(root, "a"), join(root, "ab"));
+  await writeFile(join(root, "ab"), "c");
+  assert.notEqual(await packageCopyHash(root), first);
+  await writeFile(join(root, "ab"), "bc");
+  assert.notEqual(await packageCopyHash(root), first, "the name is part of the hash");
+});
+
+test("formatCopyFile keeps .markdown front matter as the first line too, with either line end", async () => {
+  // The stand-in gives every line the line end of the text's first line, as a formatter whose
+  // .editorconfig sets end_of_line does.
+  const { sent, formatter } = fakeFormatter((input) =>
+    input.replace(/\r?\n/g, input.includes("\r\n") ? "\r\n" : "\n"),
+  );
+  for (const text of ["---\nname: a\n---\n\nb\n", "---\r\nname: a\r\n---\r\n\r\nb\r\n"]) {
+    assert.equal(await formatCopyFile(`${TARGET}/notes.markdown`, text, formatter), text);
+  }
+  assert.ok(sent.every((input) => input.startsWith("---")));
+});
+
+test("a refusal names the file and says what to check, without quoting the output", async () => {
+  const { formatter } = fakeFormatter((input) => `secret printed line\n${input}`);
+  await assert.rejects(formatCopyFile(`${TARGET}/run.mjs`, "a\n", formatter), (error) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, new RegExp(`vp fmt returned text for ${TARGET}/run\\.mjs that`));
+    assert.match(error.message, /vite\.config\.ts/);
+    assert.doesNotMatch(error.message, /secret printed line/);
+    return true;
+  });
+});
+
+test("formatPackageCopy changes nothing for a formatter without copies, and never formats a type it cannot check", async () => {
+  await using directory = await mkdtempDisposable(join(tmpdir(), "calavera-package-copies-skip-"));
+  const root = directory.path;
+  await writeFile(join(root, "a.mjs"), "a\n");
+  await writeFile(join(root, "config.toml"), "a = 1\n");
+  const { sent, formatter } = fakeFormatter((input) => input.toUpperCase());
+  const withoutCopies = { ...formatter, copies: undefined };
+  assert.deepEqual(await formatPackageCopy(root, TARGET, withoutCopies), {
+    changed: false,
+    unchecked: [],
+  });
+  assert.deepEqual(sent, []);
+  assert.equal(await readFile(join(root, "a.mjs"), "utf8"), "a\n");
+  assert.deepEqual(await checkedCopyFiles(root, TARGET), [`${TARGET}/a.mjs`]);
+  assert.deepEqual(await uncheckedCopyFiles(root, TARGET), [`${TARGET}/config.toml`]);
+});
+
+test("packageCopyHash ends each file's bytes, so one file cannot pass for two", async () => {
+  await using one = await mkdtempDisposable(join(tmpdir(), "calavera-package-copies-one-"));
+  await using two = await mkdtempDisposable(join(tmpdir(), "calavera-package-copies-two-"));
+  await writeFile(join(one.path, "a"), "bc\0d");
+  await writeFile(join(two.path, "a"), "b");
+  await writeFile(join(two.path, "c"), "d");
+  assert.notEqual(await packageCopyHash(one.path), await packageCopyHash(two.path));
 });
