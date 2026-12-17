@@ -120,7 +120,34 @@ test("stryker is offered from CLI 6.2.0 with the conditions it needs", async ({ 
   await expect(group.locator(".hint")).toBeVisible();
   await expect(
     strykerRow.getByRole("checkbox", { name: "Stryker mutation testing" }),
-  ).toHaveAccessibleDescription(/^Needs a project that Vite\+ manages\./);
+  ).toHaveAccessibleDescription(/^Optional Needs a project that Vite\+ manages\./);
+});
+
+// #1498: the notes and the chip come from the catalog entry's standaloneScript, platforms, and
+// status. The expected text is written out, as a contract: a catalog change must update it.
+test("bombadil is offered from CLI 7.2.0 as experimental, with its script and platforms", async ({
+  page,
+}) => {
+  const bombadilRow = page.locator(".row", {
+    has: page.locator('[name="integration"][value="bombadil"]'),
+  });
+  const group = page.locator(".group", {
+    has: page.getByRole("heading", { name: "Property-based UI testing" }),
+  });
+  const notes =
+    "Needs a project that Vite+ manages. Adds a test:explore script, which quality does not run. Its tool runs only on macOS on Apple silicon, Linux on x64, and Linux on arm64. Applies in a single-package project or a workspace member, not at a workspace root.";
+
+  await openComposer(page, "7.1.0");
+  await expect(bombadilRow).toHaveCount(0);
+
+  await openComposer(page, "7.2.0");
+  const checkbox = bombadilRow.getByRole("checkbox", { name: "Bombadil" });
+  await expect(checkbox).toBeAttached();
+  await expect(bombadilRow.locator(".chip")).toHaveText("Experimental");
+  await expect(group.locator(".hint")).toHaveText(notes);
+  await expect(group.locator(".hint")).toBeVisible();
+  // The status chip comes first, so a screen reader announces Experimental before the notes.
+  await expect(checkbox).toHaveAccessibleDescription(`Experimental ${notes}`);
 });
 
 test("the Stryker test runner control appears with stryker and records only node:test", async ({

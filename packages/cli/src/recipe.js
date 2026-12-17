@@ -1,6 +1,6 @@
 import { AI_TARGET_LABELS, aiArtifactCatalog, DEFAULT_AI_TARGET } from "./ai/catalog.js";
 import { assertSupportedTarget, normalizeAiItems } from "./ai/recipe-items.js";
-import { integrationCatalog, integrationStatusLabels } from "./catalog.js";
+import { integrationCatalog, integrationStatusLabels, platformSentence } from "./catalog.js";
 import { normalizeBaselineTarget } from "@schalkneethling/calavera-baseline-core";
 import {
   GITHUB_REPOSITORY_CONTROLS_ID,
@@ -110,7 +110,7 @@ export const recipeToolDescriptions = Object.freeze({
   list_profiles:
     "List Calavera profiles, package managers, and default integrations. Use this first when composing a recipe.",
   list_integrations:
-    "List available Calavera integration options. Pass a profile to see only integrations valid for that profile.",
+    "List available Calavera integration options. Pass a profile to see only integrations valid for that profile. Each integration has a status and notes, both read from the catalog. When the status is experimental, tell the user before they select it. Show the user every note: the notes say where the integration applies, whether it needs a project that Vite+ manages, the script it adds that quality does not run, and the platforms its tool runs on.",
   describe_integration:
     "Describe one Calavera integration, including its profile availability, dependency packages, and included parent integrations.",
   list_ai_artifacts:
@@ -328,16 +328,18 @@ export function projectLocalCommandSteps(packageManager = "npm") {
 /**
  * The sentences the catalog description, `explain_recipe`, and the Composer add for an
  * integration, read from its catalog metadata: where it applies, whether it needs a project
- * that Vite+ manages, and the script it adds that `quality` does not run.
+ * that Vite+ manages, the script it adds that `quality` does not run, and the platforms its tool
+ * runs on (ADR-0027 Decision 5).
  *
- * @param {{ appliesAt?: string, requiresVitePlus?: boolean, standaloneScript?: string }} integration
+ * @param {{ appliesAt?: string, requiresVitePlus?: boolean, standaloneScript?: string, platforms?: string[] }} integration
  * @returns {string[]}
  */
-function integrationNotes({ appliesAt, requiresVitePlus, standaloneScript }) {
+function integrationNotes({ appliesAt, requiresVitePlus, standaloneScript, platforms }) {
   return [
     appliesAt === "repository-root" && "Applies at the repository root.",
     requiresVitePlus && "Needs a project that Vite+ manages.",
     standaloneScript && `Adds a ${standaloneScript} script, which quality does not run.`,
+    platforms?.length && `Its tool runs only on ${platformSentence(platforms)}.`,
     appliesAt === "package" &&
       "Applies in a single-package project or a workspace member, not at a workspace root.",
   ].filter((note) => typeof note === "string");
