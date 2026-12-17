@@ -641,6 +641,14 @@ its own: apply it in each workspace member instead.
 ([#1502](https://github.com/schalkneethling/create-project-calavera/issues/1502)), and
 `vp add -D fast-check` under pnpm, npm, and Bun (ADR-0028).
 
+The hosted Composer offers `fast-check` only when the published CLI is 7.2.0 or later. It marks it
+Optional, lists the Vite+ requirement and the workspace-member scope under the Property-based
+testing heading, and offers no test runner choice. The MCP server builds the same `notes` from the
+catalog entry, and `list_integrations` and `describe_integration` list no `testRunners` for it. The
+Calavera skill tells an agent when to suggest it and not to ask which runner the project uses. A
+test fails if the Composer, the MCP descriptions, or the skill name a package that the catalog does
+not list as a scoped name, in an npm package URL, or in an install command.
+
 ### GitHub repository controls
 
 The optional `github-repository-controls` integration generates a committed desired-state policy,
