@@ -1,6 +1,6 @@
 # Vite+ 1.0.0 `vp create` fixtures
 
-Real `vp create` output, trimmed to the files Vite+ detection (ADR-0001) and the agent-first apply flow read. `scripts/vite-plus-fixture-drift.test.mjs` compares the ADR-0001 signals here with the hand-written fixtures in `scripts/vite-plus-fixtures.mjs`, and `scripts/vp-project-flow.test.mjs` runs the MCP flow against a temporary copy of each directory. Never apply to these files in place.
+Real `vp create` output, trimmed to the files Vite+ detection (ADR-0001) and the agent-first apply flow read. `scripts/vite-plus-fixture-drift.test.mjs` compares the ADR-0001 signals here with the hand-written fixtures in `scripts/vite-plus-fixtures.mjs`, and `scripts/vp-project-flow.test.mjs` runs the MCP flow against a temporary copy of the library and the monorepo. `scripts/bombadil-integration.test.mjs` applies the Bombadil integration to a temporary copy of the application (#1497). Never apply to these files in place.
 
 ## How they were generated
 
@@ -15,16 +15,24 @@ pnpm dlx --package vite-plus@1.0.0 vp create vite:library --no-interactive --pac
 pnpm dlx --package vite-plus@1.0.0 vp create vite:monorepo --no-interactive --package-manager pnpm --no-git --no-agent --no-hooks --no-editor --directory monorepo
 ```
 
-Both commands ran their dependency install. The output was then copied here without the files listed below.
+The application was added on 2026-12-16, with the same release and flags, on Node.js 26.15.0. `vp create` wrote pnpm 12.29.0 to `devEngines.packageManager`:
+
+```sh
+pnpm dlx --package vite-plus@1.0.0 vp create vite:application --no-interactive --package-manager pnpm --no-git --no-agent --no-hooks --no-editor --directory application
+```
+
+Every command ran its dependency install. The output was then copied here without the files listed below.
 
 ## Files dropped
 
 - `node_modules/` in every directory.
-- `library/pnpm-lock.yaml` (73,372 bytes) and `monorepo/pnpm-lock.yaml` (74,062 bytes).
+- `library/pnpm-lock.yaml` (73,372 bytes), `monorepo/pnpm-lock.yaml` (74,062 bytes), and `application/pnpm-lock.yaml` (71,157 bytes).
 - `library/tests/index.test.ts` and `monorepo/packages/utils/tests/index.test.ts` (148 bytes each): neither detection nor apply reads them, and they import `vite-plus/test`, which is not installed here.
 - `monorepo/apps/website/public/` (`favicon.svg`, `icons.svg`) and `monorepo/apps/website/src/` (`main.ts`, `counter.ts`, `style.css`, `assets/hero.png`, `assets/vite.svg`, `assets/typescript.svg`), about 45 KB: application content that detection and apply do not read. `apps/website/index.html` is kept, so its `/src/main.ts` reference is dangling.
 
-The repository excludes this directory from `tsc` (root `tsconfig.json`) and from Knip (root `knip.json`), because the configuration files import `vite-plus`, which is not installed. The CLI package publishes only the paths in its `files` allowlist, which does not include `fixtures/`.
+The application keeps everything else `vp create` wrote, its `src/` and `public/` included, so it builds and serves after an install, which `monorepo/apps/website` cannot (ADR-0027, Consequences).
+
+The repository excludes this directory from `tsc` (root `tsconfig.json`) and from Knip (root `knip.json`), because the configuration files import `vite-plus`, which is not installed. Root `.stylelintignore` also excludes `application/` from Stylelint, because its `src/style.css` is the template's, not this repository's. The CLI package publishes only the paths in its `files` allowlist, which does not include `fixtures/`.
 
 ## Differences from the synthetic fixtures
 

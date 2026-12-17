@@ -370,6 +370,7 @@
         "varlock",
         "github-repository-controls",
         "stryker",
+        "bombadil",
         "react-doctor",
         "stylelint",
         "stylelint-standard",

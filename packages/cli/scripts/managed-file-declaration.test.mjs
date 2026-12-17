@@ -67,6 +67,7 @@ const plannedPaths = [
   "react-doctor.config.json",
   "knip.json",
   "stryker.config.json",
+  "scripts/explore-ui.mjs",
   ...repositoryControlFiles,
 ];
 
@@ -95,6 +96,7 @@ test("inspection reports the existing config files of each integration in apply'
     ["react-doctor", ["react-doctor.config.json"]],
     ["knip", ["knip.json"]],
     ["stryker", strykerConfigFileNames],
+    ["bombadil", ["scripts/explore-ui.mjs"]],
     ["github-repository-controls", repositoryControlFiles],
   ]);
   assert.deepEqual(projectInspectionFiles, [
@@ -115,6 +117,7 @@ test("inspection reports the existing config files of each integration in apply'
     "react-doctor.config.json",
     "knip.json",
     ...strykerConfigFileNames,
+    "scripts/explore-ui.mjs",
     ...repositoryControlFiles,
     "vite.config.js",
     "vite.config.ts",

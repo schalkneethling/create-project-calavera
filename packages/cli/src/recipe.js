@@ -330,13 +330,13 @@ export function projectLocalCommandSteps(packageManager = "npm") {
  * integration, read from its catalog metadata: where it applies, whether it needs a project
  * that Vite+ manages, and the script it adds that `quality` does not run.
  *
- * @param {{ appliesAt?: string, runsProjectTests?: boolean, standaloneScript?: string }} integration
+ * @param {{ appliesAt?: string, requiresVitePlus?: boolean, standaloneScript?: string }} integration
  * @returns {string[]}
  */
-function integrationNotes({ appliesAt, runsProjectTests, standaloneScript }) {
+function integrationNotes({ appliesAt, requiresVitePlus, standaloneScript }) {
   return [
     appliesAt === "repository-root" && "Applies at the repository root.",
-    runsProjectTests && "Needs a project that Vite+ manages.",
+    requiresVitePlus && "Needs a project that Vite+ manages.",
     standaloneScript && `Adds a ${standaloneScript} script, which quality does not run.`,
     appliesAt === "package" &&
       "Applies in a single-package project or a workspace member, not at a workspace root.",

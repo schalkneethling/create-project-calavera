@@ -15,6 +15,9 @@ export const packageManagerLockfiles = Object.freeze({
 
 export const STRYKER_CONFIG_PATH = "stryker.config.json";
 
+// ADR-0027 Decision 4: the managed runner that the bombadil integration's test:explore runs.
+export const EXPLORE_UI_RUNNER_PATH = "scripts/explore-ui.mjs";
+
 /**
  * The one declaration of the files Calavera writes and tracks for each integration (#458). Apply
  * writes them in this order; inspection and clean plan the same files through apply's planner, and
@@ -49,6 +52,7 @@ export const managedFileDeclarations = Object.freeze([
       ),
     ),
   },
+  { integration: "bombadil", files: [{ path: EXPLORE_UI_RUNNER_PATH }] },
   {
     integration: "github-repository-controls",
     files: [
