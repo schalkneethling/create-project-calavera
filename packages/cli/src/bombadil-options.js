@@ -4,12 +4,9 @@
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 
-import { platformLabels } from "./catalog.js";
+import { platformSentence } from "./catalog.js";
 
 export const BOMBADIL_ID = "bombadil";
-
-/** Joins items as a sentence lists them: "a", "a and b", or "a, b, and c". */
-const sentenceList = new Intl.ListFormat("en", { type: "conjunction" });
 
 /** @param {string} path */
 async function isFile(path) {
@@ -37,7 +34,7 @@ export async function bombadilFindings({ id, platforms = [], standaloneScript },
     {
       severity: "info",
       kind: "supported-platforms",
-      message: `${id} runs on ${sentenceList.format(platforms.map((platform) => platformLabels[/** @type {keyof typeof platformLabels} */ (platform)] ?? platform))}, and drives the Chrome installed on the machine. Apply writes it on any platform, but on another platform ${standaloneScript} stops with "bombadil: unsupported platform".`,
+      message: `${id} runs on ${platformSentence(platforms)}, and drives the Chrome installed on the machine. Apply writes it on any platform, but on another platform ${standaloneScript} stops with "bombadil: unsupported platform".`,
     },
   ];
   if (!(await isFile(join(directory, "index.html")))) {
