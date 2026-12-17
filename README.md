@@ -784,10 +784,14 @@ such as `bombadil` or `fast-check` in a project that Vite+ does not manage,
 stops before anything is written. An integration that needs options of its
 own, such as `github-repository-controls`, stops until you add those options to
 the recipe's `integrationOptions`. When the recipe selects artifacts, the apply
-must name the same `--tool` ids as its dry run, or it stops and asks for a new
-dry run. `--tool` works with the project's own recipe only: to apply a recipe
+must name the same `--tool` ids as its dry run, or it stops, names the ids the
+dry run added, and gives the apply command that matches it. If you save an edit
+to the recipe while apply runs, apply stops before writing the recipe and keeps
+your edit. `--tool` works with the project's own recipe only: to apply a recipe
 from outside the project with `--config`, apply it first, then run
-`apply --tool`. `update` ignores `--tool`, and `init` still composes a new
+`apply --tool`. Under `--manifest-choice apply-at-ancestor`, which writes
+nothing in the folder you ran it in, `--tool` stops and names the commands to
+run instead. `update` ignores `--tool`, and `init` still composes a new
 recipe, which would replace the integrations the existing one selects.
 
 Inspect the current project:

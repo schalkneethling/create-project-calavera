@@ -272,7 +272,8 @@ export async function readPlanOnDisk() {
  * A missing plan returns undefined: apply then resolves each tag, as before the plan existed.
  *
  * @param {PlanOnDisk} onDisk
- * @param {{ recipeHash: string, lockHash: string | null, unlockedIds: string[], dryRunCommand: string }} expected
+ * @param {{ recipeHash: string, lockHash: string | null, unlockedIds: string[], dryRunCommand: string, explainRecipeHash?: (planHash: string) => string | undefined }} expected
+ *   `explainRecipeHash` names the cause of a recipe hash that differs, when the caller can tell it.
  * @returns {{ artifacts: (PlannedArtifact & { package: string })[], packageCopies: PlannedPackageCopy[] } | undefined}
  */
 export function plannedArtifacts(onDisk, expected) {
@@ -316,6 +317,13 @@ export function plannedArtifacts(onDisk, expected) {
     throw unusable("does not have the fields a plan holds");
   }
   if (plan.recipeHash !== expected.recipeHash) {
+    // #1566: a caller that can tell the plan came from a dry run with other --tool ids names it.
+    const cause = expected.explainRecipeHash?.(plan.recipeHash);
+    if (cause !== undefined) {
+      throw new Error(
+        `${APPLY_PLAN_PATH} was written by a dry run that ${cause}. Calavera stopped before writing anything, because what apply installs must be what the dry run showed. Or run ${expected.dryRunCommand} again, which replaces the plan, and review what it shows.`,
+      );
+    }
     throw new Error(
       `${APPLY_PLAN_PATH} was written by a dry run of a different recipe than the one apply is applying, so Calavera stopped before writing anything, because what apply installs must be what the dry run showed. Possible causes: the recipe was edited after the dry run; in a terminal, the input prompts were answered differently in the dry run and in apply; or apply was given another recipe than the dry run, through a different --config or, in MCP, a recipe other than the dry run's result.recipe. ${remedy}`,
     );

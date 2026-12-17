@@ -21,8 +21,7 @@ Feature: Add integrations to a project that already uses Calavera
       Then the only file written is .calavera/apply-plan.json
       And its recipeHash is the hash of the recipe with knip added
       When "apply" runs without --tool, or with another --tool list
-      Then apply stops because the recipe was edited after the dry run
-      And the remedy names the dry run with the same --tool flags
+      Then apply stops, says the dry run added knip with --tool, and names "apply --tool knip"
       When "apply --tool knip" runs
       Then apply adds knip and deletes the plan
 
@@ -57,6 +56,24 @@ Feature: Add integrations to a project that already uses Calavera
     Scenario: A recipe from outside the project is not edited
       When "apply --config ../recipe.json --tool knip" runs
       Then apply stops and names the two commands to run instead
+
+    Scenario: apply-at-ancestor writes nothing here, so it does not take --tool
+      Given the folder has no package.json and a project above it has one
+      When "apply --tool knip --manifest-choice apply-at-ancestor" runs, with and without --dry-run
+      Then apply stops, no file changes, and it names the commands to run instead
+
+  Rule: An edit saved while apply runs is kept (#1568)
+
+    Scenario Outline: Apply reads the recipe again before writing it
+      When the person saves an edit to calavera.config.json while <step>
+      Then apply stops before writing the recipe
+      And the recipe holds the person's edit
+
+      Examples:
+        | step                                                 |
+        | apply --tool installs artifacts                      |
+        | apply waits at the Stryker test runner prompt        |
+        | apply --tool waits at the Stryker test runner prompt |
 
   Rule: An existing project gains Bombadil and fast-check and keeps what it had
 

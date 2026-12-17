@@ -354,6 +354,8 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {BootstrapRecipe} [bootstrapRecipe] The recipe `--new` validated before `vp create` ran, so the bootstrap in the scaffold follows it without reading a file again (ADR-0026, Decision 3).
  * @property {RecipeCopy} [recipeCopy] The recipe `apply --config` or `update --config` copies from outside the project into the project root (#603, #1025).
  * @property {RecipeEdit} [recipeEdit] The integration ids `apply --tool` adds to the project's recipe, and the recipe's text with them (#1566).
+ * @property {{ path: string, text: string }} [recipeRead] The recipe's absolute path and the text apply read, which it must still hold when apply writes it (#1568).
+ * @property {(ids: string[]) => string} [applyWithTools] The apply command, with `--tool` for each of `ids`, that matches a plan a dry run with those ids wrote (#1566).
  *
  * @typedef {object} RecipeEdit
  * @property {string} path Absolute path of the recipe.
@@ -3139,8 +3141,9 @@ export async function inspectProject(recipe, options = {}) {
 export async function applyRecipe(options) {
   const configPath = resolve(options.config);
   // #1566 (owner decision of 2026-12-17): only apply reads --tool, which adds integrations to the
-  // recipe; update still ignores it.
-  const tools = options.command === "apply" ? (options.integrations ?? []) : [];
+  // recipe; update still ignores it. A call without a command is apply, as the remedies below say.
+  const command = options.command ?? "apply";
+  const tools = command === "apply" ? (options.integrations ?? []) : [];
   const toolFlags = tools.flatMap((tool) => ["--tool", tool]);
   // The manifest choice decides which folder's plan the dry run writes, so the remedy keeps it.
   const manifestChoiceFlags =
@@ -3154,7 +3157,7 @@ export async function applyRecipe(options) {
     calaveraCommand(
       recipe,
       options.config,
-      [options.command ?? "apply"],
+      [command],
       [
         "--dry-run",
         // The dry run that approves this apply adds the same ids (#1566).
@@ -3174,7 +3177,7 @@ export async function applyRecipe(options) {
     );
     if (tools.length > 0) {
       throw new Error(
-        `apply refused: --tool adds integrations to the project's own recipe, but ${configPath}, given with --config, is outside the project, and apply copies it into the project byte for byte. Calavera stopped before writing anything. Copy and apply it first with ${calaveraCommand(recipe, options.config, ["apply"], manifestChoiceFlags)}, then add the integrations with ${calaveraCommand(recipe, CONFIG_FILE, ["apply"], [...toolFlags, ...manifestChoiceFlags])}.`,
+        `apply refused: --tool adds the ${integrationNoun(tools)} ${tools.join(", ")} to the project's own recipe, but ${configPath}, given with --config, is outside the project, and apply copies it into the project byte for byte. Calavera stopped before writing anything. Copy and apply it first with ${calaveraCommand(recipe, options.config, ["apply"], manifestChoiceFlags)}, then add the ${integrationNoun(tools)} with ${calaveraCommand(recipe, CONFIG_FILE, ["apply"], [...toolFlags, ...manifestChoiceFlags])}.`,
       );
     }
     return applyRecipeObject(recipe, {
@@ -3204,6 +3207,16 @@ export async function applyRecipe(options) {
       ...options,
       applyPlan: true,
       approvalDryRun: approvalDryRun(recipe),
+      // #1568: apply compares the recipe with these bytes right before it writes it.
+      recipeRead: { path: configPath, text },
+      // #1566: a plan that a dry run with other --tool ids wrote names the apply that matches it.
+      applyWithTools: (/** @type {string[]} */ ids) =>
+        calaveraCommand(
+          recipe,
+          options.config,
+          ["apply"],
+          [...ids.flatMap((id) => ["--tool", id]), ...manifestChoiceFlags],
+        ),
       ...(added.length === 0
         ? {}
         : {
@@ -3219,9 +3232,9 @@ export async function applyRecipe(options) {
 
 /**
  * The integration ids `apply --tool` adds (#1566): each id or label in `tools` that the recipe does
- * not select yet, directly or through another integration's `includes`, once, in catalog order, so the same ids give the same recipe whatever order the
- * flags name them in. A value that names no integration stays as given, after the known ids, for
- * the recipe's validation to refuse.
+ * not select yet, directly or through another integration's `includes`, once, in catalog order, so
+ * the same ids give the same recipe whatever order the flags name them in. A value that names no
+ * integration stays as given, after the known ids, for the recipe's validation to refuse.
  *
  * @param {string[]} selected The integrations the recipe selects, those it includes among them.
  * @param {string[]} tools The `--tool` values.
@@ -3251,6 +3264,75 @@ function withRecordedValues(text, recipe) {
       .filter((key) => !isDeepStrictEqual(written[key], recipe[key]))
       .map((key) => ({ path: [key], value: recipe[key] })),
   );
+}
+
+/**
+ * "integration" for one id and "integrations" for more.
+ *
+ * @param {string[]} ids
+ */
+function integrationNoun(ids) {
+  return ids.length === 1 ? "integration" : "integrations";
+}
+
+/**
+ * #1568: stops before apply writes the recipe at `path` when its bytes are no longer the bytes
+ * apply read, such as after an edit saved while apply waited at a prompt or installed packages, so
+ * the edit is kept. Apply may already have written other files, so the stop says so and names the
+ * dry run that shows what is left.
+ *
+ * @param {string} path Absolute path of the recipe apply is about to write.
+ * @param {Partial<CliOptions>} applyOptions
+ */
+async function assertRecipeUnchangedSinceRead(path, applyOptions) {
+  const read = applyOptions.recipeRead;
+  if (read === undefined || read.path !== path) return;
+  const now = await readFile(path, "utf8").catch(
+    (/** @type {NodeJS.ErrnoException} */ error) => `(${error.code ?? "unreadable"})`,
+  );
+  if (now === read.text) return;
+  throw new Error(
+    `Calavera stopped before writing ${relative(process.cwd(), path)}, because the file changed after apply read it, and apply does not write over an edit. Your edit is kept. Apply may already have written other files in this run: run ${applyOptions.approvalDryRun ?? "the dry run"} to see what is left, then apply again.`,
+  );
+}
+
+/** The most ids `integrationsAddedByDryRun` tries together, which keeps the search small. */
+const MAX_DRY_RUN_TOOLS = 4;
+
+/**
+ * #1566: the ids a dry run with `--tool` added, when the plan's recipe hash `planHash` is the hash
+ * of this run's recipe with the ids it added itself, if any, replaced by them. It tries every set
+ * of up to MAX_DRY_RUN_TOOLS integrations the recipe does not select, in catalog order, as
+ * `--tool` adds them. Undefined when no set matches, for example after a hand edit or a dry run
+ * that added more ids, and the plan check then names its general causes.
+ *
+ * @param {string} planHash
+ * @param {Recipe} recipe The recipe this run applies.
+ * @param {string[]} addedHere The ids this run's --tool added.
+ * @returns {string[] | undefined}
+ */
+function integrationsAddedByDryRun(planHash, recipe, addedHere) {
+  const base = (recipe.integrations ?? []).filter((id) => !addedHere.includes(id));
+  const selected = new Set(resolveRecipeIntegrations({ integrations: base }).map(({ id }) => id));
+  const candidates = integrationCatalog.map(({ id }) => id).filter((id) => !selected.has(id));
+  /**
+   * @param {string[]} ids The set so far, in catalog order.
+   * @param {number} from The first candidate that may follow it.
+   * @returns {string[] | undefined}
+   */
+  const search = (ids, from) => {
+    if (ids.length > 0 && recipeHash({ ...recipe, integrations: [...base, ...ids] }) === planHash) {
+      return ids;
+    }
+    if (ids.length === MAX_DRY_RUN_TOOLS) return undefined;
+    for (const [index, id] of candidates.entries()) {
+      if (index < from) continue;
+      const found = search([...ids, id], index + 1);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  return search([], 0);
 }
 
 /**
@@ -3404,6 +3486,16 @@ async function resolveManifestChoice(recipe, applyOptions, artifactServices) {
 
   if (choice === "apply-at-ancestor") {
     const ancestorDirectory = dirname(decision.ancestor.manifestPath);
+    // #1566: --tool edits the recipe here, which apply-at-ancestor promises not to write, so it
+    // stops before anything else, in the dry run as well.
+    if (applyOptions.recipeEdit !== undefined) {
+      const { path, added } = applyOptions.recipeEdit;
+      const toolFlags = added.flatMap((id) => ["--tool", id]);
+      const config = applyOptions.config ?? CONFIG_FILE;
+      throw new Error(
+        `apply refused: --tool adds the ${integrationNoun(added)} ${added.join(", ")} to ${relative(directory, path)}, but apply-at-ancestor applies the recipe in ${ancestorDirectory} and writes nothing in ${directory}. Calavera stopped before writing anything. To apply at ${ancestorDirectory}, add ${added.join(", ")} to the recipe's integrations yourself, then run ${calaveraCommand(recipe, config, ["apply"], ["--manifest-choice", "apply-at-ancestor"])}. To apply here instead, run ${calaveraCommand(recipe, config, ["apply"], [...toolFlags, "--manifest-choice", "create-here"])}.`,
+      );
+    }
     // A recipe path given relative to this directory moves with the apply, so nothing is written
     // here.
     const config = pathAtAncestor(chosen, applyOptions.config ?? CONFIG_FILE);
@@ -4345,6 +4437,7 @@ async function applyRecipeHere(
       addedIntegrations: added,
     });
     if (!applyOptions.dryRun) {
+      await assertRecipeUnchangedSinceRead(path, applyOptions);
       await writeFile(path, text);
     }
   }
@@ -4359,6 +4452,7 @@ async function applyRecipeHere(
         : { type: "update", action: "update", addedIntegrations: applyOptions.recipeEdit.added }),
     });
     if (!applyOptions.dryRun && !configUnchanged) {
+      await assertRecipeUnchangedSinceRead(configPath, applyOptions);
       await writeFile(configPath, configText);
     }
   }
@@ -4597,7 +4691,7 @@ async function applyRecipeHere(
  *   What the plan's lifecycle did in this run, for the result.
  *
  * @param {Recipe} recipe The recipe with every input filled in, as the result reports it.
- * @param {{ dryRun: boolean, approvalDryRun?: string }} applyOptions
+ * @param {{ dryRun: boolean, approvalDryRun?: string, applyWithTools?: (ids: string[]) => string, recipeEdit?: RecipeEdit }} applyOptions
  */
 async function readApplyPlanForRecipe(recipe, applyOptions) {
   const selectsArtifact = normalizePackageSelections(recipe.ai).length > 0;
@@ -4660,11 +4754,25 @@ async function readApplyPlanForRecipe(recipe, applyOptions) {
       reason: `Calavera could not read the plan an earlier dry run wrote${typeof code === "string" ? ` (${code})` : ""}, so it left it in place. Nothing uses it once apply has run, so remove it yourself.`,
     });
   }
+  const { applyWithTools } = applyOptions;
   const planned = selectsArtifact
     ? plannedArtifacts(onDisk, {
         ...expected,
         unlockedIds: await unlockedSelectionIds(recipe),
         dryRunCommand: applyOptions.approvalDryRun ?? "the dry run",
+        // #1566: a plan from a dry run that added integrations with --tool names that cause.
+        ...(applyWithTools === undefined
+          ? {}
+          : {
+              explainRecipeHash: (/** @type {string} */ planHash) => {
+                const here = applyOptions.recipeEdit?.added ?? [];
+                const ids = integrationsAddedByDryRun(planHash, recipe, here);
+                if (ids === undefined) return undefined;
+                const thisRun =
+                  here.length === 0 ? "this apply adds none" : `this apply adds ${here.join(", ")}`;
+                return `added the ${integrationNoun(ids)} ${ids.join(", ")} with --tool, and ${thisRun}. To apply what the dry run showed, run ${applyWithTools(ids)}`;
+              },
+            }),
       })
     : undefined;
   /** @returns {Promise<PlanReport>} */

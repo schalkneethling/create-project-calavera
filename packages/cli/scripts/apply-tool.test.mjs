@@ -26,6 +26,8 @@ import {
 import {
   copyReleaseFixture,
   createTemporaryFixture,
+  json,
+  plainViteManifest,
   readStubInvocations,
   writeVitePlusStub,
 } from "./vite-plus-fixtures.mjs";
@@ -45,12 +47,14 @@ const recipeText = (/** @type {string} */ extra = "") =>
 
 /**
  * Runs `callback` in a new project, with a package.json and the recipe `text`, outside any Git
- * repository. `cli(args)` runs the real CLI there, against a stand-in registry that holds GOAL.
+ * repository. `cli(args)` runs the real CLI there, against a stand-in registry that holds GOAL,
+ * with the settings `registry(root)` returns.
  *
  * @param {string} text
  * @param {(project: { root: string, outer: string, cli: (args: string[]) => Promise<{ code: number, stdout: string, stderr: string }> }) => Promise<void>} callback
+ * @param {(root: string) => object} [registry]
  */
-async function inProject(text, callback) {
+async function inProject(text, callback, registry = (/** @type {string} */ _root) => ({})) {
   const outer = await realpath(await mkdtemp(join(tmpdir(), "calavera-apply-tool-")));
   const root = join(outer, "project");
   const settingsPath = join(outer, "registry.json");
@@ -63,7 +67,7 @@ async function inProject(text, callback) {
     await writeFile(join(root, "calavera.config.json"), text);
     await writeFile(
       settingsPath,
-      JSON.stringify({ releases: { [GOAL]: "0.1.0" }, integrity: INTEGRITY }),
+      JSON.stringify({ releases: { [GOAL]: "0.1.0" }, integrity: INTEGRITY, ...registry(root) }),
     );
     const cli = (/** @type {string[]} */ args) =>
       runCli(root, ["--import", stubRegistryPreload, binPath, ...args], {
@@ -112,7 +116,7 @@ test("the dry run of apply --tool changes no file and shows the recipe change wi
     assert.equal(preview.code, 0, preview.stderr);
     assert.deepEqual(await snapshotDirectory(root), before);
     assert.ok(
-      preview.stdout.includes("Would add integrations html-validate to calavera.config.json"),
+      preview.stdout.includes("Would add integration html-validate to calavera.config.json"),
       preview.stdout,
     );
     assert.ok(preview.stdout.includes("Would write and own .htmlvalidate.json"), preview.stdout);
@@ -245,7 +249,7 @@ test("apply --tool with a recipe from outside the project stops before anything 
     const stopped = await cli(["apply", "--config", outside, "--tool", "knip", "--yes"]);
 
     assert.notEqual(stopped.code, 0);
-    assert.match(stopped.stderr, /--tool adds integrations to the project's own recipe/);
+    assert.match(stopped.stderr, /--tool adds the integration knip to the project's own recipe/);
     assert.ok(stopped.stderr.includes(`apply -- --config ${outside}`), stopped.stderr);
     assert.deepEqual(await snapshotDirectory(root), before);
     assert.equal(await readFile(outside, "utf8"), recipeText());
@@ -273,21 +277,39 @@ test("the dry run's apply plan covers the added ids, and an apply whose --tool l
     const plan = await readFile(join(root, APPLY_PLAN_PATH));
     const planned = await snapshotDirectory(root);
 
-    for (const [tools, remedy] of [
-      [[], "apply -- --dry-run again"],
-      [["--tool", "html-validate"], "apply -- --dry-run --tool html-validate again"],
-      [
-        ["--tool", "knip", "--tool", "html-validate"],
-        "apply -- --dry-run --tool knip --tool html-validate again",
-      ],
+    // The stop names the --tool ids the dry run added, not a hand edit, and the apply that matches.
+    for (const [tools, thisRun] of [
+      [[], "this apply adds none"],
+      [["--tool", "html-validate"], "this apply adds html-validate"],
+      [["--tool", "html-validate", "--tool", "knip"], "this apply adds knip, html-validate"],
     ]) {
       const stopped = await cli(["apply", ...tools, "--yes", "--no-install"]);
       assert.notEqual(stopped.code, 0, tools.join(" "));
-      assert.match(stopped.stderr, /recipe was edited after the dry run/);
-      assert.ok(stopped.stderr.includes(remedy), stopped.stderr);
+      assert.ok(
+        stopped.stderr.includes(
+          `was written by a dry run that added the integration knip with --tool, and ${thisRun}. To apply what the dry run showed, run npm create project-calavera apply -- --tool knip. Calavera stopped before writing anything`,
+        ),
+        stopped.stderr,
+      );
+      assert.ok(
+        stopped.stderr.includes(
+          `Or run npm create project-calavera apply -- --dry-run${tools.length === 0 ? "" : ` ${tools.join(" ")}`} again`,
+        ),
+        stopped.stderr,
+      );
       assert.deepEqual(await readFile(join(root, APPLY_PLAN_PATH)), plan);
       assert.deepEqual(await snapshotDirectory(root), planned);
     }
+
+    // A hand edit is not mistaken for --tool: the stop names the general causes.
+    await writeFile(
+      join(root, "calavera.config.json"),
+      text.replace('"scripts": {}', '"scripts": { "x": true }'),
+    );
+    const edited = await cli(["apply", "--tool", "knip", "--yes", "--no-install"]);
+    assert.notEqual(edited.code, 0);
+    assert.match(edited.stderr, /recipe was edited after the dry run/);
+    await writeFile(join(root, "calavera.config.json"), text);
 
     const applied = await cli(["apply", "--tool", "knip", "--yes", "--no-install"]);
 
@@ -453,7 +475,7 @@ test("in process: apply --tool with a recipe from outside the project names the 
     await writeFile(outside, recipeText());
     await inDirectory(root, async () => {
       await assert.rejects(applyRecipe(cliOptions(["knip"], { config: outside })), {
-        message: `apply refused: --tool adds integrations to the project's own recipe, but ${outside}, given with --config, is outside the project, and apply copies it into the project byte for byte. Calavera stopped before writing anything. Copy and apply it first with npm create project-calavera apply -- --config ${outside}, then add the integrations with npm create project-calavera apply -- --tool knip.`,
+        message: `apply refused: --tool adds the integration knip to the project's own recipe, but ${outside}, given with --config, is outside the project, and apply copies it into the project byte for byte. Calavera stopped before writing anything. Copy and apply it first with npm create project-calavera apply -- --config ${outside}, then add the integration with npm create project-calavera apply -- --tool knip.`,
       });
     });
     await assert.rejects(readFile(join(root, "calavera.config.json")), { code: "ENOENT" });
@@ -542,3 +564,118 @@ test("in process: a value typed during apply --tool changes only its own member 
     text.replace('["editorconfig"]', '["editorconfig", "stryker"]'),
   );
 });
+
+test("in process: --tool under apply-at-ancestor stops before anything is written, and names both ways on", async () => {
+  await using fixture = await createTemporaryFixture("apply-tool-ancestor", {
+    "package.json": json(plainViteManifest),
+    "sub/calavera.config.json": recipeText(),
+  });
+  await mkdir(join(fixture.root, ".git"));
+  const before = await snapshotDirectory(fixture.root);
+
+  await inDirectory(join(fixture.root, "sub"), async () => {
+    for (const dryRun of [true, false]) {
+      await assert.rejects(
+        applyRecipe({ ...cliOptions(["knip"], { dryRun }), manifestChoice: "apply-at-ancestor" }),
+        (error) => {
+          assert.ok(error instanceof Error);
+          assert.match(
+            error.message,
+            /^apply refused: --tool adds the integration knip to calavera\.config\.json, but apply-at-ancestor applies the recipe in .* and writes nothing in .*\. Calavera stopped before writing anything\./,
+          );
+          assert.ok(
+            error.message.includes(
+              "add knip to the recipe's integrations yourself, then run npm create project-calavera apply -- --manifest-choice apply-at-ancestor.",
+            ),
+            error.message,
+          );
+          assert.ok(
+            error.message.includes(
+              "run npm create project-calavera apply -- --tool knip --manifest-choice create-here.",
+            ),
+            error.message,
+          );
+          return true;
+        },
+      );
+    }
+  });
+  assert.deepEqual(await snapshotDirectory(fixture.root), before);
+});
+
+test("in process: a call with integrations and no command adds them, as apply does", async () => {
+  await inProject(recipeText(), async ({ root }) => {
+    await inDirectory(root, async () => {
+      const { command: _command, ...options } = cliOptions(["knip"], { dryRun: true });
+      const result = await applyRecipe(options);
+      assert.deepEqual(result.recipe.integrations, ["editorconfig", "knip"]);
+    });
+  });
+});
+
+test("an edit saved to the recipe while apply --tool installs artifacts is kept, and apply stops before writing the recipe (#1568)", async () => {
+  const text = recipeText(`,\n    "ai": [{ "id": "${GOAL}" }]`);
+  await inProject(
+    text,
+    async ({ root, cli }) => {
+      const stopped = await cli(["apply", "--tool", "knip", "--yes", "--no-install"]);
+
+      assert.notEqual(stopped.code, 0);
+      assert.ok(
+        stopped.stderr.includes(
+          "Calavera stopped before writing calavera.config.json, because the file changed after apply read it, and apply does not write over an edit. Your edit is kept.",
+        ),
+        stopped.stderr,
+      );
+      assert.ok(
+        stopped.stderr.includes(
+          "run npm create project-calavera apply -- --dry-run --tool knip to see what is left",
+        ),
+        stopped.stderr,
+      );
+      assert.equal(await recipeOn(root), `${text}\n`);
+    },
+    (root) => ({ appendOnResolve: { path: join(root, "calavera.config.json"), text: "\n" } }),
+  );
+});
+
+for (const [name, integrations, tools] of [
+  ["apply", ["editorconfig", "stryker"], []],
+  ["apply --tool", ["editorconfig"], ["stryker"]],
+]) {
+  test(`in process: an edit saved to the recipe while ${name} waits at a prompt is kept, and apply stops before writing the recipe (#1568)`, async () => {
+    await using fixture = await copyReleaseFixture("library");
+    const path = join(fixture.root, "calavera.config.json");
+    const text = recipeText()
+      .replace('"packageManager": "npm"', '"packageManager": "pnpm"')
+      .replace('["editorconfig"]', JSON.stringify(integrations).replaceAll(",", ", "));
+    await writeFile(path, text);
+    const edited = text.replace('"scripts": {}', '"scripts": {"x": true}');
+    const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+
+    try {
+      await inDirectory(fixture.root, () =>
+        assert.rejects(
+          applyRecipe({
+            ...cliOptions(tools),
+            json: false,
+            assumeYes: false,
+            askForTestRunner: {
+              testRunner: async () => {
+                await writeFile(path, edited);
+                return "node:test";
+              },
+              testFiles: async () => [],
+            },
+          }),
+          /^Error: Calavera stopped before writing calavera\.config\.json, because the file changed after apply read it/,
+        ),
+      );
+    } finally {
+      if (original) Object.defineProperty(process.stdin, "isTTY", original);
+      else delete (/** @type {any} */ (process.stdin).isTTY);
+    }
+    assert.equal(await readFile(path, "utf8"), edited);
+  });
+}
