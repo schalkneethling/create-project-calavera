@@ -1315,7 +1315,11 @@ When a recipe installs a skill, Calavera also creates or updates
 review tokens on vendored skill documentation whose findings belong upstream.
 Existing CodeRabbit settings and path filters are preserved. The file remains
 project-owned rather than Calavera-managed, so `clean` does not remove these
-review preferences.
+review preferences. Calavera records in `.calavera/state.json` each filter it
+adds to a `.coderabbit.yaml` that the project already had. When you remove one
+of those filters, later runs do not add it back: the next dry run and summary
+name it once, and the file stays as you left it. A filter Calavera never added
+is still added when the file lacks it.
 
 Set an agent item's `target` to `codex` when you want Calavera to generate a
 Codex custom-agent TOML file under `.codex/agents/` instead of preserving the

@@ -35,7 +35,9 @@ import { normalizeAiItems } from "./recipe-items.js";
  * @property {string} hash
  * @property {string} [target]
  *
- * @typedef {{ type: string, path: string, category?: "ai", aiType?: AiArtifactType, name?: string, reason?: string, action?: "write" | "update", ownership?: "project" }} AiChange
+ * @typedef {{ type: string, path: string, category?: "ai", aiType?: AiArtifactType, name?: string, reason?: string, action?: "write" | "update", ownership?: "project", leftOutFilters?: string[] }} AiChange
+ *
+ * @typedef {import("../state.js").CodeRabbitFilterRecord} CodeRabbitFilterRecord
  */
 
 const AI_HOOK_FILES = Object.freeze(["hook.mjs", "settings-fragment.json"]);
@@ -71,14 +73,62 @@ reviews:
 `;
 
 /**
- * The change the skill filters need in `.coderabbit.yaml`: unchanged when the file already holds
- * every one of them.
+ * The sentence that names the filters apply leaves out of `.coderabbit.yaml` because Calavera added
+ * them earlier and the project removed them (#1408). The apply summary prints it under the file's
+ * line, and the bootstrap after it.
  *
- * @returns {Promise<{ contents: string, type: "write" | "update" } | { type: "unchanged" }>}
+ * @param {string[]} filters
+ * @param {boolean} dryRun
  */
-async function planCodeRabbitSkillConfig() {
+export function leftOutFiltersSentence(filters, dryRun) {
+  const quoted = filters.map((filter) => JSON.stringify(filter)).join(", ");
+  const noun = filters.length === 1 ? "path filter" : "path filters";
+  return `${dryRun ? "Would leave out" : "Left out"} the ${noun} ${quoted}, which Calavera added earlier and the project removed.`;
+}
+
+/**
+ * The record of the filters Calavera added to a project-owned `.coderabbit.yaml` after this run
+ * (#1408). `added` gains `addedNow`; `removed` lists each added filter the file no longer holds. A
+ * recorded filter this release no longer adds keeps its earlier place in `removed`, because the
+ * file is not compared with it.
+ *
+ * @param {CodeRabbitFilterRecord} previous
+ * @param {Set<string>} held The filters in the file after this run.
+ * @param {string[]} addedNow
+ * @returns {CodeRabbitFilterRecord}
+ */
+function nextCodeRabbitFilterRecord(previous, held, addedNow) {
+  const added = [
+    ...previous.added,
+    ...addedNow.filter((filter) => !previous.added.includes(filter)),
+  ];
+  const removed = added.filter((filter) =>
+    CODE_RABBIT_SKILL_FILTERS.includes(filter)
+      ? !held.has(filter)
+      : previous.removed.includes(filter),
+  );
+  return { added, removed };
+}
+
+/**
+ * The change the skill filters need in `.coderabbit.yaml`: unchanged when the file already holds
+ * every one of them, apart from those Calavera added earlier and the project removed (#1408).
+ * `record` is the record of added filters the state keeps after this run, and `leftOutFilters` the
+ * removed filters this run names, those the previous record did not list as removed yet.
+ *
+ * @param {CodeRabbitFilterRecord} previousRecord
+ * @returns {Promise<({ contents: string, type: "write" | "update" } | { type: "unchanged" }) & { record: CodeRabbitFilterRecord, leftOutFilters: string[] }>}
+ */
+async function planCodeRabbitSkillConfig(previousRecord) {
   if (!(await fileExists(CODE_RABBIT_CONFIG_PATH))) {
-    return { contents: CODE_RABBIT_SKILL_CONFIG, type: "write" };
+    // A file Calavera creates whole holds every filter, so none is left out. Its filters are not
+    // recorded as added (#1408 covers a file the project owns), but an earlier record is kept.
+    return {
+      contents: CODE_RABBIT_SKILL_CONFIG,
+      type: "write",
+      record: nextCodeRabbitFilterRecord(previousRecord, new Set(CODE_RABBIT_SKILL_FILTERS), []),
+      leftOutFilters: [],
+    };
   }
 
   const { LineCounter, isMap, isScalar, isSeq, parseDocument, visit } = await import("yaml");
@@ -122,6 +172,18 @@ async function planCodeRabbitSkillConfig() {
     throw new Error(`Cannot update ${CODE_RABBIT_CONFIG_PATH}: reviews must be a mapping.`);
   }
 
+  if (
+    reviews.get("path_filters", true) === undefined &&
+    CODE_RABBIT_SKILL_FILTERS.every((filter) => previousRecord.added.includes(filter))
+  ) {
+    // #1408: the project removed the list, and with it every filter Calavera added, so apply adds
+    // none and creates no list. The merge key check below is for a list apply would create.
+    const record = nextCodeRabbitFilterRecord(previousRecord, new Set(), []);
+    const leftOutFilters = record.removed.filter(
+      (filter) => !previousRecord.removed.includes(filter),
+    );
+    return { type: "unchanged", record, leftOutFilters };
+  }
   if (reviews.get("path_filters", true) === undefined) {
     // A local `path_filters` list would replace the list that `<<` merges in.
     // `yaml` exports no merge-key check, so this mirrors the test in its merge
@@ -148,7 +210,19 @@ async function planCodeRabbitSkillConfig() {
   }
 
   const existingFilters = new Set(pathFilters.toJSON().map(String));
-  const missingFilters = CODE_RABBIT_SKILL_FILTERS.filter((filter) => !existingFilters.has(filter));
+  // #1408: a filter Calavera added earlier that the file lacks was removed by the project, so it is
+  // the project's edit, and apply leaves it out. Every other missing filter is added.
+  const missingFilters = CODE_RABBIT_SKILL_FILTERS.filter(
+    (filter) => !existingFilters.has(filter) && !previousRecord.added.includes(filter),
+  );
+  const record = nextCodeRabbitFilterRecord(
+    previousRecord,
+    new Set([...existingFilters, ...missingFilters]),
+    missingFilters,
+  );
+  const leftOutFilters = record.removed.filter(
+    (filter) => !previousRecord.removed.includes(filter),
+  );
   // An alias shares the anchored node, so every alias of an anchored `reviews`
   // mapping or `path_filters` list would gain the filters too.
   const anchored = [
@@ -164,10 +238,11 @@ async function planCodeRabbitSkillConfig() {
       `Cannot update ${CODE_RABBIT_CONFIG_PATH}: ${anchored.label}, which starts at line ${line}, column ${col}, has an anchor, so its aliases would change too. Add these to reviews.path_filters yourself, then run apply again: ${missingFilters.join(", ")}`,
     );
   }
-  // A file that already holds every filter is left as it is, because writing it again would
-  // change text the person wrote, such as mixed line endings or spacing (#1083). A new `reviews`
-  // or `path_filters` holds no filters, so it never reaches this return.
-  if (missingFilters.length === 0) return { type: "unchanged" };
+  // A file that already holds every filter, apart from those the project removed (#1408), is left
+  // as it is, because writing it again would change text the person wrote, such as mixed line
+  // endings or spacing (#1083). A new `reviews` or `path_filters` is created only when apply adds
+  // a filter, so it never reaches this return.
+  if (missingFilters.length === 0) return { type: "unchanged", record, leftOutFilters };
 
   // `parseDocument` accepts an alias whose anchor is missing or comes later, but `toString`
   // throws a message that quotes the alias name and does not name the file (#1083).
@@ -202,7 +277,7 @@ async function planCodeRabbitSkillConfig() {
   }
   const lineEndings = current.includes("\r\n") ? written.replaceAll("\n", "\r\n") : written;
   const contents = current.startsWith("\uFEFF") ? `\uFEFF${lineEndings}` : lineEndings;
-  return { contents, type: "update" };
+  return { contents, type: "update", record, leftOutFilters };
 }
 
 /**
@@ -676,13 +751,15 @@ async function assertSafeAiWrite(artifact, path, sourceHash, previousState) {
  *   writes the files, `directProjectWriter` unless the caller checks each write itself, as the
  *   agent bootstrap does (review of #1432).
  * @param {CalaveraState} previousState
- * @returns {Promise<{ artifacts: AiArtifactState[], changes: AiChange[], pointers: string[] }>}
+ * @returns {Promise<{ artifacts: AiArtifactState[], changes: AiChange[], pointers: string[], codeRabbitFilters: CodeRabbitFilterRecord | undefined }>}
+ *   `codeRabbitFilters` is the record of the filters Calavera added to `.coderabbit.yaml` after
+ *   this run, for the state, and undefined when the run plans no `.coderabbit.yaml` (#1408).
  */
 export async function buildAiApplyResult(recipe, options, previousState, sourcePaths = new Map()) {
   const artifacts = resolveAiArtifacts(recipe, sourcePaths);
   const writer = options.writer ?? directProjectWriter;
   const codeRabbitPlan = artifacts.some(({ type }) => type === "skill")
-    ? await planCodeRabbitSkillConfig()
+    ? await planCodeRabbitSkillConfig(previousState.codeRabbitFilters ?? { added: [], removed: [] })
     : undefined;
   /** @type {AiChange[]} */
   const changes = [];
@@ -754,15 +831,26 @@ export async function buildAiApplyResult(recipe, options, previousState, sourceP
     }
   }
 
+  // #1408: the filters this run leaves out are named once, on the run that first finds them removed.
+  const leftOut =
+    codeRabbitPlan && codeRabbitPlan.leftOutFilters.length > 0
+      ? { leftOutFilters: codeRabbitPlan.leftOutFilters }
+      : {};
   if (codeRabbitPlan?.type === "unchanged") {
     // #956: the file already holds every filter, so a re-run names it unchanged.
-    changes.push({ type: "unchanged", path: CODE_RABBIT_CONFIG_PATH, ownership: "project" });
+    changes.push({
+      type: "unchanged",
+      path: CODE_RABBIT_CONFIG_PATH,
+      ownership: "project",
+      ...leftOut,
+    });
   } else if (codeRabbitPlan) {
     changes.push({
       type: codeRabbitPlan.type,
       path: CODE_RABBIT_CONFIG_PATH,
       action: codeRabbitPlan.type,
       ownership: "project",
+      ...leftOut,
     });
     if (!options.dryRun) {
       const configPath = options.outputRoot
@@ -786,5 +874,6 @@ export async function buildAiApplyResult(recipe, options, previousState, sourceP
     artifacts: stateArtifacts,
     changes,
     pointers: [...pointerSet],
+    codeRabbitFilters: codeRabbitPlan?.record,
   };
 }

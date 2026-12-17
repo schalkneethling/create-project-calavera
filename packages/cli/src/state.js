@@ -32,7 +32,12 @@ const VITE_HOOK_NAMES = new Set(
  * @property {IgnoreLines[]} gitignoreBlocks The lines apply wrote in each integration's .gitignore block, and in the block that keeps the artifact cache out of Git (ADR-0016).
  * @property {{ hash: string }} [createdPackageJSON] Present while an apply that created package.json with the package manager's init command has not finished its install (#1085): the hash of the package.json text Calavera last wrote. While package.json still has that text, apply formats it with the project's formatter, so a run that stopped after init leaves a file the next run formats. A file with other text is the person's, and keeps its key order. The apply that runs the install drops the record.
  * @property {Record<string, PackageScriptRecord>} [packageScripts] Who owns each package.json script under a name Calavera generates that apply has classified, and Calavera's value for it (ADR-0025, Decision 2). A state file from a release before ADR-0025 does not have it, and apply reads that absence (Decision 3).
+ * @property {CodeRabbitFilterRecord} [codeRabbitFilters] The path filters apply, `artifacts install`, and the bootstrap added to a `.coderabbit.yaml` the project owns, so a filter the project removes is not added again (#1408). A state file without it records none, and a record with an empty `added` list is not written.
  * @property {string | null} [qualityScript] Written by releases 7.0.0 to 7.0.1: the value apply last wrote to the package.json `quality` script, or null. Apply reads it once, to convert it into a `quality` entry of `packageScripts`, and no longer writes it (ADR-0025, Decisions 2 and 3).
+ *
+ * @typedef {object} CodeRabbitFilterRecord
+ * @property {string[]} added Each filter Calavera added to the file, in the order it added them.
+ * @property {string[]} removed Each filter in `added` that the file no longer held on the last run, so the project removed it. Apply leaves these out and named each on the run that first found it removed.
  *
  * @typedef {object} PackageScriptRecord
  * @property {"calavera" | "project"} owner `calavera`: apply last wrote `calaveraValue`, and the script held it after that apply. `project`: the script is the person's.
@@ -250,7 +255,55 @@ export function normalizeState(rawState) {
     ...(rawState.qualityScript === undefined
       ? {}
       : { qualityScript: normalizeQualityScript(rawState.qualityScript) }),
+    // Last, where `withCodeRabbitFilters` writes it, so a run that changes nothing keeps the order.
+    ...(rawState.codeRabbitFilters === undefined
+      ? {}
+      : { codeRabbitFilters: normalizeCodeRabbitFilters(rawState.codeRabbitFilters) }),
   };
+}
+
+/**
+ * Checks the shape of the `codeRabbitFilters` record (#1408). A recorded filter is only compared
+ * with the filters in `.coderabbit.yaml` and printed as JSON, never written into the file.
+ *
+ * @param {unknown} value
+ * @returns {CodeRabbitFilterRecord}
+ */
+function normalizeCodeRabbitFilters(value) {
+  if (
+    !isPlainObject(value) ||
+    !isStringArray(value.added) ||
+    !isStringArray(value.removed) ||
+    !value.removed.every((filter) => /** @type {string[]} */ (value.added).includes(filter)) ||
+    new Set(value.added).size !== value.added.length ||
+    new Set(value.removed).size !== value.removed.length
+  ) {
+    throw new Error(
+      "Calavera state codeRabbitFilters must be an object with an added and a removed array of distinct strings, and removed may hold only filters in added.",
+    );
+  }
+
+  return { added: value.added, removed: value.removed };
+}
+
+/**
+ * `state` with the record of the filters Calavera added to `.coderabbit.yaml` after a run (#1408),
+ * written last, where `normalizeState` reads it, so a run that changes nothing keeps the key order.
+ * An undefined record means the run planned no `.coderabbit.yaml`, so the earlier record stays as
+ * it is, moved last; a record with nothing added is left out.
+ *
+ * @template {CalaveraState} State
+ * @param {State} state
+ * @param {CodeRabbitFilterRecord | undefined} record
+ * @returns {State}
+ */
+export function withCodeRabbitFilters(state, record) {
+  const { codeRabbitFilters: previous, ...rest } = state;
+  const next = record ?? previous;
+  if (next === undefined) return state;
+  return /** @type {State} */ (
+    next.added.length === 0 ? rest : { ...rest, codeRabbitFilters: next }
+  );
 }
 
 /**

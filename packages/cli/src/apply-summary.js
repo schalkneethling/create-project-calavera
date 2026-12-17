@@ -12,7 +12,11 @@
 import { relative } from "node:path";
 
 import { summaryWiringWarning } from "./ai/artifact-wiring.js";
-import { aiArtifactOutputPaths, resolveAiArtifacts } from "./ai/artifacts.js";
+import {
+  aiArtifactOutputPaths,
+  leftOutFiltersSentence,
+  resolveAiArtifacts,
+} from "./ai/artifacts.js";
 import {
   ARTIFACT_CACHE_BLOCK,
   ARTIFACT_CACHE_IGNORED,
@@ -287,6 +291,10 @@ function fileLines(result) {
     // says "it", so the file is named once.
     if (change.formatting !== undefined) {
       lines.push(info(`${DETAIL}${change.formatting}`));
+    }
+    // #1408: the .coderabbit.yaml filters apply leaves out, because the project removed them.
+    if (change.leftOutFilters !== undefined) {
+      lines.push(info(`${DETAIL}${leftOutFiltersSentence(change.leftOutFilters, dryRun)}`));
     }
     for (const ignoreChange of ignoreChangesByPath.get(change.path) ?? []) {
       lines.push(info(`${DETAIL}${ignoreChangeLine(ignoreChange, dryRun)}`));
