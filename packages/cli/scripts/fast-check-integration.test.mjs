@@ -11,9 +11,12 @@ import { join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import Ajv from "ajv";
+
 import { integrationCatalog } from "../src/catalog.js";
 import { callMcpTool } from "../src/mcp.js";
-import { describeIntegrationResponse } from "../src/recipe.js";
+import { describeIntegrationResponse, validateRecipeResponse } from "../src/recipe.js";
+import { sharedToolSchemas, webMcpToolSchemas } from "../src/tool-schemas.js";
 import {
   copyReleaseFixture,
   createTemporaryFixture,
@@ -171,6 +174,29 @@ test("fast-check lists its conditions as notes, from the same metadata as bombad
     "Needs a project that Vite+ manages.",
     "Applies in a single-package project or a workspace member, not at a workspace root.",
   ]);
+});
+
+test("the MCP and WebMCP schemas accept compose_recipe and validate_recipe inputs that name fast-check", async () => {
+  const webMcpSchemas = webMcpToolSchemas();
+  const ajv = new Ajv({ allErrors: true, strict: false });
+  const composeInput = { profile: "minimal", packageManager: "pnpm", tools: ["fast-check"] };
+  const recipe = await composeRecipe(["fast-check"]);
+  assert.deepEqual(recipe.integrations, ["fast-check"]);
+  // The core accepts the recipe too, so the schemas are checked against an input that is valid.
+  assert.deepEqual(validateRecipeResponse(recipe), { ok: true, recipe });
+
+  for (const [tool, input] of [
+    ["compose_recipe", composeInput],
+    ["validate_recipe", { recipe }],
+  ]) {
+    const mcp = sharedToolSchemas[tool].input.safeParse(input);
+    assert.equal(mcp.success, true, `MCP ${tool}: ${JSON.stringify(mcp.error?.issues)}`);
+    assert.equal(
+      ajv.validate(webMcpSchemas[tool].inputSchema, input),
+      true,
+      `WebMCP ${tool}: ${ajv.errorsText()}`,
+    );
+  }
 });
 
 test("vp create library: apply installs fast-check with vp add -D and writes no other file", async () => {
