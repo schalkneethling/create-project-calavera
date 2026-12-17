@@ -277,39 +277,29 @@ test("the dry run's apply plan covers the added ids, and an apply whose --tool l
     const plan = await readFile(join(root, APPLY_PLAN_PATH));
     const planned = await snapshotDirectory(root);
 
-    // The stop names the --tool ids the dry run added, not a hand edit, and the apply that matches.
-    for (const [tools, thisRun] of [
-      [[], "this apply adds none"],
-      [["--tool", "html-validate"], "this apply adds html-validate"],
-      [["--tool", "html-validate", "--tool", "knip"], "this apply adds knip, html-validate"],
+    // The stop names different --tool flags among its causes, and the dry run with this run's flags.
+    for (const tools of [
+      [],
+      ["--tool", "html-validate"],
+      ["--tool", "knip", "--tool", "html-validate"],
     ]) {
       const stopped = await cli(["apply", ...tools, "--yes", "--no-install"]);
       assert.notEqual(stopped.code, 0, tools.join(" "));
       assert.ok(
         stopped.stderr.includes(
-          `was written by a dry run that added the integration knip with --tool, and ${thisRun}. To apply what the dry run showed, run npm create project-calavera apply -- --tool knip. Calavera stopped before writing anything`,
+          "Possible causes: the recipe was edited after the dry run; apply was given different --tool flags than the dry run, so run the dry run and apply with the same --tool flags;",
         ),
         stopped.stderr,
       );
       assert.ok(
         stopped.stderr.includes(
-          `Or run npm create project-calavera apply -- --dry-run${tools.length === 0 ? "" : ` ${tools.join(" ")}`} again`,
+          `Run npm create project-calavera apply -- --dry-run${tools.length === 0 ? "" : ` ${tools.join(" ")}`} again`,
         ),
         stopped.stderr,
       );
       assert.deepEqual(await readFile(join(root, APPLY_PLAN_PATH)), plan);
       assert.deepEqual(await snapshotDirectory(root), planned);
     }
-
-    // A hand edit is not mistaken for --tool: the stop names the general causes.
-    await writeFile(
-      join(root, "calavera.config.json"),
-      text.replace('"scripts": {}', '"scripts": { "x": true }'),
-    );
-    const edited = await cli(["apply", "--tool", "knip", "--yes", "--no-install"]);
-    assert.notEqual(edited.code, 0);
-    assert.match(edited.stderr, /recipe was edited after the dry run/);
-    await writeFile(join(root, "calavera.config.json"), text);
 
     const applied = await cli(["apply", "--tool", "knip", "--yes", "--no-install"]);
 

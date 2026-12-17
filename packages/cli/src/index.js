@@ -355,7 +355,6 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {RecipeCopy} [recipeCopy] The recipe `apply --config` or `update --config` copies from outside the project into the project root (#603, #1025).
  * @property {RecipeEdit} [recipeEdit] The integration ids `apply --tool` adds to the project's recipe, and the recipe's text with them (#1566).
  * @property {{ path: string, text: string }} [recipeRead] The recipe's absolute path and the text apply read, which it must still hold when apply writes it (#1568).
- * @property {(ids: string[]) => string} [applyWithTools] The apply command, with `--tool` for each of `ids`, that matches a plan a dry run with those ids wrote (#1566).
  *
  * @typedef {object} RecipeEdit
  * @property {string} path Absolute path of the recipe.
@@ -3209,14 +3208,6 @@ export async function applyRecipe(options) {
       approvalDryRun: approvalDryRun(recipe),
       // #1568: apply compares the recipe with these bytes right before it writes it.
       recipeRead: { path: configPath, text },
-      // #1566: a plan that a dry run with other --tool ids wrote names the apply that matches it.
-      applyWithTools: (/** @type {string[]} */ ids) =>
-        calaveraCommand(
-          recipe,
-          options.config,
-          ["apply"],
-          [...ids.flatMap((id) => ["--tool", id]), ...manifestChoiceFlags],
-        ),
       ...(added.length === 0
         ? {}
         : {
@@ -3294,45 +3285,6 @@ async function assertRecipeUnchangedSinceRead(path, applyOptions) {
   throw new Error(
     `Calavera stopped before writing ${relative(process.cwd(), path)}, because the file changed after apply read it, and apply does not write over an edit. Your edit is kept. Apply may already have written other files in this run: run ${applyOptions.approvalDryRun ?? "the dry run"} to see what is left, then apply again.`,
   );
-}
-
-/** The most ids `integrationsAddedByDryRun` tries together, which keeps the search small. */
-const MAX_DRY_RUN_TOOLS = 4;
-
-/**
- * #1566: the ids a dry run with `--tool` added, when the plan's recipe hash `planHash` is the hash
- * of this run's recipe with the ids it added itself, if any, replaced by them. It tries every set
- * of up to MAX_DRY_RUN_TOOLS integrations the recipe does not select, in catalog order, as
- * `--tool` adds them. Undefined when no set matches, for example after a hand edit or a dry run
- * that added more ids, and the plan check then names its general causes.
- *
- * @param {string} planHash
- * @param {Recipe} recipe The recipe this run applies.
- * @param {string[]} addedHere The ids this run's --tool added.
- * @returns {string[] | undefined}
- */
-function integrationsAddedByDryRun(planHash, recipe, addedHere) {
-  const base = (recipe.integrations ?? []).filter((id) => !addedHere.includes(id));
-  const selected = new Set(resolveRecipeIntegrations({ integrations: base }).map(({ id }) => id));
-  const candidates = integrationCatalog.map(({ id }) => id).filter((id) => !selected.has(id));
-  /**
-   * @param {string[]} ids The set so far, in catalog order.
-   * @param {number} from The first candidate that may follow it.
-   * @returns {string[] | undefined}
-   */
-  const search = (ids, from) => {
-    if (ids.length > 0 && recipeHash({ ...recipe, integrations: [...base, ...ids] }) === planHash) {
-      return ids;
-    }
-    if (ids.length === MAX_DRY_RUN_TOOLS) return undefined;
-    for (const [index, id] of candidates.entries()) {
-      if (index < from) continue;
-      const found = search([...ids, id], index + 1);
-      if (found !== undefined) return found;
-    }
-    return undefined;
-  };
-  return search([], 0);
 }
 
 /**
@@ -4691,7 +4643,7 @@ async function applyRecipeHere(
  *   What the plan's lifecycle did in this run, for the result.
  *
  * @param {Recipe} recipe The recipe with every input filled in, as the result reports it.
- * @param {{ dryRun: boolean, approvalDryRun?: string, applyWithTools?: (ids: string[]) => string, recipeEdit?: RecipeEdit }} applyOptions
+ * @param {{ dryRun: boolean, approvalDryRun?: string }} applyOptions
  */
 async function readApplyPlanForRecipe(recipe, applyOptions) {
   const selectsArtifact = normalizePackageSelections(recipe.ai).length > 0;
@@ -4754,25 +4706,11 @@ async function readApplyPlanForRecipe(recipe, applyOptions) {
       reason: `Calavera could not read the plan an earlier dry run wrote${typeof code === "string" ? ` (${code})` : ""}, so it left it in place. Nothing uses it once apply has run, so remove it yourself.`,
     });
   }
-  const { applyWithTools } = applyOptions;
   const planned = selectsArtifact
     ? plannedArtifacts(onDisk, {
         ...expected,
         unlockedIds: await unlockedSelectionIds(recipe),
         dryRunCommand: applyOptions.approvalDryRun ?? "the dry run",
-        // #1566: a plan from a dry run that added integrations with --tool names that cause.
-        ...(applyWithTools === undefined
-          ? {}
-          : {
-              explainRecipeHash: (/** @type {string} */ planHash) => {
-                const here = applyOptions.recipeEdit?.added ?? [];
-                const ids = integrationsAddedByDryRun(planHash, recipe, here);
-                if (ids === undefined) return undefined;
-                const thisRun =
-                  here.length === 0 ? "this apply adds none" : `this apply adds ${here.join(", ")}`;
-                return `added the ${integrationNoun(ids)} ${ids.join(", ")} with --tool, and ${thisRun}. To apply what the dry run showed, run ${applyWithTools(ids)}`;
-              },
-            }),
       })
     : undefined;
   /** @returns {Promise<PlanReport>} */

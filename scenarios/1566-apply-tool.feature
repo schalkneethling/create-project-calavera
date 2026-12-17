@@ -21,7 +21,7 @@ Feature: Add integrations to a project that already uses Calavera
       Then the only file written is .calavera/apply-plan.json
       And its recipeHash is the hash of the recipe with knip added
       When "apply" runs without --tool, or with another --tool list
-      Then apply stops, says the dry run added knip with --tool, and names "apply --tool knip"
+      Then apply stops, names different --tool flags among the possible causes, and names the dry run with this run's flags
       When "apply --tool knip" runs
       Then apply adds knip and deletes the plan
 
