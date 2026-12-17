@@ -457,7 +457,7 @@ const integrationOutputSchema = z.looseObject({
   notes: z
     .array(z.string())
     .describe(
-      "Plain-language conditions to tell the user before selecting the integration, such as that it needs a project that Vite+ manages or applies in a workspace member, not at a workspace root.",
+      "Plain-language conditions to tell the user before selecting the integration, such as that it needs a project that Vite+ manages, applies in a workspace member, not at a workspace root, adds a script that quality does not run, or has a tool that runs only on some platforms.",
     ),
   testRunners: z
     .array(
