@@ -251,7 +251,7 @@ export const integrationCatalog = [
     id: "fast-check",
     label: "fast-check",
     summary:
-      "fast-check checks a rule that a test states on generated inputs, and shrinks any failing input to the smallest one that still fails.",
+      "fast-check checks a rule that a test states on generated inputs, and shrinks any failing input to a minimal one that still fails.",
     homepage: "https://fast-check.dev",
     group: "Property-based testing",
     platform: "fast-check",

@@ -52,7 +52,7 @@ Calavera adds, on top of that toolchain:
   provides. The project's own tests import fast-check, so its properties run in
   `vp test` under Vitest, or under `node --test`. Calavera offers it only in a
   project that Vite+ manages, and not at a workspace root (ADR-0028). It adds
-  no script of its own and stays out of `quality`. The catalog lists it as
+  no script of its own and no step to `quality`. The catalog lists it as
   `optional`.
 - AI artifacts: skills, hooks, and subagents under `.agents/`, versioned as npm
   packages and tracked for updates (`docs/evolution-brief.md` Section 3, C3).
