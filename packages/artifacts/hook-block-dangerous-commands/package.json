@@ -10,7 +10,8 @@
   },
   "files": [
     "calavera-artifact.json",
-    "payload"
+    "payload",
+    "!payload/**/*.mts"
   ],
   "type": "module",
   "exports": {

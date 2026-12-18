@@ -1,7 +1,8 @@
 // A registry stand-in for CLI subprocesses, configured by the JSON file that
 // CALAVERA_STUB_REGISTRY names. The file is read again on every request, so a test can move a tag,
 // or change the bytes a mirror serves, between two CLI invocations. It serves the workspace
-// payload of each artifact, as scripts/artifact-registry-stub.mjs does in process:
+// payload of each artifact, as scripts/artifact-registry-stub.mjs does in process, including the
+// files a package's `files` list leaves out of the published tarball (#1413):
 //
 // - `releases`: the version each artifact's tag names, keyed by artifact ID.
 // - `integrity`: the integrity every resolution reports.
