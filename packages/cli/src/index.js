@@ -16,7 +16,12 @@ import {
 import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs as parseNodeArgs, stripVTControlCharacters, styleText } from "node:util";
+import {
+  isDeepStrictEqual,
+  parseArgs as parseNodeArgs,
+  stripVTControlCharacters,
+  styleText,
+} from "node:util";
 
 import {
   cancel,
@@ -252,6 +257,7 @@ import {
   explainRecipeResponse,
   listAiArtifactOptions,
   listIntegrationOptions,
+  normalizeIntegrationInputs,
   packageManagerIdsForRecipe,
   projectLocalCommandCatalog,
   profileIdsForRecipe,
@@ -282,7 +288,7 @@ import {
 } from "./utils/fs.js";
 import { isNotEmptyString, isPlainObject } from "./utils/guards.js";
 import { textHash } from "./utils/hash.js";
-import { withoutBom } from "./utils/json-edit.js";
+import { appendJsonArray, editJson, withoutBom } from "./utils/json-edit.js";
 import { logger } from "./utils/logger.js";
 import { redactSecrets } from "./utils/redact.js";
 import {
@@ -347,6 +353,13 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {boolean} [configGiven] Whether `--config` was on the command line, whatever its value, before `--new` when `--new` is given. With it, the agent bootstrap follows the recipe for the base skill (ADR-0026, Decision 1).
  * @property {BootstrapRecipe} [bootstrapRecipe] The recipe `--new` validated before `vp create` ran, so the bootstrap in the scaffold follows it without reading a file again (ADR-0026, Decision 3).
  * @property {RecipeCopy} [recipeCopy] The recipe `apply --config` or `update --config` copies from outside the project into the project root (#603, #1025).
+ * @property {RecipeEdit} [recipeEdit] The integration ids `apply --tool` adds to the project's recipe, and the recipe's text with them (#1566).
+ * @property {{ path: string, text: string }} [recipeRead] The recipe's absolute path and the text apply read, which it must still hold when apply writes it (#1568).
+ *
+ * @typedef {object} RecipeEdit
+ * @property {string} path Absolute path of the recipe.
+ * @property {string} text The recipe's text with the ids added, every other byte as the person wrote it.
+ * @property {string[]} added The ids the recipe did not select yet, in catalog order.
  *
  * @typedef {object} BootstrapRecipe
  * @property {string} name The recipe path the bootstrap names in its report: the `--config` value, or calavera.config.json for the copy `--new` makes.
@@ -412,7 +425,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @typedef {{ status: VitePlusDetection["status"], signalConflict: boolean, lines: string[] }} VitePlusReport
  * @typedef {{ reownManagedFiles?: string[], reownPackageScripts?: string[], managedFilePlans?: { path: string, contents: string }[], packageTestFindings?: ProjectInspectionFinding[], packageScriptPlan?: PackageScriptPlan, mcpPinRemedy?: McpPinRemedy }} ProjectInspectionOptions `managedFilePlans` holds the managed files with the text apply would write, formatted by the project's formatter; without it, inspection compares the unformatted text, so it never runs the formatter. `packageTestFindings` holds the findings apply already planned with the package manager it resolved, so inspection reports them instead of planning them again. `packageScriptPlan` holds the scripts apply classified, so inspection reports their findings instead of planning scripts of its own (ADR-0025, Decision 6). `mcpPinRemedy` says where the person ran apply and with which recipe, so the paths and commands in the MCP pin findings work from there (Decision 9); without it, they work from the working directory with the default recipe path.
  * @typedef {{ scripts: Record<string, string>, omittedScripts: ScriptOmission[], omittedQualitySteps: QualityStepOmission[], earlierQualityValues: string[] }} ScriptPlan earlierQualityValues are the values a release before #230 wrote for a recipe whose quality the plan now omits, which the dry run names when the project's value matches one and the state file predates the quality record (#230, #937, ADR-0025)
- * @typedef {{ type: string, path: string, action?: "write" | "update" | "scaffold" | "merge", ownership?: "calavera" | "project", from?: string, category?: "ai", aiType?: string, name?: string, reason?: string, skipReasons?: CleanSkipReason[], scripts?: string[], omittedScripts?: ScriptOmission[], removedDefaultTestScript?: boolean, removedQualityScript?: string, renamedScripts?: ScriptRename[], omittedQualitySteps?: QualityStepOmission[], formatting?: string, warning?: string, leftOutFilters?: string[] }} Change
+ * @typedef {{ type: string, path: string, action?: "write" | "update" | "scaffold" | "merge", ownership?: "calavera" | "project", from?: string, addedIntegrations?: string[], category?: "ai", aiType?: string, name?: string, reason?: string, skipReasons?: CleanSkipReason[], scripts?: string[], omittedScripts?: ScriptOmission[], removedDefaultTestScript?: boolean, removedQualityScript?: string, renamedScripts?: ScriptRename[], omittedQualitySteps?: QualityStepOmission[], formatting?: string, warning?: string, leftOutFilters?: string[] }} Change
  * @typedef {{ script: string, value: string, previous?: unknown, renamedFrom?: string }} ScriptChange A package.json script apply adds, changes from `previous`, or renames from `renamedFrom`, whose value was `previous`.
  * @typedef {{ from: string, to: string }} ScriptRename
  *
@@ -3126,6 +3139,14 @@ export async function inspectProject(recipe, options = {}) {
  */
 export async function applyRecipe(options) {
   const configPath = resolve(options.config);
+  // #1566 (owner decision of 2026-12-17): only apply reads --tool, which adds integrations to the
+  // recipe; update still ignores it. A call without a command is apply, as the remedies below say.
+  const command = options.command ?? "apply";
+  const tools = command === "apply" ? (options.integrations ?? []) : [];
+  const toolFlags = tools.flatMap((tool) => ["--tool", tool]);
+  // The manifest choice decides which folder's plan the dry run writes, so the remedy keeps it.
+  const manifestChoiceFlags =
+    options.manifestChoice === undefined ? [] : ["--manifest-choice", options.manifestChoice];
 
   // ADR-0024, Decision 2: apply and update both read and write the apply plan, and a refusal of
   // it names the dry run of the command the person ran, with the recipe path they gave.
@@ -3135,12 +3156,12 @@ export async function applyRecipe(options) {
     calaveraCommand(
       recipe,
       options.config,
-      [options.command ?? "apply"],
+      [command],
       [
         "--dry-run",
-        ...(options.manifestChoice === undefined
-          ? []
-          : ["--manifest-choice", options.manifestChoice]),
+        // The dry run that approves this apply adds the same ids (#1566).
+        ...toolFlags,
+        ...manifestChoiceFlags,
       ],
     );
 
@@ -3153,6 +3174,11 @@ export async function applyRecipe(options) {
       parseJSON(recipeCopy.bytes.toString("utf8"), configPath),
       configPath,
     );
+    if (tools.length > 0) {
+      throw new Error(
+        `apply refused: --tool adds the ${integrationNoun(tools)} ${tools.join(", ")} to the project's own recipe, but ${configPath}, given with --config, is outside the project, and apply copies it into the project byte for byte. Calavera stopped before writing anything. Copy and apply it first with ${calaveraCommand(recipe, options.config, ["apply"], manifestChoiceFlags)}, then add the ${integrationNoun(tools)} with ${calaveraCommand(recipe, CONFIG_FILE, ["apply"], [...toolFlags, ...manifestChoiceFlags])}.`,
+      );
+    }
     return applyRecipeObject(recipe, {
       ...options,
       config: CONFIG_FILE,
@@ -3164,12 +3190,101 @@ export async function applyRecipe(options) {
     });
   }
 
-  const recipe = await readRecipe(configPath);
-  return applyRecipeObject(recipe, {
-    ...options,
-    applyPlan: true,
-    approvalDryRun: approvalDryRun(recipe),
-  });
+  const text = await readFile(configPath, "utf8");
+  const recipe = recipeFromJSON(parseJSON(text, configPath), configPath);
+  const selected = recipe.integrations ?? [];
+  const added = integrationsToAdd(
+    resolveRecipeIntegrations(recipe).map(({ id }) => id),
+    tools,
+  );
+  return applyRecipeObject(
+    // The recipe as it reads once the ids are added, so the dry run's apply plan records them, and
+    // an apply that adds other ids stops on the plan (ADR-0024). An unknown id, or one the catalog
+    // refuses here, stops as it would if the person had added it by hand.
+    added.length === 0 ? recipe : { ...recipe, integrations: [...selected, ...added] },
+    {
+      ...options,
+      applyPlan: true,
+      approvalDryRun: approvalDryRun(recipe),
+      // #1568: apply compares the recipe with these bytes right before it writes it.
+      recipeRead: { path: configPath, text },
+      ...(added.length === 0
+        ? {}
+        : {
+            recipeEdit: {
+              path: configPath,
+              text: appendJsonArray(text, ["integrations"], added),
+              added,
+            },
+          }),
+    },
+  );
+}
+
+/**
+ * The integration ids `apply --tool` adds (#1566): each id or label in `tools` that the recipe does
+ * not select yet, directly or through another integration's `includes`, once, in catalog order, so
+ * the same ids give the same recipe whatever order the flags name them in. A value that names no
+ * integration stays as given, after the known ids, for the recipe's validation to refuse.
+ *
+ * @param {string[]} selected The integrations the recipe selects, those it includes among them.
+ * @param {string[]} tools The `--tool` values.
+ */
+function integrationsToAdd(selected, tools) {
+  const order = integrationCatalog.map(({ id }) => id);
+  const rank = (/** @type {string} */ id) =>
+    order.includes(id) ? order.indexOf(id) : order.length;
+  return unique(normalizeIntegrationInputs(tools))
+    .filter((id) => !selected.includes(id))
+    .sort((left, right) => rank(left) - rank(right));
+}
+
+/**
+ * `text`, the recipe `apply --tool` edited, with the members that a value the person typed changed
+ * set to their values in `recipe`: the integration options and the AI artifacts, which hold every
+ * value apply asks for. Every other byte stays as the person wrote it (#1566).
+ *
+ * @param {string} text
+ * @param {Recipe} recipe
+ */
+function withRecordedValues(text, recipe) {
+  const written = /** @type {Record<string, unknown>} */ (JSON.parse(withoutBom(text)));
+  return editJson(
+    text,
+    /** @type {const} */ (["integrationOptions", "ai"])
+      .filter((key) => !isDeepStrictEqual(written[key], recipe[key]))
+      .map((key) => ({ path: [key], value: recipe[key] })),
+  );
+}
+
+/**
+ * "integration" for one id and "integrations" for more.
+ *
+ * @param {string[]} ids
+ */
+function integrationNoun(ids) {
+  return ids.length === 1 ? "integration" : "integrations";
+}
+
+/**
+ * #1568: stops before apply writes the recipe at `path` when its bytes are no longer the bytes
+ * apply read, such as after an edit saved while apply waited at a prompt or installed packages, so
+ * the edit is kept. Apply may already have written other files, so the stop says so and names the
+ * dry run that shows what is left.
+ *
+ * @param {string} path Absolute path of the recipe apply is about to write.
+ * @param {Partial<CliOptions>} applyOptions
+ */
+async function assertRecipeUnchangedSinceRead(path, applyOptions) {
+  const read = applyOptions.recipeRead;
+  if (read === undefined || read.path !== path) return;
+  const now = await readFile(path, "utf8").catch(
+    (/** @type {NodeJS.ErrnoException} */ error) => `(${error.code ?? "unreadable"})`,
+  );
+  if (now === read.text) return;
+  throw new Error(
+    `Calavera stopped before writing ${relative(process.cwd(), path)}, because the file changed after apply read it, and apply does not write over an edit. Your edit is kept. Apply may already have written other files in this run: run ${applyOptions.approvalDryRun ?? "the dry run"} to see what is left, then apply again.`,
+  );
 }
 
 /**
@@ -3323,6 +3438,16 @@ async function resolveManifestChoice(recipe, applyOptions, artifactServices) {
 
   if (choice === "apply-at-ancestor") {
     const ancestorDirectory = dirname(decision.ancestor.manifestPath);
+    // #1566: --tool edits the recipe here, which apply-at-ancestor promises not to write, so it
+    // stops before anything else, in the dry run as well.
+    if (applyOptions.recipeEdit !== undefined) {
+      const { path, added } = applyOptions.recipeEdit;
+      const toolFlags = added.flatMap((id) => ["--tool", id]);
+      const config = applyOptions.config ?? CONFIG_FILE;
+      throw new Error(
+        `apply refused: --tool adds the ${integrationNoun(added)} ${added.join(", ")} to ${relative(directory, path)}, but apply-at-ancestor applies the recipe in ${ancestorDirectory} and writes nothing in ${directory}. Calavera stopped before writing anything. To apply at ${ancestorDirectory}, add ${added.join(", ")} to the recipe's integrations yourself, then run ${calaveraCommand(recipe, config, ["apply"], ["--manifest-choice", "apply-at-ancestor"])}. To apply here instead, run ${calaveraCommand(recipe, config, ["apply"], [...toolFlags, "--manifest-choice", "create-here"])}.`,
+      );
+    }
     // A recipe path given relative to this directory moves with the apply, so nothing is written
     // here.
     const config = pathAtAncestor(chosen, applyOptions.config ?? CONFIG_FILE);
@@ -3847,12 +3972,16 @@ async function applyRecipeHere(
         )
       : []),
   ];
+  // #1566: after `apply --tool`, a recorded value changes only its own member of the recipe's text,
+  // so the person's layout stays; otherwise apply writes the whole recipe in its own format.
   const configText = writesRecipe
-    ? await formatGeneratedText(
-        relative(process.cwd(), configPath),
-        `${JSON.stringify(recipe, null, 2)}\n`,
-        loadFormatter,
-      )
+    ? applyOptions.recipeEdit !== undefined
+      ? withRecordedValues(applyOptions.recipeEdit.text, recipe)
+      : await formatGeneratedText(
+          relative(process.cwd(), configPath),
+          `${JSON.stringify(recipe, null, 2)}\n`,
+          loadFormatter,
+        )
     : undefined;
   const configUnchanged =
     configText !== undefined &&
@@ -3863,6 +3992,10 @@ async function applyRecipeHere(
   // well, before package.json or anything else is written.
   if (configText !== undefined && !configUnchanged) {
     await assertRecipeWriteTarget(configPath, process.cwd());
+  }
+  // #1566: the recipe `apply --tool` adds ids to is checked the same way.
+  if (configText === undefined && applyOptions.recipeEdit !== undefined) {
+    await assertRecipeWriteTarget(applyOptions.recipeEdit.path, process.cwd());
   }
 
   // #1085: the package manager's init command writes package.json in its own key order, so a
@@ -4244,14 +4377,34 @@ async function applyRecipeHere(
     }
   }
 
+  // #1566: the ids `apply --tool` adds go into the recipe's own text. When configText is set, it
+  // already holds them, along with the values the person typed.
+  if (configText === undefined && applyOptions.recipeEdit !== undefined) {
+    const { path, text, added } = applyOptions.recipeEdit;
+    changes.push({
+      type: "update",
+      path: relative(process.cwd(), path),
+      action: "update",
+      ownership: "project",
+      addedIntegrations: added,
+    });
+    if (!applyOptions.dryRun) {
+      await assertRecipeUnchangedSinceRead(path, applyOptions);
+      await writeFile(path, text);
+    }
+  }
+
   if (configText !== undefined) {
     changes.push({
-      type: configUnchanged ? "unchanged" : "write",
       path: relative(process.cwd(), configPath),
-      action: "write",
       ownership: "project",
+      // #1566: the ids `apply --tool` added are part of this write.
+      ...(applyOptions.recipeEdit === undefined
+        ? { type: configUnchanged ? "unchanged" : "write", action: "write" }
+        : { type: "update", action: "update", addedIntegrations: applyOptions.recipeEdit.added }),
     });
     if (!applyOptions.dryRun && !configUnchanged) {
+      await assertRecipeUnchangedSinceRead(configPath, applyOptions);
       await writeFile(configPath, configText);
     }
   }
@@ -8253,6 +8406,7 @@ Options:
   --package-manager    npm, pnpm, yarn, or bun
   --profile            default or minimal; --yes without it uses default
   --tool <id>          Add an integration by id or label; repeatable
+                       With apply: add it to the recipe's integrations, then apply
   --ai-artifact <id>   Add a bundled AI artifact; repeatable
   --tag <channel>      Artifact release channel: latest (default) or next
   --all                Update every selected artifact

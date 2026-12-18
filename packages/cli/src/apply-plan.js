@@ -317,7 +317,7 @@ export function plannedArtifacts(onDisk, expected) {
   }
   if (plan.recipeHash !== expected.recipeHash) {
     throw new Error(
-      `${APPLY_PLAN_PATH} was written by a dry run of a different recipe than the one apply is applying, so Calavera stopped before writing anything, because what apply installs must be what the dry run showed. Possible causes: the recipe was edited after the dry run; in a terminal, the input prompts were answered differently in the dry run and in apply; or apply was given another recipe than the dry run, through a different --config or, in MCP, a recipe other than the dry run's result.recipe. ${remedy}`,
+      `${APPLY_PLAN_PATH} was written by a dry run of a different recipe than the one apply is applying, so Calavera stopped before writing anything, because what apply installs must be what the dry run showed. Possible causes: the recipe was edited after the dry run; apply was given different --tool flags than the dry run, so run the dry run and apply with the same --tool flags; in a terminal, the input prompts were answered differently in the dry run and in apply; or apply was given another recipe than the dry run, through a different --config or, in MCP, a recipe other than the dry run's result.recipe. ${remedy}`,
     );
   }
   if (plan.lockHash !== expected.lockHash) {

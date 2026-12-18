@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { editJson, withoutBom } from "../src/utils/json-edit.js";
+import { appendJsonArray, editJson, withoutBom } from "../src/utils/json-edit.js";
 
 test("a member added to an object written on one line follows the last member, one level in", () => {
   assert.equal(
@@ -92,4 +92,47 @@ test("an edit takes the line ending of the line it is on, not of a stray line el
   );
   // Text on one line gets LF.
   assert.equal(editJson("{}", [{ path: ["a"], value: 1 }]), '{\n  "a": 1\n}');
+});
+
+// Issue #1566: `apply --tool` adds integration ids to a person's recipe. The ids follow the
+// array's last item in the array's own layout, and every other byte stays.
+test("values appended to an array written on one line follow its last item on that line", () => {
+  assert.equal(
+    appendJsonArray('{\n  "a": ["x", "y"],\n  "b": 1\n}\n', ["a"], ["z", "w"]),
+    '{\n  "a": ["x", "y", "z", "w"],\n  "b": 1\n}\n',
+  );
+});
+
+test("values appended to an array with one item per line each get their own line, at the items' indentation and line ending", () => {
+  assert.equal(
+    appendJsonArray('{\r\n\t"a": [\r\n\t\t"x"\r\n\t]\r\n}\r\n', ["a"], ["y"]),
+    '{\r\n\t"a": [\r\n\t\t"x",\r\n\t\t"y"\r\n\t]\r\n}\r\n',
+  );
+});
+
+test("values appended to an empty or missing array become its items, in the file's indentation", () => {
+  assert.equal(
+    appendJsonArray('{\n    "a": []\n}\n', ["a"], ["x"]),
+    '{\n    "a": [\n        "x"\n    ]\n}\n',
+  );
+  assert.equal(
+    appendJsonArray('{\n  "b": 1\n}\n', ["a"], ["x"]),
+    '{\n  "b": 1,\n  "a": [\n    "x"\n  ]\n}\n',
+  );
+});
+
+test("appending no values changes nothing, even where the array is missing", () => {
+  for (const text of ['{ "a": ["x"] }', '{ "b": 1 }']) {
+    assert.equal(appendJsonArray(text, ["a"], []), text);
+  }
+});
+
+test("appending to a member that is not an array is refused, naming its path", () => {
+  assert.throws(() => appendJsonArray('{ "a": { "b": 1 } }', ["a", "b"], ["x"]), {
+    message: "The JSON at a.b is not an array.",
+  });
+});
+
+test("a byte order mark stays in front when values are appended", () => {
+  assert.equal(appendJsonArray('\uFEFF{ "a": ["x"] }', ["a"], ["y"]), '\uFEFF{ "a": ["x", "y"] }');
 });
