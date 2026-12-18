@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
@@ -21,7 +21,7 @@ import {
 } from "../../../apps/composer/recipe-builder.js";
 import { aiArtifactOutputPaths } from "../src/ai/artifacts.js";
 import { packageCopyHash } from "../src/package-copies.js";
-import { writeVitePlusFormatter } from "./vite-plus-fixtures.mjs";
+import { releaseFixturePath, writeVitePlusFormatter } from "./vite-plus-fixtures.mjs";
 import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { callMcpTool } from "../src/mcp.js";
 import { aiArtifactRecipeItems, buildRecipe, validateRecipe } from "../src/recipe.js";
@@ -41,6 +41,9 @@ const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const packedRegistryPreload = fileURLToPath(
   new URL("../fixtures/packed-registry/register.mjs", import.meta.url),
 );
+// This repository's Oxlint and its type-aware linter, which stand in for `vp lint` (#1413).
+const oxlintBin = fileURLToPath(new URL("../bin/oxlint", import.meta.resolve("oxlint")));
+const tsgolintBin = fileURLToPath(import.meta.resolve("oxlint-tsgolint/bin/tsgolint.js"));
 
 /** @type {string} */
 let workRoot;
@@ -430,6 +433,42 @@ test("a first apply in a Vite+ project with non-default formatter settings write
       assert.equal(after[path], before[path], `the second apply changed ${path}`);
     }
   }
+});
+
+// #1413: `vp check` lints every file Calavera vendors, and `vp create` turns on type-aware linting
+// with type checking. `.calavera/` and `.agents/` start with a dot, so the project's tsconfig.json
+// does not include them, and Oxlint checks each TypeScript file there on its own, without Node.js
+// types. A packed artifact must therefore ship no file that fails that check, whatever the project
+// installs. This repository's Oxlint stands in for `vp lint`, with the options the committed
+// `vp create` fixtures set.
+test("every packed artifact, installed in a vp create project, passes the type-aware lint that vp check runs", async () => {
+  for (const name of /** @type {const} */ (["application", "library"])) {
+    const config = await readFile(join(releaseFixturePath(name), "vite.config.ts"), "utf8");
+    assert.match(config, /typeAware: true/, `${name} turns on type-aware linting`);
+    assert.match(config, /typeCheck: true/, `${name} turns on type checking`);
+  }
+  const ids = [...packedArtifacts.keys()];
+  await installInFixture("type-aware-lint", ids);
+  const projectDirectory = join(workRoot, "projects", "type-aware-lint");
+  await cp(
+    join(releaseFixturePath("application"), "tsconfig.json"),
+    join(projectDirectory, "tsconfig.json"),
+  );
+  // `vp lint` finds the type-aware linter in the project's dependencies, which this project does
+  // not have, so the path to this repository's copy is passed the way Oxlint reads it.
+  const result = await execFileAsync(
+    process.execPath,
+    [oxlintBin, "--type-aware", "--type-check", "--deny-warnings", ".calavera/packages", ".agents"],
+    {
+      cwd: projectDirectory,
+      env: { ...process.env, OXLINT_TSGOLINT_PATH: tsgolintBin },
+    },
+  ).catch((/** @type {{ code: number, stdout: string }} */ error) => error);
+  assert.equal(
+    "code" in result ? result.code : 0,
+    0,
+    `Oxlint reported problems in the vendored files:\n${result.stdout}`,
+  );
 });
 
 test("a first apply of a Composer-built recipe with artifacts installs them through the MCP tools", async () => {
