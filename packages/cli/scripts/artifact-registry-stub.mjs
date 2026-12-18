@@ -1,5 +1,7 @@
 // A registry stand-in for tests that apply artifacts which are not locked yet. It serves the
-// workspace payload of each artifact, so a test installs exactly what this repository ships.
+// workspace payload of each artifact, so a test installs what this repository ships. The payload
+// folder also holds files a package's `files` list leaves out of the published tarball, such as
+// each hook's `hook.mts` (#1413), so this stand-in serves those too.
 import assert from "node:assert/strict";
 import { cp, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";

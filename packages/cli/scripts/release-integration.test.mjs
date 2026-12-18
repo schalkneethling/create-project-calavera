@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
@@ -436,11 +436,12 @@ test("a first apply in a Vite+ project with non-default formatter settings write
 });
 
 // #1413: `vp check` lints every file Calavera vendors, and `vp create` turns on type-aware linting
-// with type checking. `.calavera/` and `.agents/` start with a dot, so the project's tsconfig.json
-// does not include them, and Oxlint checks each TypeScript file there on its own, without Node.js
-// types. A packed artifact must therefore ship no file that fails that check, whatever the project
-// installs. This repository's Oxlint stands in for `vp lint`, with the options the committed
-// `vp create` fixtures set.
+// with type checking. `.calavera/` and `.agents/` start with a dot, so no tsconfig.json includes
+// them, whatever it says, and Oxlint checks each TypeScript file there on its own, with default
+// compiler settings and without Node.js types. A packed artifact must therefore ship no file that
+// fails that check. This repository's Oxlint stands in for `vp lint`, with the two options the
+// committed `vp create` fixtures set and Oxlint's default rules; it does not load a project's own
+// rules, such as the vite-plus plugin's.
 test("every packed artifact, installed in a vp create project, passes the type-aware lint that vp check runs", async () => {
   for (const name of /** @type {const} */ (["application", "library"])) {
     const config = await readFile(join(releaseFixturePath(name), "vite.config.ts"), "utf8");
@@ -450,10 +451,6 @@ test("every packed artifact, installed in a vp create project, passes the type-a
   const ids = [...packedArtifacts.keys()];
   await installInFixture("type-aware-lint", ids);
   const projectDirectory = join(workRoot, "projects", "type-aware-lint");
-  await cp(
-    join(releaseFixturePath("application"), "tsconfig.json"),
-    join(projectDirectory, "tsconfig.json"),
-  );
   // `vp lint` finds the type-aware linter in the project's dependencies, which this project does
   // not have, so the path to this repository's copy is passed the way Oxlint reads it.
   const result = await execFileAsync(
