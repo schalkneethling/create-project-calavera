@@ -210,6 +210,21 @@ test("the formatter's inputs change with vite.config.ts and .editorconfig, and n
   assert.notEqual(await copies.inputs(), second);
 });
 
+// #1572: an apply that writes .editorconfig records the fingerprint of the inputs it leaves, so a
+// planned .editorconfig must give the fingerprint that the same file on disk gives.
+test("the formatter's inputs with a planned .editorconfig equal the inputs once that file is written", async () => {
+  await using fixture = await project();
+  const copies = /** @type {NonNullable<typeof fixture.formatter.copies>} */ (
+    fixture.formatter.copies
+  );
+  const text = "root = true\n\n[*]\nindent_size = 2\n";
+  const planned = await copies.inputs({ editorConfig: text });
+  assert.notEqual(planned, await copies.inputs());
+  await writeFile(join(fixture.root, ".editorconfig"), text);
+  assert.equal(await copies.inputs(), planned);
+  assert.equal(await copies.inputs({ editorConfig: text }), planned);
+});
+
 test("the formatter's inputs change with an .editorconfig in a folder above the project, and not when the project moves", async () => {
   await using outer = await mkdtempDisposable(join(tmpdir(), "calavera-package-copies-outer-"));
   const parent = await realpath(outer.path);

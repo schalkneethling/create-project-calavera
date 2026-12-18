@@ -4298,15 +4298,22 @@ async function applyRecipeHere(
       // #1408: the filters apply added to .coderabbit.yaml, recorded where apply plans the file.
       aiResult.codeRabbitFilters,
     );
-    // ADR-0029, Decision 5: what the next apply compares the copies with, in a Vite+ project.
+    // ADR-0029, Decision 5: what the next apply compares the copies with, in a Vite+ project. The
+    // fingerprint describes the formatter's inputs as this apply leaves them: apply writes each
+    // managed file's planned text or stops before writing, so a planned .editorconfig counts in
+    // place of the file on disk, which apply has not written yet (#1572).
+    const plannedEditorConfig = managedFilePlans.find(
+      ({ path }) => path === ".editorconfig",
+    )?.contents;
+    const formatterInputs =
+      plannedEditorConfig === undefined || artifactPlan.copies.formatterInputs === undefined
+        ? artifactPlan.copies.formatterInputs
+        : await (await loadFormatter()).copies?.inputs({ editorConfig: plannedEditorConfig });
     nextState = withPackageCopies(
       nextState,
-      artifactPlan.copies.formatterInputs === undefined
+      formatterInputs === undefined
         ? undefined
-        : {
-            formatterInputs: artifactPlan.copies.formatterInputs,
-            copies: artifactPlan.copies.records,
-          },
+        : { formatterInputs, copies: artifactPlan.copies.records },
     );
     stateText = await formatStateText(withCreatedPackageJSON(nextState, undefined), loadFormatter);
     // #1085: the install that follows can change package.json, so the record that Calavera

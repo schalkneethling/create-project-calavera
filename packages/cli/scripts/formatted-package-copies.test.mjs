@@ -387,6 +387,31 @@ test("Given byte-exact copies from an earlier release in a Vite+ project, when a
   });
 });
 
+// #1572: `.editorconfig` is one of the formatter's inputs, and an apply that selects the editorconfig
+// integration writes it. The state must record the fingerprint of the inputs as that apply leaves
+// them, not as they were before it wrote `.editorconfig`, or the next apply finds the fingerprint
+// changed, runs the check again, and rewrites the state.
+test("Given a Vite+ project whose recipe selects editorconfig, when apply writes .editorconfig and installs a skill, then the next apply skips the copy check and changes no file", async () => {
+  await inProject({ settings: {} }, async (root) => {
+    const withEditorConfig = { ...recipe, integrations: ["editorconfig"] };
+    await applyRecipeObject(withEditorConfig, applyOptions, packedRegistry());
+    assert.match(await readFile(".editorconfig", "utf8"), /^root = true\n/);
+
+    // A vp whose check fails shows whether apply runs the check, as in the case above.
+    await writeFile(
+      "node_modules/vite-plus/bin/vp",
+      (await readFile("node_modules/vite-plus/bin/vp", "utf8")).replace(
+        'if (command !== "fmt") {',
+        'if (args.includes("--list-different")) {\n  console.error("vp stub: the check ran");\n  process.exit(3);\n}\nif (command !== "fmt") {',
+      ),
+    );
+    const before = await snapshotDirectory(root);
+    const again = await applyRecipeObject(withEditorConfig, applyOptions, packedRegistry());
+    assert.deepEqual(again.packageCopies, []);
+    assert.deepEqual(await snapshotDirectory(root), before);
+  });
+});
+
 test("Given a lock whose payload hash a merge changed and a copy that no longer matches it, when apply runs without a plan, then it rebuilds the copy from the artifact cache in the formatter's shape and records the new hash, naming the one it replaces", async () => {
   await inProject({}, async () => {
     await applyRecipeObject(recipe, applyOptions, packedRegistry());
