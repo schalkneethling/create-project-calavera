@@ -37,7 +37,7 @@ const VITE_HOOK_NAMES = new Set(
  * @property {string | null} [qualityScript] Written by releases 7.0.0 to 7.0.1: the value apply last wrote to the package.json `quality` script, or null. Apply reads it once, to convert it into a `quality` entry of `packageScripts`, and no longer writes it (ADR-0025, Decisions 2 and 3).
  *
  * @typedef {object} PackageCopiesRecord
- * @property {string} formatterInputs The fingerprint of the formatter's inputs when apply last checked the copies: the vite-plus version and the bytes of the Vite config and `.editorconfig`.
+ * @property {string} formatterInputs The fingerprint of the formatter's inputs as apply leaves them: the vite-plus version and the bytes of the Vite config and `.editorconfig`, counting an `.editorconfig` that apply writes in the same run (#1572).
  * @property {PackageCopyRecord[]} copies Each copy apply checked or wrote, with the hash of the whole copy as apply left it.
  *
  * @typedef {object} PackageCopyRecord
