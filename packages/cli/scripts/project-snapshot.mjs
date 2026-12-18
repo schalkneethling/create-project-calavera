@@ -109,7 +109,8 @@ export async function payloadOnlyCopyHash(id) {
     join(copy.path, artifact.payload),
     { recursive: true },
   );
-  return packageCopyHash(copy.path);
+  // `await` keeps the folder until the hash has read every file (#1574).
+  return await packageCopyHash(copy.path);
 }
 
 /**
