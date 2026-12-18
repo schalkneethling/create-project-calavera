@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import test, { after, afterEach } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -130,6 +130,90 @@ test("verified extraction rejects a tarball that fails npm integrity", async (t)
         isolatedNpm(directory),
       ),
     /integrity|checksum/i,
+  );
+});
+
+/**
+ * The resolution of `packed` at `resolved`, through the npm cache in `cache`.
+ * @param {{ version: string, integrity: string }} packed
+ * @param {string} resolved
+ * @param {string} cache
+ * @param {boolean} offline
+ */
+function cachedResolution(packed, resolved, cache, offline) {
+  return {
+    artifact,
+    packageName: artifact.packageName,
+    version: packed.version,
+    resolved,
+    integrity: packed.integrity,
+    tag: "latest",
+    cache,
+    offline,
+  };
+}
+
+/**
+ * The file in the npm cache `cache` that holds the content whose sha512 integrity is `integrity`,
+ * where cacache stores it: content-v2/sha512/, then the hex digest split after 2 and 4 characters.
+ * @param {string} cache
+ * @param {string} integrity
+ */
+function cachedContentPath(cache, integrity) {
+  const hex = Buffer.from(integrity.slice("sha512-".length), "base64").toString("hex");
+  return join(cache, "content-v2", "sha512", hex.slice(0, 2), hex.slice(2, 4), hex.slice(4));
+}
+
+// #1561: pacote discards cached bytes that fail the integrity and then reports ENOTCACHED for its
+// offline download, which hides the cause. The offline extraction checks the cached content
+// first, so the person sees EINTEGRITY, and the cache keeps the bytes for them to inspect.
+test("offline extraction reports EINTEGRITY, with the cause, when the cache holds other bytes under the locked integrity", async (t) => {
+  const directory = await temporaryDirectory("calavera-registry-cached-integrity-");
+  const packed = await packFixture(directory);
+  const resolved = await servedTarballUrl(packed, t);
+  const cache = join(directory, "cache");
+  await extractArtifactPackage(
+    cachedResolution(packed, resolved, cache, false),
+    join(directory, "online"),
+    "2.2.0",
+    isolatedNpm(directory),
+  );
+  const content = cachedContentPath(cache, packed.integrity);
+  await chmod(content, 0o644);
+  await writeFile(content, "other bytes");
+
+  await assert.rejects(
+    extractArtifactPackage(
+      cachedResolution(packed, resolved, cache, true),
+      join(directory, "offline"),
+      "2.2.0",
+      isolatedNpm(directory),
+    ),
+    (/** @type {Error & { code?: string, cause?: { code?: string } }} */ error) => {
+      assert.equal(error.code, "EINTEGRITY");
+      assert.equal(error.cause?.code, "EINTEGRITY");
+      assert.ok(error.message.includes(`${artifact.packageName}@${packed.version}`), error.message);
+      assert.ok(error.message.includes(cache), error.message);
+      return true;
+    },
+  );
+  assert.equal(await readFile(content, "utf8"), "other bytes", "the cache lost the bytes");
+  await assert.rejects(readdir(join(directory, "offline")), { code: "ENOENT" });
+});
+
+test("offline extraction still reports ENOTCACHED when the cache does not hold the package", async (t) => {
+  const directory = await temporaryDirectory("calavera-registry-not-cached-");
+  const packed = await packFixture(directory);
+  const resolved = await servedTarballUrl(packed, t);
+
+  await assert.rejects(
+    extractArtifactPackage(
+      cachedResolution(packed, resolved, join(directory, "cache"), true),
+      join(directory, "offline"),
+      "2.2.0",
+      isolatedNpm(directory),
+    ),
+    { code: "ENOTCACHED" },
   );
 });
 
