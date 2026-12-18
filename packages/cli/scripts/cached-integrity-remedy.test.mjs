@@ -32,7 +32,7 @@ const tamperedCache = {
 };
 
 for (const dryRun of [true, false]) {
-  test(`Given a cache with other bytes under the locked integrity, when ${dryRun ? "a dry run" : "apply"} rebuilds the locked package, then it stops with EINTEGRITY, names the project's cache, and names artifacts install as the remedy`, async () => {
+  test(`Given a cache with other bytes under the locked integrity, when ${dryRun ? "a dry run" : "apply"} rebuilds the locked package, then it stops with EINTEGRITY, names the project's cache, and leads its remedy with artifacts install`, async () => {
     const previous = process.cwd();
     await using project = await mkdtempDisposable(join(tmpdir(), "calavera-cached-integrity-"));
     await using temporaryRoot = await mkdtempDisposable(join(tmpdir(), "calavera-rebuild-"));
@@ -44,7 +44,12 @@ for (const dryRun of [true, false]) {
           assert.equal(error.code, "EINTEGRITY");
           assert.equal(error.cause?.code, "EINTEGRITY");
           assert.ok(error.message.includes(`${entry.id} ${entry.version}`), error.message);
-          assert.ok(error.message.includes(`Remove ${CACHE_PATH}`), error.message);
+          // artifacts install alone recovers, so it comes first, and removing the whole cache,
+          // with every other package and the evidence, is only the fallback.
+          const install = error.message.indexOf("Run create-project-calavera artifacts install");
+          const removal = error.message.indexOf(`remove ${CACHE_PATH}`);
+          assert.ok(install !== -1, error.message);
+          assert.ok(removal > install, error.message);
           assert.ok(
             error.message.includes("create-project-calavera artifacts install"),
             error.message,
