@@ -36,12 +36,20 @@ import { FormatterFailure } from "./formatter-failure.js";
 
 /**
  * @typedef {object} PackageCopyFormatting
- * @property {() => Promise<string>} inputs A fingerprint of the formatter's inputs: the installed
- *   vite-plus version and the bytes of the project's Vite config and `.editorconfig` (ADR-0029,
- *   Decision 5). It changes when one of them changes.
+ * @property {(planned?: PlannedFormatterInputs) => Promise<string>} inputs A fingerprint of the
+ *   formatter's inputs: the installed vite-plus version and the bytes of the project's Vite config
+ *   and `.editorconfig` (ADR-0029, Decision 5). It changes when one of them changes. `planned`
+ *   names the bytes a run will leave in place of the ones on disk, so the fingerprint it records
+ *   describes the project after the run (#1572).
  * @property {(paths: string[]) => Promise<string[]>} outOfShape The files among `paths`, which are
  *   relative to the project root and exist there, that `vp fmt` would change, from one
  *   `vp fmt --list-different` run that reads each file at its path.
+ */
+
+/**
+ * @typedef {object} PlannedFormatterInputs
+ * @property {string} [editorConfig] The text of the project root's `.editorconfig` after the run,
+ *   when the run writes that file.
  */
 
 /**
@@ -145,7 +153,7 @@ export async function loadProjectFormatter(
       return result.stdout;
     },
     copies: {
-      inputs: () => formatterInputs(projectDirectory, manifest.version),
+      inputs: (planned) => formatterInputs(projectDirectory, manifest.version, planned),
       async outOfShape(paths) {
         if (paths.length === 0) return [];
         // --list-different prints the path of each file vp fmt would change, one per line, as it
@@ -204,8 +212,9 @@ const VITE_CONFIG_NAMES = [
  *
  * @param {string} projectDirectory
  * @param {string} vitePlusVersion
+ * @param {PlannedFormatterInputs} [planned] Bytes the run leaves in place of the ones on disk.
  */
-async function formatterInputs(projectDirectory, vitePlusVersion) {
+async function formatterInputs(projectDirectory, vitePlusVersion, planned = {}) {
   const hash = createHash("sha256").update(`vite-plus ${vitePlusVersion}\0`);
   /** @param {string} path @param {string} label */
   const add = async (path, label) => {
@@ -221,7 +230,12 @@ async function formatterInputs(projectDirectory, vitePlusVersion) {
   // fingerprint does not change when the project moves.
   let folder = resolve(projectDirectory);
   for (let level = 0; ; level += 1) {
-    await add(join(folder, ".editorconfig"), `${"../".repeat(level)}.editorconfig`);
+    const label = `${"../".repeat(level)}.editorconfig`;
+    if (level === 0 && planned.editorConfig !== undefined) {
+      hash.update(`${label}\0`).update(planned.editorConfig).update("\0");
+    } else {
+      await add(join(folder, ".editorconfig"), label);
+    }
     const parent = dirname(folder);
     if (parent === folder) break;
     folder = parent;

@@ -387,6 +387,85 @@ test("Given byte-exact copies from an earlier release in a Vite+ project, when a
   });
 });
 
+// #1572: `.editorconfig` is one of the formatter's inputs, and an apply that selects the editorconfig
+// integration writes it. The state must record the fingerprint of the inputs as that apply leaves
+// them, not as they were before it wrote `.editorconfig`, or the next apply finds the fingerprint
+// changed, runs the check again, and rewrites the state.
+
+/** Makes the stand-in's `vp fmt --list-different` fail, so an apply that runs the copy check stops. */
+async function failCopyCheck() {
+  await writeFile(
+    "node_modules/vite-plus/bin/vp",
+    (await readFile("node_modules/vite-plus/bin/vp", "utf8")).replace(
+      'if (command !== "fmt") {',
+      'if (args.includes("--list-different")) {\n  console.error("vp stub: the check ran");\n  process.exit(3);\n}\nif (command !== "fmt") {',
+    ),
+  );
+}
+
+/**
+ * Asserts that one more apply of `selected` skips the copy check and changes no file under `root`.
+ *
+ * @param {string} root
+ * @param {object} selected
+ */
+async function assertNextApplyChangesNothing(root, selected) {
+  await failCopyCheck();
+  const before = await snapshotDirectory(root);
+  const again = await applyRecipeObject(selected, applyOptions, packedRegistry());
+  assert.deepEqual(again.packageCopies, []);
+  assert.deepEqual(await snapshotDirectory(root), before);
+}
+
+test("Given a Vite+ project whose recipe selects editorconfig, when apply writes .editorconfig and installs a skill, then the next apply skips the copy check and changes no file", async () => {
+  await inProject({ settings: {} }, async (root) => {
+    const withEditorConfig = { ...recipe, integrations: ["editorconfig"] };
+    await applyRecipeObject(withEditorConfig, applyOptions, packedRegistry());
+    assert.match(await readFile(".editorconfig", "utf8"), /^root = true\n/);
+
+    await assertNextApplyChangesNothing(root, withEditorConfig);
+  });
+});
+
+// A run that plans a managed file but no .editorconfig records the fingerprint of the files on
+// disk: no other managed file's text may stand in for .editorconfig.
+test("Given a Vite+ project whose recipe plans knip.json and no .editorconfig, when apply installs a skill, then the next apply skips the copy check and changes no file", async () => {
+  await inProject({ settings: {} }, async (root) => {
+    const withKnip = { ...recipe, integrations: ["knip"] };
+    await applyRecipeObject(withKnip, applyOptions, packedRegistry());
+    assert.ok(await readFile("knip.json", "utf8"));
+
+    await assertNextApplyChangesNothing(root, withKnip);
+  });
+});
+
+// The fingerprint counts the planned .editorconfig, which is right only if apply leaves exactly that
+// text. When the person edited the file, apply writes it only with --reown-managed-file, through the
+// dry run that approves it.
+test("Given an edited .editorconfig, when the dry run and apply reown it, then the dry run writes only the plan, apply restores Calavera's text, and the next apply skips the copy check and changes no file", async () => {
+  await inProject({ settings: {} }, async (root) => {
+    const withEditorConfig = { ...recipe, integrations: ["knip", "editorconfig"] };
+    await applyRecipeObject(withEditorConfig, applyOptions, packedRegistry());
+    const written = await readFile(".editorconfig", "utf8");
+    // A comment changes the file's bytes, and so the fingerprint, but no setting Oxfmt reads.
+    await writeFile(".editorconfig", `${written}# edited\n`);
+
+    const reown = { ...applyOptions, reownManagedFiles: [".editorconfig"] };
+    const beforeDryRun = await snapshotDirectory(root);
+    await applyRecipeObject(withEditorConfig, { ...reown, dryRun: true }, packedRegistry());
+    const afterDryRun = await snapshotDirectory(root);
+    for (const path of Object.keys({ ...beforeDryRun, ...afterDryRun })) {
+      if (path.endsWith(".calavera/apply-plan.json")) continue;
+      assert.equal(afterDryRun[path], beforeDryRun[path], `the dry run changed ${path}`);
+    }
+
+    await applyRecipeObject(withEditorConfig, reown, packedRegistry());
+    assert.equal(await readFile(".editorconfig", "utf8"), written);
+
+    await assertNextApplyChangesNothing(root, withEditorConfig);
+  });
+});
+
 test("Given a lock whose payload hash a merge changed and a copy that no longer matches it, when apply runs without a plan, then it rebuilds the copy from the artifact cache in the formatter's shape and records the new hash, naming the one it replaces", async () => {
   await inProject({}, async () => {
     await applyRecipeObject(recipe, applyOptions, packedRegistry());
