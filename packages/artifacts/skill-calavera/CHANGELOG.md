@@ -1,5 +1,12 @@
 # @schalkneethling/calavera-skill-calavera
 
+## 0.3.1
+
+### Patch Changes
+
+- 3378b40: The Calavera skill tells an agent to tell the user when an integration's `status` is `experimental`, and to show every note with the integration, with `bombadil` and its `test:explore` script as the example (#1498).
+- 578b2f9: The Calavera skill tells an agent to suggest `fast-check` when the user wants property-based tests, to show its notes, and not to ask which test runner the project uses, because one package serves Vitest and `node:test` alike (#1504).
+
 ## 0.3.0
 
 ### Minor Changes
