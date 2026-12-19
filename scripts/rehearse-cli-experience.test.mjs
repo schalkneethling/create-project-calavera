@@ -40,6 +40,7 @@ import {
 import {
   APP_FIXTURE,
   assertDryRunWroteOnlyPlan,
+  assertPlannedCopiesWritten,
   assertSamePlan,
   cacheIgnoreProblem,
   cliExperienceChecks,
@@ -58,6 +59,7 @@ import {
   tapCounts,
 } from "./rehearsal-checks.mjs";
 import { isolatedGitEnv } from "../packages/cli/scripts/git-isolation.mjs";
+import { packageCopyHash } from "../packages/cli/src/package-copies.js";
 import {
   APPLY_PLAN_PATH,
   expectedApplyPlan,
@@ -1462,7 +1464,13 @@ const PLAN_ARTIFACT = {
   integrity: "sha512-planned",
   filesAlreadyMatch: false,
 };
-const PLAN_REPORT = { recipe: PLAN_RECIPE, autoInstalledArtifacts: [PLAN_ARTIFACT] };
+// ADR-0029, Decision 6: the plan also records the hash of each package copy the dry run computed.
+const PLAN_COPY = { id: "skill-release-with-confidence", version: "1.2.0", hash: "sha256-copy" };
+const PLAN_REPORT = {
+  recipe: PLAN_RECIPE,
+  autoInstalledArtifacts: [PLAN_ARTIFACT],
+  packageCopies: [{ ...PLAN_COPY, path: ".calavera/packages/skill-release-with-confidence/1.2.0" }],
+};
 
 /**
  * A project with a `.calavera/` folder, optionally holding `lock` as its artifact lock, the
@@ -1484,7 +1492,13 @@ async function planFixture(lock) {
 
 test("an apply dry run passes when it writes only a plan that holds what its report lists (#1470)", async () => {
   const unlocked = await planFixture();
-  await unlocked.writePlan(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }));
+  await unlocked.writePlan(
+    expectedApplyPlan({
+      recipe: PLAN_RECIPE,
+      artifacts: [PLAN_ARTIFACT],
+      packageCopies: [PLAN_COPY],
+    }),
+  );
   await assertDryRunWroteOnlyPlan(unlocked.project, unlocked.before, PLAN_REPORT, "dry run");
 
   // After an apply, the lock holds the artifact, so the plan records the lock's digest and no
@@ -1495,14 +1509,20 @@ test("an apply dry run passes when it writes only a plan that holds what its rep
   await assertDryRunWroteOnlyPlan(
     locked.project,
     locked.before,
-    { recipe: PLAN_RECIPE, autoInstalledArtifacts: [] },
+    { recipe: PLAN_RECIPE, autoInstalledArtifacts: [], packageCopies: [] },
     "dry run",
   );
 });
 
 test("an apply dry run fails when it changes a file other than the plan, and names it (#1470)", async () => {
   const fixture = await planFixture();
-  await fixture.writePlan(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }));
+  await fixture.writePlan(
+    expectedApplyPlan({
+      recipe: PLAN_RECIPE,
+      artifacts: [PLAN_ARTIFACT],
+      packageCopies: [PLAN_COPY],
+    }),
+  );
   await writeFile(join(fixture.project, "package.json"), '{ "scripts": {} }\n');
   await assertCheckFails(
     assertDryRunWroteOnlyPlan(fixture.project, fixture.before, PLAN_REPORT, "dry run"),
@@ -1526,6 +1546,7 @@ test("an apply dry run fails when its plan differs from what its report lists (#
     expectedApplyPlan({
       recipe: PLAN_RECIPE,
       artifacts: [{ ...PLAN_ARTIFACT, version: "1.1.0" }],
+      packageCopies: [PLAN_COPY],
     }),
   );
   await assertCheckFails(
@@ -1534,13 +1555,141 @@ test("an apply dry run fails when its plan differs from what its report lists (#
     /^\.calavera\/apply-plan\.json differs in artifacts\. It holds:\n[\s\S]*"version": "1\.1\.0"[\s\S]*\nThe report and the lock describe:\n[\s\S]*"version": "1\.2\.0"/,
   );
   // A plan for another recipe fails the same way.
-  await fixture.writePlan(expectedApplyPlan({ recipe: { ai: [] }, artifacts: [PLAN_ARTIFACT] }));
+  await fixture.writePlan(
+    expectedApplyPlan({
+      recipe: { ai: [] },
+      artifacts: [PLAN_ARTIFACT],
+      packageCopies: [PLAN_COPY],
+    }),
+  );
   await assertCheckFails(
     assertDryRunWroteOnlyPlan(fixture.project, fixture.before, PLAN_REPORT, "dry run"),
     /^a dry run to change only \.calavera\/apply-plan\.json/,
     new RegExp(
       `^\\.calavera\\/apply-plan\\.json differs in recipeHash\\. [\\s\\S]*\\nThe report and the lock describe:\\n[\\s\\S]*"recipeHash": "${RegExp.escape(expectedApplyPlan({ recipe: PLAN_RECIPE }).recipeHash)}"`,
     ),
+  );
+});
+
+test("an apply dry run fails when its plan's package copies differ from what its report lists (#1582)", async () => {
+  const fixture = await planFixture();
+  await fixture.writePlan(
+    expectedApplyPlan({
+      recipe: PLAN_RECIPE,
+      artifacts: [PLAN_ARTIFACT],
+      packageCopies: [{ ...PLAN_COPY, hash: "sha256-other" }],
+    }),
+  );
+  await assertCheckFails(
+    assertDryRunWroteOnlyPlan(fixture.project, fixture.before, PLAN_REPORT, "dry run"),
+    /^a dry run to change only \.calavera\/apply-plan\.json/,
+    /^\.calavera\/apply-plan\.json differs in packageCopies\. It holds:\n[\s\S]*"hash": "sha256-other"[\s\S]*\nThe report and the lock describe:\n[\s\S]*"hash": "sha256-copy"/,
+  );
+  // A plan that leaves the copies out fails the same way.
+  await fixture.writePlan(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }));
+  await assertCheckFails(
+    assertDryRunWroteOnlyPlan(fixture.project, fixture.before, PLAN_REPORT, "dry run"),
+    /^a dry run to change only \.calavera\/apply-plan\.json/,
+    /^\.calavera\/apply-plan\.json differs in packageCopies\./,
+  );
+});
+
+test("an apply dry run fails when its JSON report lists no package copies (#1582)", async () => {
+  const fixture = await planFixture();
+  await fixture.writePlan(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }));
+  await assertCheckFails(
+    assertDryRunWroteOnlyPlan(
+      fixture.project,
+      fixture.before,
+      { recipe: PLAN_RECIPE, autoInstalledArtifacts: [PLAN_ARTIFACT] },
+      "dry run",
+    ),
+    /^the JSON report to list the package copies the dry run planned$/,
+    /^no packageCopies$/,
+  );
+});
+
+test("an apply dry run fails when an artifact it installs has no package copy, even when plan and report agree (#1582)", async () => {
+  // A dry run that dropped the copy from both would otherwise pass, because the plan is compared
+  // with the report.
+  const fixture = await planFixture();
+  await fixture.writePlan(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }));
+  await assertCheckFails(
+    assertDryRunWroteOnlyPlan(
+      fixture.project,
+      fixture.before,
+      { ...PLAN_REPORT, packageCopies: [] },
+      "dry run",
+    ),
+    /^a package copy in the plan for every artifact the dry run installs \(ADR-0029\)$/,
+    /^none for skill-release-with-confidence 1\.2\.0$/,
+  );
+});
+
+test("the copies apply writes must be the ones the dry run's plan recorded, with its hashes (#1582)", async () => {
+  const project = await mkdtemp(join(scratch, "planned-copies-"));
+  const before = await snapshotDirectory(project);
+  const packages = join(project, ".calavera", "packages");
+  const copy = join(packages, PLAN_COPY.id, PLAN_COPY.version);
+  await mkdir(join(copy, "payload"), { recursive: true });
+  await writeFile(join(copy, "package.json"), '{ "name": "skill" }\n');
+  await writeFile(join(copy, "payload", "SKILL.md"), "# Skill\n");
+  // The CLI's own hash of a whole copy, computed apart from the dry run.
+  const hash = await packageCopyHash(copy);
+  const plan = (
+    /** @type {{ hash?: string, copies?: unknown }} */ { hash: planned = hash, copies } = {},
+  ) =>
+    JSON.stringify({
+      ...expectedApplyPlan({
+        recipe: PLAN_RECIPE,
+        artifacts: [PLAN_ARTIFACT],
+        packageCopies: [{ ...PLAN_COPY, hash: planned }],
+      }),
+      ...(copies === undefined ? {} : { packageCopies: copies }),
+    });
+  const expected =
+    /^the package copies apply wrote to be the ones the dry run's plan recorded, with its hashes \(ADR-0029\)$/;
+
+  await assertPlannedCopiesWritten(project, plan(), before, "apply");
+  await assertCheckFails(
+    assertPlannedCopiesWritten(project, plan({ hash: "sha256-copy" }), before, "apply"),
+    expected,
+    new RegExp(
+      `^skill-release-with-confidence 1\\.2\\.0: planned sha256-copy, wrote ${RegExp.escape(hash)}$`,
+    ),
+  );
+  // A plan without copies, or one that leaves out an artifact's copy, fails too.
+  await assertCheckFails(
+    assertPlannedCopiesWritten(project, plan({ copies: null }), before, "apply"),
+    expected,
+    /^the plan lists no packageCopies$/,
+  );
+  await assertCheckFails(
+    assertPlannedCopiesWritten(project, plan({ copies: [] }), before, "apply"),
+    expected,
+    /^skill-release-with-confidence 1\.2\.0: installed without a planned copy\nskill-release-with-confidence 1\.2\.0: written but not planned$/,
+  );
+  // A copy apply wrote that the plan does not list fails, but one that was there before does not.
+  const extra = join(packages, "skill-other", "0.1.0");
+  await mkdir(extra, { recursive: true });
+  await assertCheckFails(
+    assertPlannedCopiesWritten(project, plan(), before, "apply"),
+    expected,
+    /^skill-other 0\.1\.0: written but not planned$/,
+  );
+  await assertPlannedCopiesWritten(project, plan(), await snapshotDirectory(project), "apply");
+  await rm(join(packages, "skill-other"), { recursive: true });
+  await rm(copy, { recursive: true });
+  await assertCheckFails(
+    assertPlannedCopiesWritten(project, plan(), before, "apply"),
+    expected,
+    /^skill-release-with-confidence 1\.2\.0: planned sha256-.+, wrote no copy$/,
+  );
+  // No plan to compare with is a failure, not a pass.
+  await assertCheckFails(
+    assertPlannedCopiesWritten(project, null, before, "apply"),
+    expected,
+    /^the --json dry run wrote no plan$/,
   );
 });
 
@@ -1551,7 +1700,7 @@ test("an apply dry run fails when its JSON report has no recipe to check the pla
     assertDryRunWroteOnlyPlan(
       fixture.project,
       fixture.before,
-      { autoInstalledArtifacts: [] },
+      { autoInstalledArtifacts: [], packageCopies: [] },
       "dry run",
     ),
     /^the JSON report to include the recipe the dry run planned$/,
@@ -1563,7 +1712,13 @@ test("apply-dry-run-output fails when the dry run changes a file other than the 
   const check = cliExperienceChecks.find(({ id }) => id === "apply-dry-run-output");
   assert.ok(check);
   const fixture = await planFixture();
-  await fixture.writePlan(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }));
+  await fixture.writePlan(
+    expectedApplyPlan({
+      recipe: PLAN_RECIPE,
+      artifacts: [PLAN_ARTIFACT],
+      packageCopies: [PLAN_COPY],
+    }),
+  );
   await writeFile(join(fixture.project, ".calavera", "state.json"), '{ "changed": true }\n');
   const result = (/** @type {string} */ stdout) => ({
     exitCode: 0,
@@ -1628,7 +1783,7 @@ test("an apply dry run fails when its plan's lock digest is not the lock's (#147
       assertDryRunWroteOnlyPlan(
         fixture.project,
         fixture.before,
-        { recipe: PLAN_RECIPE, autoInstalledArtifacts: [] },
+        { recipe: PLAN_RECIPE, autoInstalledArtifacts: [], packageCopies: [] },
         "dry run",
       ),
       /^a dry run to change only \.calavera\/apply-plan\.json/,
@@ -1644,7 +1799,7 @@ test("an apply dry run may create .calavera/ for its plan, but nothing else (#14
     await writeFile(join(project, "package.json"), "{}\n");
     return { project, before: await snapshotDirectory(project) };
   };
-  const plan = `${JSON.stringify(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }), null, 2)}\n`;
+  const plan = `${JSON.stringify(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT], packageCopies: [PLAN_COPY] }), null, 2)}\n`;
 
   const created = await bare();
   await mkdir(join(created.project, ".calavera"));
@@ -1672,7 +1827,13 @@ test("an apply dry run may create .calavera/ for its plan, but nothing else (#14
 
 test("an apply dry run fails when the plan was there before it, or is a link, or is not JSON (#1470)", async () => {
   const earlier = await planFixture();
-  await earlier.writePlan(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }));
+  await earlier.writePlan(
+    expectedApplyPlan({
+      recipe: PLAN_RECIPE,
+      artifacts: [PLAN_ARTIFACT],
+      packageCopies: [PLAN_COPY],
+    }),
+  );
   const withPlan = await snapshotDirectory(earlier.project);
   await assertCheckFails(
     assertDryRunWroteOnlyPlan(earlier.project, withPlan, PLAN_REPORT, "dry run"),
@@ -1684,7 +1845,13 @@ test("an apply dry run fails when the plan was there before it, or is a link, or
   const target = join(linked.project, "elsewhere.json");
   await writeFile(
     target,
-    JSON.stringify(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] })),
+    JSON.stringify(
+      expectedApplyPlan({
+        recipe: PLAN_RECIPE,
+        artifacts: [PLAN_ARTIFACT],
+        packageCopies: [PLAN_COPY],
+      }),
+    ),
   );
   const linkedBefore = await snapshotDirectory(linked.project);
   await symlink(target, join(linked.project, APPLY_PLAN_PATH));
@@ -1708,7 +1875,13 @@ test("an apply dry run's check reports a lock it cannot read as that error, not 
   // A folder at the lock's path cannot be read as a file, which is not the same as no lock.
   await mkdir(join(fixture.project, ".calavera", "artifacts.lock.json"));
   const before = await snapshotDirectory(fixture.project);
-  await fixture.writePlan(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }));
+  await fixture.writePlan(
+    expectedApplyPlan({
+      recipe: PLAN_RECIPE,
+      artifacts: [PLAN_ARTIFACT],
+      packageCopies: [PLAN_COPY],
+    }),
+  );
   await assert.rejects(assertDryRunWroteOnlyPlan(fixture.project, before, PLAN_REPORT, "dry run"), {
     code: "EISDIR",
   });
@@ -1716,7 +1889,11 @@ test("an apply dry run's check reports a lock it cannot read as that error, not 
 
 test("the --json and text dry runs must write the same plan (#1470)", async () => {
   const fixture = await planFixture();
-  const plan = expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] });
+  const plan = expectedApplyPlan({
+    recipe: PLAN_RECIPE,
+    artifacts: [PLAN_ARTIFACT],
+    packageCopies: [PLAN_COPY],
+  });
   await fixture.writePlan(plan);
   const written = await readFile(join(fixture.project, APPLY_PLAN_PATH), "utf8");
   await assertSamePlan(fixture.project, written, "apply --dry-run --json");
@@ -1780,10 +1957,15 @@ test("both apply dry-run checks fail when only the --json run writes a wrong pla
       run: stubbedRun(
         first.project,
         PLAN_REPORT,
-        expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }),
+        expectedApplyPlan({
+          recipe: PLAN_RECIPE,
+          artifacts: [PLAN_ARTIFACT],
+          packageCopies: [PLAN_COPY],
+        }),
         expectedApplyPlan({
           recipe: PLAN_RECIPE,
           artifacts: [{ ...PLAN_ARTIFACT, version: "1.1.0" }],
+          packageCopies: [PLAN_COPY],
         }),
       ),
     }),
@@ -1808,6 +1990,7 @@ test("both apply dry-run checks fail when only the --json run writes a wrong pla
           recipe: PLAN_RECIPE,
           changes: [{ type: "unchanged", path: "package.json" }],
           autoInstalledArtifacts: [],
+          packageCopies: [],
         },
         expectedApplyPlan({ recipe: PLAN_RECIPE }),
         otherRecipe,
@@ -1856,7 +2039,11 @@ test("both apply dry-run checks fail when only the --json run writes a plan (#14
       run: jsonOnlyRun(
         first.project,
         PLAN_REPORT,
-        expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }),
+        expectedApplyPlan({
+          recipe: PLAN_RECIPE,
+          artifacts: [PLAN_ARTIFACT],
+          packageCopies: [PLAN_COPY],
+        }),
       ),
     }),
     /^a dry run to change only \.calavera\/apply-plan\.json/,
@@ -1878,6 +2065,7 @@ test("both apply dry-run checks fail when only the --json run writes a plan (#14
           recipe: PLAN_RECIPE,
           changes: [{ type: "unchanged", path: "package.json" }],
           autoInstalledArtifacts: [],
+          packageCopies: [],
         },
         expectedApplyPlan({ recipe: PLAN_RECIPE }),
       ),
@@ -1955,6 +2143,7 @@ test("the second dry run fails when a next-step command it prints does not work 
             recipe: PLAN_RECIPE,
             changes: [{ type: "unchanged", path: "package.json" }],
             autoInstalledArtifacts: [],
+            packageCopies: [],
           }),
         );
       }

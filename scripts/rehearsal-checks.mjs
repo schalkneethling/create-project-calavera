@@ -8,7 +8,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -20,6 +20,7 @@ import {
   expectedApplyPlan,
   snapshotDirectory,
 } from "../packages/cli/scripts/project-snapshot.mjs";
+import { packageCopyHash } from "../packages/cli/src/package-copies.js";
 import { CheckFailure, describeExit, tail } from "./rehearsal-failure.mjs";
 
 /**
@@ -957,15 +958,17 @@ async function readFileIfPresent(path) {
  * ADR-0024: a dry run of `apply` whose recipe selects an artifact writes one file,
  * `.calavera/apply-plan.json`, and nothing else, and the plan holds what the dry run's JSON report
  * and the artifact lock describe: the hash of `report.recipe`, the digest of the lock, or null
- * without one, and `report.autoInstalledArtifacts`. Every flow recipe selects artifacts, so a dry
- * run that writes no plan fails too, and so does a plan that was already there, because the check
+ * without one, `report.autoInstalledArtifacts`, and `report.packageCopies`, the hash of each
+ * package copy the dry run computed (ADR-0029, Decision 6). The report must list a copy for every
+ * artifact it installs, so a dry run that dropped a copy from both its report and its plan still
+ * fails. Every flow recipe selects artifacts, so a dry run that writes no plan fails too, and so does a plan that was already there, because the check
  * could not tell whether this dry run wrote it. The `.calavera/` folder may be new, because the
  * dry run creates it for the plan when it is missing; anything else in it still counts as a
  * change (#1470).
  *
  * @param {string} directory
  * @param {Record<string, string>} before The project's snapshot from before the dry run.
- * @param {{ recipe?: unknown, autoInstalledArtifacts?: Array<{ id: string, version: string, tag: string, integrity: string }> }} report
+ * @param {{ recipe?: unknown, autoInstalledArtifacts?: Array<{ id: string, version: string, tag: string, integrity: string }>, packageCopies?: Array<{ id: string, version: string, hash: string }> }} report
  *   The dry run's JSON report.
  * @param {string} command
  */
@@ -1000,10 +1003,29 @@ export async function assertDryRunWroteOnlyPlan(directory, before, report, comma
       command,
     });
   }
+  if (report.packageCopies === undefined) {
+    throw new CheckFailure({
+      expected: "the JSON report to list the package copies the dry run planned",
+      actual: "no packageCopies",
+      command,
+    });
+  }
+  const copies = report.packageCopies;
+  const uncopied = (report.autoInstalledArtifacts ?? []).filter(
+    ({ id, version }) => !copies.some((copy) => copy.id === id && copy.version === version),
+  );
+  if (uncopied.length > 0) {
+    throw new CheckFailure({
+      expected: "a package copy in the plan for every artifact the dry run installs (ADR-0029)",
+      actual: `none for ${uncopied.map(({ id, version }) => `${id} ${version}`).join(", ")}`,
+      command,
+    });
+  }
   const expected = expectedApplyPlan({
     recipe: report.recipe,
     lock: await readFileIfPresent(join(directory, ".calavera", "artifacts.lock.json")),
     artifacts: report.autoInstalledArtifacts,
+    packageCopies: copies,
   });
   const text = await readFile(planKey, "utf8");
   /** @type {unknown} */
@@ -1046,6 +1068,57 @@ export async function assertSamePlan(directory, jsonPlan, command) {
       command,
     });
   }
+}
+
+/**
+ * The package copies apply wrote are exactly the ones the dry run's plan recorded, each with the
+ * hash the plan gives it (ADR-0029, Decision 6). The hash is computed apart from the dry run, with
+ * the CLI's own `packageCopyHash` over the copy apply wrote, so a plan that is wrong in the same way
+ * as its report still fails. The plan must list a copy for every artifact it installs, and every
+ * copy folder under `.calavera/packages/` that was not in `before` must be in the plan.
+ *
+ * @param {string} directory
+ * @param {string | null} planText The plan the --json dry run wrote.
+ * @param {Record<string, string>} before The project's snapshot from before the dry run.
+ * @param {string} command The apply that wrote the copies.
+ */
+export async function assertPlannedCopiesWritten(directory, planText, before, command) {
+  const fail = (/** @type {string} */ actual) =>
+    new CheckFailure({
+      expected:
+        "the package copies apply wrote to be the ones the dry run's plan recorded, with its hashes (ADR-0029)",
+      actual,
+      command,
+    });
+  if (planText === null) throw fail("the --json dry run wrote no plan");
+  /** @type {{ artifacts?: Array<{ id: string, version: string }>, packageCopies?: Array<{ id: string, version: string, hash: string }> }} */
+  let plan;
+  try {
+    plan = JSON.parse(planText);
+  } catch {
+    throw fail(`the --json dry run's plan is not JSON:\n${tail(planText)}`);
+  }
+  if (!Array.isArray(plan.packageCopies)) throw fail("the plan lists no packageCopies");
+  const copies = plan.packageCopies;
+  const problems = (plan.artifacts ?? [])
+    .filter(({ id, version }) => !copies.some((copy) => copy.id === id && copy.version === version))
+    .map(({ id, version }) => `${id} ${version}: installed without a planned copy`);
+  for (const { id, version, hash } of copies) {
+    const copy = join(directory, ".calavera", "packages", id, version);
+    const written = existsSync(copy) ? await packageCopyHash(copy) : undefined;
+    if (written !== hash) {
+      problems.push(`${id} ${version}: planned ${hash}, wrote ${written ?? "no copy"}`);
+    }
+  }
+  const packages = join(directory, ".calavera", "packages");
+  for (const id of existsSync(packages) ? await readdir(packages) : []) {
+    for (const version of await readdir(join(packages, id))) {
+      const planned = copies.some((copy) => copy.id === id && copy.version === version);
+      const existed = Object.hasOwn(before, `${join(packages, id, version)}/`);
+      if (!planned && !existed) problems.push(`${id} ${version}: written but not planned`);
+    }
+  }
+  if (problems.length > 0) throw fail(problems.join("\n"));
 }
 
 /**
@@ -1333,11 +1406,13 @@ const flowChecks = [
   },
   {
     id: "apply-output",
-    name: "apply prints every file, dependency, and artifact once, under headings, and its next-step commands work",
-    issues: ["#617", "#331"],
+    name: "apply writes the package copies its dry run planned, prints every file, dependency, and artifact once, under headings, and its next-step commands work",
+    issues: ["#617", "#331", "#1582"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
       const { project, planned, result } = await flowApply(context);
+      const { before, jsonPlan } = await flowDryRun(context);
+      await assertPlannedCopiesWritten(project, jsonPlan, before, result.display);
       assertListing(result, planned);
       await assertNextStepsRun(context, project, result.output, "apply");
     },
