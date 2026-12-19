@@ -38,6 +38,7 @@ import {
   watchDeveloperState,
 } from "./rehearse-cli-experience.mjs";
 import {
+  APP_FIXTURE,
   assertDryRunWroteOnlyPlan,
   assertSamePlan,
   cacheIgnoreProblem,
@@ -2195,6 +2196,179 @@ test("the flow commits on a feature branch, so the guard's pre-commit hook lets 
   assert.equal((await git(["symbolic-ref", "--short", "HEAD"])).stdout.trim(), FLOW_BRANCH);
   assert.equal((await git(["log", "-1", "--format=%s"])).stdout.trim(), "Apply Calavera");
   assert.equal((await git(["show", "HEAD:calavera.config.json"])).exitCode, 0);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The app checks (#1581): exit criterion 3 of the property-testing release (#1546).
+
+test("the app fixture is vp create output with the default staged hook, at the pinned Vite+", async () => {
+  const fixture = new URL(`../${APP_FIXTURE}/`, import.meta.url);
+  const read = (/** @type {string} */ path) => readFile(new URL(path, fixture), "utf8");
+  const pins = JSON.parse(await readFile(new URL("rehearsal-pins.json", import.meta.url), "utf8"));
+  // The check copies this fixture, so a pin bump without a new fixture would test an older Vite+.
+  assert.match(
+    await read("pnpm-workspace.yaml"),
+    new RegExp(`^ {2}vite-plus: ${pins.vitePlus.replaceAll(".", "\\.")}$`, "m"),
+    `regenerate ${APP_FIXTURE} with Vite+ ${pins.vitePlus}, as its README describes`,
+  );
+  assert.equal(JSON.parse(await read("package.json")).scripts.prepare, "vp config");
+  assert.equal(await read(".vite-hooks/pre-commit"), "vp staged\n");
+  assert.match(await read("vite.config.ts"), /staged: \{\n\s+"\*": "vp check --fix",\n\s+\}/);
+});
+
+/**
+ * A Git repository with one commit on main, holding the files `files` names, and the context the
+ * app checks need, with `app-apply` already settled as if apply wrote `written` there. The
+ * pre-commit hook runs `hook`, a shell script, in place of `vp staged`.
+ *
+ * @param {Record<string, string>} files
+ * @param {string[]} written Paths in `files` that stand for what Calavera wrote.
+ * @param {string} hook
+ */
+async function appCheckContext(files, written, hook) {
+  const root = await mkdtemp(join(scratch, "app-check-"));
+  const project = join(root, "app");
+  for (const dir of ["projects", "tmp", "hooks", "app"]) await mkdir(join(root, dir));
+  const env = isolatedGitEnv(devNull, {
+    "init.defaultBranch": "main",
+    "user.name": "Calavera Rehearsal",
+    "user.email": "rehearsal@example.invalid",
+    "commit.gpgSign": "false",
+  });
+  const git = (/** @type {string[]} */ args) => runCommand("git", args, { cwd: project, env });
+  assert.equal((await git(["init", "--quiet"])).exitCode, 0);
+  await writeFile(join(project, "README.md"), "app\n");
+  assert.equal((await git(["add", "--all"])).exitCode, 0);
+  assert.equal((await git(["commit", "--quiet", "--message", "init"])).exitCode, 0);
+  for (const [path, contents] of Object.entries(files)) {
+    await mkdir(dirname(join(project, path)), { recursive: true });
+    await writeFile(join(project, path), contents);
+  }
+  const preCommit = join(root, "hooks", "pre-commit");
+  await writeFile(preCommit, `#!/bin/sh\n${hook}\n`);
+  await chmod(preCommit, 0o755);
+  assert.equal((await git(["config", "core.hooksPath", join(root, "hooks")])).exitCode, 0);
+  const snapshot = await snapshotDirectory(project);
+  const keys = written.map((path) => join(project, path));
+  const context = {
+    dirs: { projects: join(root, "projects"), tmp: join(root, "tmp") },
+    env,
+    shared: new Map([
+      [
+        "app-apply",
+        Promise.resolve({
+          project,
+          written: Object.fromEntries(keys.map((key) => [key, snapshot[key]])),
+        }),
+      ],
+    ]),
+    run: (
+      /** @type {string} */ command,
+      /** @type {string[]} */ args,
+      /** @type {{ cwd?: string, env?: NodeJS.ProcessEnv }} */ options = {},
+    ) => runCommand(command, args, { cwd: options.cwd ?? root, env: options.env ?? env }),
+    runOrThrow: async (
+      /** @type {string} */ command,
+      /** @type {string[]} */ args,
+      /** @type {{ cwd?: string }} */ options = {},
+    ) => {
+      const result = await runCommand(command, args, { cwd: options.cwd ?? root, env });
+      assert.equal(result.exitCode, 0, `${result.display}\n${result.output}`);
+      return result;
+    },
+  };
+  return { context, git };
+}
+
+/** @param {string} id */
+function appCheck(id) {
+  const check = cliExperienceChecks.find((candidate) => candidate.id === id);
+  assert.ok(check, id);
+  return check;
+}
+
+const APP_FILES = {
+  ".agents/skills/guard/SKILL.md": "# Guard\n",
+  "scripts/explore-ui.mjs": "export {};\n",
+};
+
+test("the app commit check passes when the hook leaves what Calavera wrote as it was", async () => {
+  const { context, git } = await appCheckContext(APP_FILES, Object.keys(APP_FILES), "exit 0");
+  await appCheck("app-hook-commit-unchanged").run(context);
+  assert.equal((await git(["symbolic-ref", "--short", "HEAD"])).stdout.trim(), FLOW_BRANCH);
+  assert.equal((await git(["show", "HEAD:scripts/explore-ui.mjs"])).stdout, "export {};\n");
+});
+
+test("the app commit check fails when the hook rewrites a file Calavera wrote", async () => {
+  // As `vp check --fix` would: it rewrites the file and stages the result, so the commit succeeds.
+  const { context } = await appCheckContext(
+    APP_FILES,
+    Object.keys(APP_FILES),
+    "printf 'export {}\\n' > scripts/explore-ui.mjs && git add scripts/explore-ui.mjs",
+  );
+  await assert.rejects(appCheck("app-hook-commit-unchanged").run(context), (error) => {
+    assert.ok(error instanceof CheckFailure);
+    assert.match(error.message, /changed: scripts\/explore-ui\.mjs$/m);
+    assert.doesNotMatch(error.message, /SKILL\.md/);
+    return true;
+  });
+});
+
+test("the app commit check fails when the hook stages other bytes than the working tree holds", async () => {
+  // The working tree keeps what apply wrote, but the commit holds something else.
+  const { context } = await appCheckContext(
+    APP_FILES,
+    Object.keys(APP_FILES),
+    "printf 'x\\n' | git update-index --add --cacheinfo 100644,$(printf 'x\\n' | git hash-object -w --stdin),scripts/explore-ui.mjs",
+  );
+  await assert.rejects(appCheck("app-hook-commit-unchanged").run(context), (error) => {
+    assert.ok(error instanceof CheckFailure);
+    assert.match(error.message, /git status:\n.*scripts\/explore-ui\.mjs/);
+    return true;
+  });
+});
+
+test("the app commit check fails when the hook refuses the commit", async () => {
+  // As `vp check --fix` does when it cannot fix what it reports.
+  const { context } = await appCheckContext(
+    APP_FILES,
+    Object.keys(APP_FILES),
+    "echo 'lint error' >&2; exit 1",
+  );
+  await assert.rejects(appCheck("app-hook-commit-unchanged").run(context), (error) => {
+    assert.ok(error instanceof CheckFailure);
+    assert.match(error.message, /lint error/);
+    return true;
+  });
+});
+
+test("the app vp check check fails when vp check does, and names its output", async () => {
+  /** @param {number} exitCode */
+  const contextWith = (exitCode) => ({
+    shared: new Map([["app-apply", Promise.resolve({ project: scratch, written: {} })]]),
+    /** @type {string[][]} */
+    calls: [],
+    run(/** @type {string} */ command, /** @type {string[]} */ args) {
+      this.calls.push([command, ...args]);
+      return Promise.resolve({
+        exitCode,
+        signal: null,
+        timedOut: false,
+        stdout: "",
+        stderr: "",
+        output: exitCode === 0 ? "pass" : "error: no-debugger in .agents/x.mjs",
+        display: `${command} ${args.join(" ")}`,
+      });
+    },
+  });
+  const passing = contextWith(0);
+  await appCheck("app-vp-check").run(passing);
+  assert.deepEqual(passing.calls, [["pnpm", "exec", "vp", "check"]]);
+  await assert.rejects(appCheck("app-vp-check").run(contextWith(1)), (error) => {
+    assert.ok(error instanceof CheckFailure);
+    assert.match(error.message, /no-debugger in \.agents\/x\.mjs/);
+    return true;
+  });
 });
 
 // ---------------------------------------------------------------------------------------------
