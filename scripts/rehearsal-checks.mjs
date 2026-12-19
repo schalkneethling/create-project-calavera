@@ -9,7 +9,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
@@ -1211,6 +1211,18 @@ export const FLOW_BRANCH = "apply-calavera";
  * @returns {string[]}
  */
 export function missingFlowSelections(text) {
+  return missingSelections(text, FLOW_TOOLS, FLOW_AI_ARTIFACTS);
+}
+
+/**
+ * What a recipe is missing of `tools` and `artifacts`.
+ *
+ * @param {string} text The recipe init wrote.
+ * @param {string[]} tools
+ * @param {string[]} artifacts
+ * @returns {string[]}
+ */
+function missingSelections(text, tools, artifacts) {
   /** @type {{ integrations?: unknown, ai?: unknown }} */
   let recipe;
   try {
@@ -1219,12 +1231,12 @@ export function missingFlowSelections(text) {
     return ["calavera.config.json is not JSON"];
   }
   const integrations = Array.isArray(recipe?.integrations) ? recipe.integrations : [];
-  const artifacts = Array.isArray(recipe?.ai) ? recipe.ai : [];
+  const selected = Array.isArray(recipe?.ai) ? recipe.ai : [];
   return [
-    ...FLOW_TOOLS.filter((id) => !integrations.includes(id)).map((id) => `integration ${id}`),
-    ...FLOW_AI_ARTIFACTS.filter(
-      (id) => !artifacts.some((/** @type {{ id?: unknown }} */ entry) => entry?.id === id),
-    ).map((id) => `AI artifact ${id}`),
+    ...tools.filter((id) => !integrations.includes(id)).map((id) => `integration ${id}`),
+    ...artifacts
+      .filter((id) => !selected.some((/** @type {{ id?: unknown }} */ entry) => entry?.id === id))
+      .map((id) => `AI artifact ${id}`),
   ];
 }
 
@@ -1232,41 +1244,56 @@ export function missingFlowSelections(text) {
 function flowRecipe(context) {
   return shared(context, "flow-recipe", async () => {
     const { project } = await flowInit(context);
-    // --profile is needed: without it, init asks for one even with --yes.
-    const result = await context.runOrThrow(
-      context.calavera.bin,
-      [
-        "init",
-        "--yes",
-        "--profile",
-        "default",
-        "--package-manager",
-        "pnpm",
-        ...FLOW_TOOLS.flatMap((id) => ["--tool", id]),
-        ...FLOW_AI_ARTIFACTS.flatMap((id) => ["--ai-artifact", id]),
-      ],
-      { cwd: project },
-    );
-    const written = await readFile(join(project, "calavera.config.json"), "utf8").catch(
-      () => undefined,
-    );
-    if (written === undefined) {
-      throw new CheckFailure({
-        expected: "init to write calavera.config.json",
-        actual: `no calavera.config.json\n${tail(result.output)}`,
-        command: result.display,
-      });
-    }
-    const missing = missingFlowSelections(written);
-    if (missing.length > 0) {
-      throw new CheckFailure({
-        expected: `calavera.config.json to select ${[...FLOW_TOOLS, ...FLOW_AI_ARTIFACTS].join(", ")}`,
-        actual: `missing: ${missing.join(", ")}`,
-        command: result.display,
-      });
-    }
+    await initRecipe(context, project, "default", FLOW_TOOLS, FLOW_AI_ARTIFACTS);
     return project;
   });
+}
+
+/**
+ * Writes a recipe in `project` with `init --yes`, and throws when it does not select every one of
+ * `tools` and `artifacts`, because a selection that init drops would leave a check passing without
+ * covering it.
+ *
+ * @param {RehearsalContext} context
+ * @param {string} project
+ * @param {string} profile
+ * @param {string[]} tools
+ * @param {string[]} artifacts
+ */
+async function initRecipe(context, project, profile, tools, artifacts) {
+  // --profile is needed: without it, init asks for one even with --yes.
+  const result = await context.runOrThrow(
+    context.calavera.bin,
+    [
+      "init",
+      "--yes",
+      "--profile",
+      profile,
+      "--package-manager",
+      "pnpm",
+      ...tools.flatMap((id) => ["--tool", id]),
+      ...artifacts.flatMap((id) => ["--ai-artifact", id]),
+    ],
+    { cwd: project },
+  );
+  const written = await readFile(join(project, "calavera.config.json"), "utf8").catch(
+    () => undefined,
+  );
+  if (written === undefined) {
+    throw new CheckFailure({
+      expected: "init to write calavera.config.json",
+      actual: `no calavera.config.json\n${tail(result.output)}`,
+      command: result.display,
+    });
+  }
+  const missing = missingSelections(written, tools, artifacts);
+  if (missing.length > 0) {
+    throw new CheckFailure({
+      expected: `calavera.config.json to select ${[...tools, ...artifacts].join(", ")}`,
+      actual: `missing: ${missing.join(", ")}`,
+      command: result.display,
+    });
+  }
 }
 
 /** @param {RehearsalContext} context */
@@ -1306,28 +1333,40 @@ function flowCommit(context) {
   return shared(context, "flow-commit", async () => {
     const { project } = await flowApply(context);
     await context.runOrThrow("git", ["switch", "--create", FLOW_BRANCH], { cwd: project });
-    await context.runOrThrow("git", ["add", "--all"], { cwd: project });
-    // No --no-verify: the commit goes through the Vite+ pre-commit hook. Git's trace2 event log
-    // records every hook it runs, which proves the hook ran rather than only that one is configured.
-    const trace = join(context.dirs.tmp, "commit-trace2.json");
-    const commit = await context.run("git", ["commit", "--message", "Apply Calavera"], {
-      cwd: project,
-      env: { ...context.env, GIT_TRACE2_EVENT: trace },
-    });
-    assertExitZero(commit);
-    const traceText = await readFile(trace, "utf8").catch(() => "");
-    if (!preCommitHookRun(traceText).ran) {
-      throw new CheckFailure({
-        expected: "the commit to run the Vite+ pre-commit hook",
-        actual:
-          traceText === ""
-            ? "Git wrote no trace2 events (GIT_TRACE2_EVENT needs Git 2.22 or later), so the hook cannot be confirmed"
-            : "Git's trace shows no pre-commit hook during the commit",
-        command: `GIT_TRACE2_EVENT=${trace} ${commit.display}`,
-      });
-    }
+    await commitThroughHook(context, project, "Apply Calavera", "commit-trace2.json");
     return project;
   });
+}
+
+/**
+ * Stages everything in `project` and commits it with `message`, and throws unless the commit ran the Vite+
+ * pre-commit hook. Git's trace2 event log, written to `traceName` in the run's temporary folder,
+ * records every hook Git runs, which proves the hook ran rather than only that one is configured.
+ *
+ * @param {RehearsalContext} context
+ * @param {string} project
+ * @param {string} message
+ * @param {string} traceName
+ */
+async function commitThroughHook(context, project, message, traceName) {
+  await context.runOrThrow("git", ["add", "--all"], { cwd: project });
+  const trace = join(context.dirs.tmp, traceName);
+  const commit = await context.run("git", ["commit", "--message", message], {
+    cwd: project,
+    env: { ...context.env, GIT_TRACE2_EVENT: trace },
+  });
+  assertExitZero(commit);
+  const traceText = await readFile(trace, "utf8").catch(() => "");
+  if (!preCommitHookRun(traceText).ran) {
+    throw new CheckFailure({
+      expected: "the commit to run the Vite+ pre-commit hook",
+      actual:
+        traceText === ""
+          ? "Git wrote no trace2 events (GIT_TRACE2_EVENT needs Git 2.22 or later), so the hook cannot be confirmed"
+          : "Git's trace shows no pre-commit hook during the commit",
+      command: `GIT_TRACE2_EVENT=${trace} ${commit.display}`,
+    });
+  }
 }
 
 const flowChecks = [
@@ -1960,10 +1999,218 @@ const ejectChecks = [
   },
 ];
 
+// ---------------------------------------------------------------------------------------------
+// The property-testing release's exit condition (#1546, #1581): in a committed `vp create` app
+// fixture, a recipe that selects bombadil, fast-check, a skill, and an agent applies cleanly; `vp
+// check` then passes, and a commit through the default staged hook (`vp check --fix`) leaves every
+// file Calavera wrote unchanged. The check runs here, not in `pnpm quality`, because it needs a
+// real Vite+ install and real `vp check`, which only the rehearsal has.
+
+/**
+ * The committed app the checks copy: Vite+ 1.11.0's `vp create vite:application` with its default
+ * Git hooks, whose pre-commit hook runs `vp staged` with `"*": "vp check --fix"` (its README).
+ */
+export const APP_FIXTURE = "packages/cli/fixtures/vite-plus/1.11.0/application";
+
+/**
+ * What the app recipe selects. The skill ships JavaScript, so `vp check` lints vendored code, and
+ * its pre-commit block means Calavera also writes `.vite-hooks/pre-commit`, which the hook runs.
+ */
+const APP_TOOLS = ["bombadil", "fast-check"];
+const APP_AI_ARTIFACTS = ["skill-protected-branch-guard", "agent-technical-devils-advocate"];
+
+/**
+ * Where init and apply must have written, as paths relative to the project: the recipe that init
+ * writes, and a skill and a package copy that only apply writes. Both of the latter sit in dot
+ * folders, which the commit check must cover (#1581).
+ */
+const WRITTEN_MARKERS = ["calavera.config.json", ".agents/skills/", ".calavera/packages/"];
+
+/**
+ * Every file that changed in `project` between two snapshots, keyed as the snapshots key it, with
+ * its entry after the change, or undefined for a file that was removed, so a hook that restores it
+ * fails. Folders are left out. Returns a reason instead when the record lacks any of
+ * `WRITTEN_MARKERS`, because an empty or partial record would let the commit check pass without
+ * comparing what apply wrote.
+ *
+ * @param {string} project
+ * @param {Record<string, string>} before
+ * @param {Record<string, string>} after
+ * @returns {Record<string, string | undefined> | string}
+ */
+export function writtenFiles(project, before, after) {
+  const written = Object.fromEntries(
+    changedPaths(before, after)
+      .filter((path) => !path.endsWith("/"))
+      .map((path) => [path, after[path]]),
+  );
+  const paths = Object.keys(written).map((path) => path.replace(`${project}/`, ""));
+  const missing = WRITTEN_MARKERS.filter((marker) =>
+    marker.endsWith("/") ? !paths.some((path) => path.startsWith(marker)) : !paths.includes(marker),
+  );
+  if (missing.length > 0) {
+    return `missing ${missing.join(", ")}; written: ${paths.join(", ") || "nothing"}`;
+  }
+  return written;
+}
+
+/**
+ * Copies the app fixture, installs it, commits it as `vp create` suggests, writes the app recipe,
+ * and applies it. `written` is every file that init and apply created or changed, as the project
+ * snapshot keys it, with its hash and mode, or with no entry for a file apply removed.
+ *
+ * @param {RehearsalContext} context
+ * @returns {Promise<{ project: string, written: Record<string, string | undefined> }>}
+ */
+function appApply(context) {
+  return shared(context, "app-apply", async () => {
+    const project = join(context.dirs.projects, "app-fixture");
+    await cp(join(context.repositoryRoot, APP_FIXTURE), project, { recursive: true });
+    // `vp create` makes the repository before it installs, so the install's `prepare` script
+    // (`vp config`) can point Git at `.vite-hooks`.
+    await context.runOrThrow("git", ["init", "--quiet"], { cwd: project });
+    await context.runOrThrow("pnpm", ["install", "--frozen-lockfile"], { cwd: project });
+    // The fixture's devEngines.packageManager names the pnpm `vp create` used, with onFail
+    // "download", so the pnpm that runs here can differ from the run's own; the table records it.
+    const pnpm = await context.runOrThrow("pnpm", ["--version"], { cwd: project });
+    context.versions["pnpm in the app fixture"] = pnpm.stdout.trim();
+    const label = "Vite+ in the app fixture";
+    if (context.mode === "pinned") {
+      // The fixture pins its Vite+, so in pinned mode it must be the run's; in latest mode it is
+      // older, and the versions table says which one the app checks used.
+      await assertVitePlusVersion(context, project, "the app fixture", APP_FIXTURE, label);
+    } else {
+      const installed = await installedVitePlus(context, project);
+      context.versions[label] = installed.version ?? "not installed";
+    }
+    // The commit `vp create` suggests, so apply starts from a clean tree.
+    await commitThroughHook(context, project, "chore: initial commit", "app-initial-trace2.json");
+    const before = await snapshotProject(project);
+    await initRecipe(context, project, "minimal", APP_TOOLS, APP_AI_ARTIFACTS);
+    assertExitZero(await context.run(context.calavera.bin, ["apply", "--yes"], { cwd: project }));
+    const written = writtenFiles(project, before, await snapshotProject(project));
+    if (typeof written === "string") {
+      throw new CheckFailure({
+        expected: `init and apply to write ${WRITTEN_MARKERS.join(", ")}, among the files the hook must keep`,
+        actual: written,
+        command: `(cd ${project} && ${context.calavera.bin} apply --yes)`,
+      });
+    }
+    return { project, written };
+  });
+}
+
+/**
+ * Commits what init and apply wrote in the app through its pre-commit hook.
+ *
+ * @param {RehearsalContext} context
+ * @returns {Promise<{ project: string, written: Record<string, string | undefined> }>}
+ */
+function appCommit(context) {
+  return shared(context, "app-commit", async () => {
+    const applied = await appApply(context);
+    // The guard refuses a commit on the default branch, so the app commits on a feature branch,
+    // as the flow does.
+    await context.runOrThrow("git", ["switch", "--create", FLOW_BRANCH], { cwd: applied.project });
+    await commitThroughHook(context, applied.project, "Apply Calavera", "app-commit-trace2.json");
+    return applied;
+  });
+}
+
+/** One file in each dot folder Calavera writes to, for the hook to format. */
+const HOOK_PROBES = [".agents/calavera-hook-probe.json", ".calavera/calavera-hook-probe.json"];
+
+/** JSON that `vp check --fix` rewrites: Oxfmt prints it on one line. */
+const UNFORMATTED_PROBE = '{"probe":1,\n   "folder":2}\n';
+
+const appChecks = [
+  {
+    id: "app-vp-check",
+    name: "In a committed vp create app, a recipe with bombadil, fast-check, a skill, and an agent applies, and vp check passes",
+    issues: ["#1581"],
+    /** @param {RehearsalContext} context */
+    run: async (context) => {
+      const { project } = await appApply(context);
+      const result = await context.run("pnpm", ["exec", "vp", "check"], {
+        cwd: project,
+        timeout: 5 * 60_000,
+      });
+      if (result.exitCode !== 0) {
+        throw new CheckFailure({
+          expected: "vp check to pass on the app after apply",
+          actual: `${describeExit(result)}\n${tail(result.output)}`,
+          command: result.display,
+        });
+      }
+    },
+  },
+  {
+    id: "app-hook-commit-unchanged",
+    name: "A commit through the app's vp staged hook leaves every file Calavera wrote unchanged",
+    issues: ["#1581"],
+    /** @param {RehearsalContext} context */
+    run: async (context) => {
+      const { project, written } = await appCommit(context);
+      const after = await snapshotProject(project);
+      const changed = Object.keys(written).filter((path) => after[path] !== written[path]);
+      // The working tree matching what apply wrote is not enough: a hook can also stage other bytes.
+      const status = await context.run("git", ["status", "--porcelain", "--untracked-files=all"], {
+        cwd: project,
+      });
+      assertExitZero(status);
+      if (changed.length > 0 || status.stdout.trim() !== "") {
+        throw new CheckFailure({
+          expected:
+            "the hook to leave every file Calavera wrote as apply wrote it, and git status clean",
+          actual: [
+            changed.length > 0 ? `changed: ${listPaths(project, changed)}` : "",
+            status.stdout.trim() !== "" ? `git status:\n${tail(status.stdout)}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          command: status.display,
+        });
+      }
+    },
+  },
+  {
+    // Without this, "unchanged" could hold only because the hook's `"*"` pattern never matched a
+    // file in a dot folder. Files the hook must rewrite show that it reaches both folders.
+    id: "app-hook-reaches-dot-folders",
+    name: "The app's vp staged hook formats files it is given under .agents/ and .calavera/",
+    issues: ["#1581"],
+    /** @param {RehearsalContext} context */
+    run: async (context) => {
+      const { project } = await appCommit(context);
+      const probes = HOOK_PROBES.map((path) => join(project, path));
+      for (const probe of probes) {
+        await mkdir(dirname(probe), { recursive: true });
+        await writeFile(probe, UNFORMATTED_PROBE);
+      }
+      await commitThroughHook(context, project, "Probe the hook", "app-probe-trace2.json");
+      const untouched = [];
+      for (const path of HOOK_PROBES) {
+        const committed = await context.runOrThrow("git", ["show", `HEAD:${path}`], {
+          cwd: project,
+        });
+        if (committed.stdout === UNFORMATTED_PROBE) untouched.push(path);
+      }
+      if (untouched.length > 0) {
+        throw new CheckFailure({
+          expected: `the hook to format ${HOOK_PROBES.join(" and ")} before the commit`,
+          actual: `committed as written, so the hook did not process: ${untouched.join(", ")}`,
+          command: `(cd ${project} && git commit --message 'Probe the hook')`,
+        });
+      }
+    },
+  },
+];
+
 export const cliExperienceChecks = [
   ...launchers.map(newProjectCheck),
   ...flowChecks,
   ...commitChecks,
+  ...appChecks,
   versionNoticeCheck,
   ...driftChecks,
   ...ejectChecks,
