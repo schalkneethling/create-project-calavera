@@ -43,6 +43,7 @@ import {
   assertSamePlan,
   cacheIgnoreProblem,
   cliExperienceChecks,
+  writtenFiles,
   countMentions,
   FLOW_BRANCH,
   isCommandLine,
@@ -2338,6 +2339,94 @@ test("the app commit check fails when the hook refuses the commit", async () => 
   await assert.rejects(appCheck("app-hook-commit-unchanged").run(context), (error) => {
     assert.ok(error instanceof CheckFailure);
     assert.match(error.message, /lint error/);
+    return true;
+  });
+});
+
+test("the app record holds every file init and apply changed, and a removed one without an entry", () => {
+  const project = "/run/app";
+  const before = {
+    "/run/app/package.json": "a mode 644",
+    "/run/app/old.txt": "b mode 644",
+    "/run/app/src/": "directory",
+  };
+  const after = {
+    "/run/app/package.json": "c mode 644",
+    "/run/app/src/": "directory",
+    "/run/app/calavera.config.json": "d mode 644",
+    "/run/app/.agents/": "directory",
+    "/run/app/.agents/skills/": "directory",
+    "/run/app/.agents/skills/guard/SKILL.md": "e mode 644",
+    "/run/app/.calavera/packages/guard/1.0.0/package.json": "f mode 644",
+  };
+  assert.deepEqual(writtenFiles(project, before, after), {
+    "/run/app/.agents/skills/guard/SKILL.md": "e mode 644",
+    "/run/app/.calavera/packages/guard/1.0.0/package.json": "f mode 644",
+    "/run/app/calavera.config.json": "d mode 644",
+    // A file apply removed stays in the record, so a hook that restores it fails the commit check.
+    "/run/app/old.txt": undefined,
+    "/run/app/package.json": "c mode 644",
+  });
+});
+
+test("the app record is refused when it lacks the recipe, a skill, or a package copy", () => {
+  const project = "/run/app";
+  const complete = {
+    "/run/app/calavera.config.json": "a mode 644",
+    "/run/app/.agents/skills/guard/SKILL.md": "b mode 644",
+    "/run/app/.calavera/packages/guard/1.0.0/package.json": "c mode 644",
+  };
+  for (const [left, name] of [
+    ["/run/app/calavera.config.json", "calavera.config.json"],
+    ["/run/app/.agents/skills/guard/SKILL.md", ".agents/skills/"],
+    ["/run/app/.calavera/packages/guard/1.0.0/package.json", ".calavera/packages/"],
+  ]) {
+    const { [left]: _, ...partial } = complete;
+    assert.match(
+      String(writtenFiles(project, {}, partial)),
+      new RegExp(`^missing ${RegExp.escape(name)}; written: `),
+      name,
+    );
+  }
+  assert.equal(
+    writtenFiles(project, complete, complete),
+    "missing calavera.config.json, .agents/skills/, .calavera/packages/; written: nothing",
+  );
+});
+
+const PROBES = [".agents/calavera-hook-probe.json", ".calavera/calavera-hook-probe.json"];
+
+test("the app probe check passes when the hook formats files in both dot folders", async () => {
+  // As `vp check --fix` does: it rewrites each staged JSON file on one line and restages it.
+  const format = PROBES.map(
+    (path) =>
+      `[ -f ${path} ] && printf '{ "probe": 1, "folder": 2 }\\n' > ${path} && git add ${path}`,
+  ).join("\n");
+  const { context, git } = await appCheckContext(
+    APP_FILES,
+    Object.keys(APP_FILES),
+    `${format}\nexit 0`,
+  );
+  await appCheck("app-hook-reaches-dot-folders").run(context);
+  assert.equal((await git(["log", "-1", "--format=%s"])).stdout.trim(), "Probe the hook");
+});
+
+test("the app probe check fails when the hook leaves a dot folder's file as it was", async () => {
+  const { context } = await appCheckContext(APP_FILES, Object.keys(APP_FILES), "exit 0");
+  await assert.rejects(appCheck("app-hook-reaches-dot-folders").run(context), (error) => {
+    assert.ok(error instanceof CheckFailure);
+    assert.match(
+      error.message,
+      /the hook did not process: \.agents\/calavera-hook-probe\.json, \.calavera\/calavera-hook-probe\.json$/,
+    );
+    return true;
+  });
+  // A hook that reaches only one of the folders fails too, and names the other.
+  const onlyAgents = `[ -f ${PROBES[0]} ] && printf '{}\\n' > ${PROBES[0]} && git add ${PROBES[0]}\nexit 0`;
+  const partial = await appCheckContext(APP_FILES, Object.keys(APP_FILES), onlyAgents);
+  await assert.rejects(appCheck("app-hook-reaches-dot-folders").run(partial.context), (error) => {
+    assert.ok(error instanceof CheckFailure);
+    assert.match(error.message, /did not process: \.calavera\/calavera-hook-probe\.json$/);
     return true;
   });
 });

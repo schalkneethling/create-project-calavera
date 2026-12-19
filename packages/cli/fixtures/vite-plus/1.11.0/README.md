@@ -1,6 +1,10 @@
 # Vite+ 1.11.0 `vp create` application fixture
 
-Real `vp create` output with the Git hooks that `vp create` sets up by default. The cli-experience rehearsal (`pnpm release:rehearse:cli`) copies it for the `app-vp-check` and `app-hook-commit-unchanged` checks in `scripts/rehearsal-checks.mjs`: it installs the copy, applies a recipe that selects `bombadil`, `fast-check`, a skill, and an agent, runs `vp check`, and commits through the pre-commit hook (#1581). Never apply to these files in place.
+Real `vp create` output with the Git hooks that `vp create` sets up by default. The cli-experience rehearsal (`pnpm release:rehearse:cli`) copies it for the `app-vp-check`, `app-hook-commit-unchanged`, and `app-hook-reaches-dot-folders` checks in `scripts/rehearsal-checks.mjs`: it installs the copy, applies a recipe that selects `bombadil`, `fast-check`, a skill, and an agent, runs `vp check`, and commits through the pre-commit hook (#1581). Never apply to these files in place.
+
+## Which pnpm installs it
+
+`package.json` keeps the `devEngines.packageManager` that `vp create` wrote: pnpm 12.30.1, with `onFail: "download"`. So in the copy, the rehearsal's own pnpm, 11.28.10 from `scripts/rehearsal-pins.json`, hands over to pnpm 12.30.1: in the pinned rehearsal on 2026-12-19, `pnpm --version` run in the copy after the install printed 12.30.1. Each run records that version in its versions table as "pnpm in the app fixture".
 
 ## How it was generated
 

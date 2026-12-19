@@ -9,7 +9,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
@@ -1945,6 +1945,41 @@ const APP_TOOLS = ["bombadil", "fast-check"];
 const APP_AI_ARTIFACTS = ["skill-protected-branch-guard", "agent-technical-devils-advocate"];
 
 /**
+ * Where init and apply must have written, as paths relative to the project: the recipe that init
+ * writes, and a skill and a package copy that only apply writes. Both of the latter sit in dot
+ * folders, which the commit check must cover (#1581).
+ */
+const WRITTEN_MARKERS = ["calavera.config.json", ".agents/skills/", ".calavera/packages/"];
+
+/**
+ * Every file that changed in `project` between two snapshots, keyed as the snapshots key it, with
+ * its entry after the change, or undefined for a file that was removed, so a hook that restores it
+ * fails. Folders are left out. Returns a reason instead when the record lacks any of
+ * `WRITTEN_MARKERS`, because an empty or partial record would let the commit check pass without
+ * comparing what apply wrote.
+ *
+ * @param {string} project
+ * @param {Record<string, string>} before
+ * @param {Record<string, string>} after
+ * @returns {Record<string, string | undefined> | string}
+ */
+export function writtenFiles(project, before, after) {
+  const written = Object.fromEntries(
+    changedPaths(before, after)
+      .filter((path) => !path.endsWith("/"))
+      .map((path) => [path, after[path]]),
+  );
+  const paths = Object.keys(written).map((path) => path.replace(`${project}/`, ""));
+  const missing = WRITTEN_MARKERS.filter((marker) =>
+    marker.endsWith("/") ? !paths.some((path) => path.startsWith(marker)) : !paths.includes(marker),
+  );
+  if (missing.length > 0) {
+    return `missing ${missing.join(", ")}; written: ${paths.join(", ") || "nothing"}`;
+  }
+  return written;
+}
+
+/**
  * Copies the app fixture, installs it, commits it as `vp create` suggests, writes the app recipe,
  * and applies it. `written` is every file that init and apply created or changed, as the project
  * snapshot keys it, with its hash and mode, or with no entry for a file apply removed.
@@ -1960,6 +1995,10 @@ function appApply(context) {
     // (`vp config`) can point Git at `.vite-hooks`.
     await context.runOrThrow("git", ["init", "--quiet"], { cwd: project });
     await context.runOrThrow("pnpm", ["install", "--frozen-lockfile"], { cwd: project });
+    // The fixture's devEngines.packageManager names the pnpm `vp create` used, with onFail
+    // "download", so the pnpm that runs here can differ from the run's own; the table records it.
+    const pnpm = await context.runOrThrow("pnpm", ["--version"], { cwd: project });
+    context.versions["pnpm in the app fixture"] = pnpm.stdout.trim();
     const label = "Vite+ in the app fixture";
     if (context.mode === "pinned") {
       // The fixture pins its Vite+, so in pinned mode it must be the run's; in latest mode it is
@@ -1974,25 +2013,40 @@ function appApply(context) {
     const before = await snapshotProject(project);
     await initRecipe(context, project, "minimal", APP_TOOLS, APP_AI_ARTIFACTS);
     assertExitZero(await context.run(context.calavera.bin, ["apply", "--yes"], { cwd: project }));
-    const after = await snapshotProject(project);
-    // A file apply removed stays in the list without an entry, so a hook that restores it fails.
-    const written = Object.fromEntries(
-      changedPaths(before, after)
-        .filter((path) => !path.endsWith("/"))
-        .map((path) => [path, after[path]]),
-    );
-    // An empty list would let the commit check pass without comparing anything.
-    if (!Object.hasOwn(written, join(project, "calavera.config.json"))) {
+    const written = writtenFiles(project, before, await snapshotProject(project));
+    if (typeof written === "string") {
       throw new CheckFailure({
-        expected:
-          "init and apply to write calavera.config.json, among the files the hook must keep",
-        actual: `written: ${listPaths(project, Object.keys(written)) || "nothing"}`,
+        expected: `init and apply to write ${WRITTEN_MARKERS.join(", ")}, among the files the hook must keep`,
+        actual: written,
         command: `(cd ${project} && ${context.calavera.bin} apply --yes)`,
       });
     }
     return { project, written };
   });
 }
+
+/**
+ * Commits what init and apply wrote in the app through its pre-commit hook.
+ *
+ * @param {RehearsalContext} context
+ * @returns {Promise<{ project: string, written: Record<string, string | undefined> }>}
+ */
+function appCommit(context) {
+  return shared(context, "app-commit", async () => {
+    const applied = await appApply(context);
+    // The guard refuses a commit on the default branch, so the app commits on a feature branch,
+    // as the flow does.
+    await context.runOrThrow("git", ["switch", "--create", FLOW_BRANCH], { cwd: applied.project });
+    await commitThroughHook(context, applied.project, "Apply Calavera", "app-commit-trace2.json");
+    return applied;
+  });
+}
+
+/** One file in each dot folder Calavera writes to, for the hook to format. */
+const HOOK_PROBES = [".agents/calavera-hook-probe.json", ".calavera/calavera-hook-probe.json"];
+
+/** JSON that `vp check --fix` rewrites: Oxfmt prints it on one line. */
+const UNFORMATTED_PROBE = '{"probe":1,\n   "folder":2}\n';
 
 const appChecks = [
   {
@@ -2021,11 +2075,7 @@ const appChecks = [
     issues: ["#1581"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
-      const { project, written } = await appApply(context);
-      // The guard refuses a commit on the default branch, so the app commits on a feature branch,
-      // as the flow does.
-      await context.runOrThrow("git", ["switch", "--create", FLOW_BRANCH], { cwd: project });
-      await commitThroughHook(context, project, "Apply Calavera", "app-commit-trace2.json");
+      const { project, written } = await appCommit(context);
       const after = await snapshotProject(project);
       const changed = Object.keys(written).filter((path) => after[path] !== written[path]);
       // The working tree matching what apply wrote is not enough: a hook can also stage other bytes.
@@ -2044,6 +2094,37 @@ const appChecks = [
             .filter(Boolean)
             .join("\n"),
           command: status.display,
+        });
+      }
+    },
+  },
+  {
+    // Without this, "unchanged" could hold only because the hook's `"*"` pattern never matched a
+    // file in a dot folder. Files the hook must rewrite show that it reaches both folders.
+    id: "app-hook-reaches-dot-folders",
+    name: "The app's vp staged hook formats files it is given under .agents/ and .calavera/",
+    issues: ["#1581"],
+    /** @param {RehearsalContext} context */
+    run: async (context) => {
+      const { project } = await appCommit(context);
+      const probes = HOOK_PROBES.map((path) => join(project, path));
+      for (const probe of probes) {
+        await mkdir(dirname(probe), { recursive: true });
+        await writeFile(probe, UNFORMATTED_PROBE);
+      }
+      await commitThroughHook(context, project, "Probe the hook", "app-probe-trace2.json");
+      const untouched = [];
+      for (const path of HOOK_PROBES) {
+        const committed = await context.runOrThrow("git", ["show", `HEAD:${path}`], {
+          cwd: project,
+        });
+        if (committed.stdout === UNFORMATTED_PROBE) untouched.push(path);
+      }
+      if (untouched.length > 0) {
+        throw new CheckFailure({
+          expected: `the hook to format ${HOOK_PROBES.join(" and ")} before the commit`,
+          actual: `committed as written, so the hook did not process: ${untouched.join(", ")}`,
+          command: `(cd ${project} && git commit --message 'Probe the hook')`,
         });
       }
     },
