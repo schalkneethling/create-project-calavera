@@ -1,6 +1,6 @@
 # ADR-0030: A Project Is Managed by Calavera Only When Asked, and Leaving Is Final
 
-- **Status:** Proposed (2026-12-20)
+- **Status:** Accepted (2026-12-23, Schalk Neethling, on #1588)
 - **Date:** 2026-12-20
 - **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1588
 - **Code references:** Code is cited by file and symbol, not by line number.
@@ -81,7 +81,7 @@ Adding one or two tools to an existing project uses `apply`, not `--new`, so it 
 
 Calavera manages only what it records, and a not-managed run leaves no record, so the tooling it installed is the person's, like any other file in the project.
 
-Calavera never adopts tooling it did not record. A project that was ejected or set up without management never comes back under it. A person who wants Calavera to manage again starts a new project with `--managed --new` and moves their work into it.
+Calavera never adopts tooling it did not record. No Calavera command brings a project that was ejected or set up without management back under it. The one exception is a person's own doing: a managed project added to a workspace by hand makes the whole workspace managed (Decision 4). A person who wants Calavera to manage again starts a new project with `--managed --new` and moves their work into it.
 
 ### 2. A run that is not managed writes only what the adopted tooling needs
 
@@ -111,7 +111,7 @@ Calavera never adopts tooling it did not record. A project that was ejected or s
 
 ### 4. No mix
 
-**A folder Calavera manages stays managed.** A folder whose state records a mode has that mode: managed, which `--managed --new` records, or not managed, which a not-managed run records while it works (Decision 2). A folder whose state records no mode, or that has no state, is managed when its state records a profile, which only an apply writes, or when its lock holds an entry. That second rule covers projects that earlier releases manage today, so they stay managed after the upgrade. Every managed run records the managed mode, so a folder that still says it is not managed, for example after a failed cleanup, cannot keep saying so once its workspace is managed. Every apply there is managed until `eject`. A managed project therefore never gains tooling that Calavera installed and left. Any other folder is not managed, whatever phase its setup is in. A `pending-transaction` folder is recovered first, as every apply does today.
+**A folder Calavera manages stays managed.** A folder whose state records a mode has that mode: managed, which `--managed --new` records, or not managed, which a not-managed run records while it works (Decision 2). A folder whose state records no mode, or that has no state, is managed when its state records a profile, which only an apply writes, or when its lock holds an entry. That second rule covers projects that earlier releases manage today, so they stay managed after the upgrade. Every managed run records the managed mode, so a folder that still says it is not managed, for example after a failed cleanup, cannot keep saying so once its workspace is managed. Every apply there is managed until `eject`. No Calavera command therefore leaves tooling in a managed project without recording it. Any other folder is not managed, whatever phase its setup is in. A `pending-transaction` folder is recovered first, as every apply does today.
 
 **A workspace is one project.** The owner ruled that a workspace never mixes managed and unmanaged folders (owner decision, 2026-12-20). A workspace is managed when any of its folders is managed, and every run in any of its folders is then managed. No Calavera command gives a workspace that is not managed a managed folder (see below). A person can still add one by hand, for example by moving a managed project in. The workspace is then managed, and the dry run names the folder that makes it so. Today's workspaces already work this way where they are managed: an integration that applies in each member, and not at the root, is applied from each member folder, so a managed workspace can have records in its members and none at its root. Such a workspace stays managed and needs no change, and its root does not need tooling of its own for its members to be managed.
 
@@ -140,7 +140,7 @@ A new option, `--force`, lets apply overwrite every such file and artifact. `--f
 
 ### 6. `eject` is final
 
-`eject` lists Calavera's whole footprint in its dry run, and approving that list removes all of it, interactively or with `--yes`, whether or not an item was edited (owner decision, 2026-12-20). After `eject`, nothing remains that lets `apply` or the `artifacts` commands resume, and the project cannot come back under management (Decision 1).
+`eject` lists Calavera's whole footprint in its dry run, and approving that list removes all of it, interactively or with `--yes`, whether or not an item was edited (owner decision, 2026-12-20). After `eject`, nothing remains that lets `apply` or the `artifacts` commands resume, and no Calavera command brings the project back under management (Decision 1).
 
 The footprint is Calavera's own files and text. Applying the owner's two rules of 2026-12-20, "edited or not" and "in a file shared with the person, only Calavera's text goes":
 
@@ -167,7 +167,7 @@ These rules stay:
 - **A run that cannot ask needs `--yes`.** With `--json` or no terminal, `eject` refuses without `--yes`, writes nothing, and prints the list.
 - **In a file shared with the person, only Calavera's text goes.** In an MCP harness file, `eject` removes only Calavera's `calavera` entry; in `.gitignore`, only Calavera's own blocks and the markers of the blocks that stay; in `AGENTS.md`, only Calavera's section.
 - **Links are removed, never followed.** Where a footprint path is a symbolic link, `eject` removes the link and never the content it leads to.
-- **The approval covers what was shown.** `eject` reads each item's check again before it removes anything, and removes nothing when an item changed since the list (`executeEject` in `packages/cli/src/eject.js`), so it never removes what the approved list did not show. Today that check reads the text of the guidance and the other shared files, but for the recipe, the state, the lock, and the apply plan it reads only the kind of entry and where it leads (`currentlySeen` and `entryIdentity`), so an edit made while the list is on screen goes unnoticed. Because edited items now go too, item 4 of Decision 10 makes the check read the text of those files as well. For a package folder, the check reads only the payload, or only the kind of entry when no lock entry names the folder. Because `--yes` now removes these folders too, item 4 makes the check cover the whole folder: the hash of every file that `packageCopyHash` in `packages/cli/src/package-copies.js` computes, and each symbolic link with its target. The list still says that edits made before it cannot be detected, because no record covers the whole folder; the check catches a change made after it. The cache and `.calavera/.staging/` keep the check of the kind of entry, because they hold only copies that Calavera can fetch or build again. `.calavera/.transactions` is different: after a commit that failed partway, it can hold the only backup of a file of the person's (`JOURNAL_REFUSAL_REMEDY` in `packages/cli/src/artifact-lifecycle.js`). Item 4 therefore checks its contents as well, and the list says that it may hold backups. In a not-managed run, a file the run itself wrote is compared with the text the run wrote.
+- **The approval covers what was shown.** `eject` reads each item's check again before it removes anything, and removes nothing when an item changed since the list (`executeEject` in `packages/cli/src/eject.js`), so it never removes what the approved list did not show. Today that check reads the text of the guidance and the other shared files, but for the recipe, the state, the lock, and the apply plan it reads only the kind of entry and where it leads (`currentlySeen` and `entryIdentity`), so an edit made while the list is on screen goes unnoticed. Because edited items now go too, item 4 of Decision 10 makes the check read the text of those files as well. For a package folder, the check reads only the payload, or only the kind of entry when no lock entry names the folder. Because `--yes` now removes these folders too, item 4 makes the check cover the whole folder: the hash of every file that `packageCopyHash` in `packages/cli/src/package-copies.js` computes, and each symbolic link with its target. The list still says that edits made before it cannot be detected, because no record covers the whole folder; the check catches a change made after it. The cache keeps the check of the kind of entry, because it holds only copies that Calavera can fetch again. `.calavera/.staging/` and `.calavera/.transactions` are different. The first can hold leftovers of an earlier release that differ from the lock (`packages/cli/src/staging-leftovers.js`). The second can hold more: after a commit that failed partway, it can hold the only backup of a file of the person's (`JOURNAL_REFUSAL_REMEDY` in `packages/cli/src/artifact-lifecycle.js`). Item 4 therefore checks the contents of both, and the list says that `.calavera/.transactions` may hold backups. In a not-managed run, a file the run itself wrote is compared with the text the run wrote.
 - **What `eject` reports.** Scripts that run Calavera and a development dependency on Calavera are reported, not changed (ADR-0017, Decision 4). A footprint outside the workspace is reported too (Decision 4 of this ADR).
 
 **The marker goes.** `eject` no longer writes the `ejected` block. ADR-0020's `ejected` phase is removed: a project with no recipe, no state, and no lock entry reads as `unmanaged`, with or without an old marker. `apply` no longer removes the block. A block that an earlier release wrote stays in the person's `.gitignore` as inert text, which the person can delete; Calavera no longer reads or writes it.
@@ -250,7 +250,7 @@ Vite+ has no equivalent of any part of this decision. Each change removes or nar
 
 **A breaking default.** From the release that ships item 6, `apply` in a folder Calavera does not manage leaves no footprint, and no option changes that; a person who wants a managed project starts it with `--managed --new`. A project Calavera already manages stays managed (Decision 4), so existing managed projects need no change. The release note says so.
 
-**Leaving is final.** A person who ejects, or who set a project up without management, and later wants Calavera to manage it starts a new project with `--managed --new`. Calavera never takes an existing project back under management.
+**Leaving is final.** A person who ejects, or who set a project up without management, and later wants Calavera to manage it starts a new project with `--managed --new`. No Calavera command takes an existing project back under management.
 
 **`--force` is coarse.** In a managed project with one edited file and one project-owned script, `--force` replaces both. A person who wants to keep one of them saves it first, or leaves `--force` off and resolves the stop by hand. The dry run shows both before anything is written.
 
@@ -262,7 +262,7 @@ Vite+ has no equivalent of any part of this decision. Each change removes or nar
 
 **Duplicates are checked by content after leaving.** A project Calavera left has no markers, so a later run recognizes its earlier lines only when they are unchanged. A line the person or an earlier version changed is not recognized and stays; in a hook script that runs every line, such a stale line keeps running, and the person removes it.
 
-**A recipe given to `--new` is not kept by default.** `--new --config` copies the recipe into the new project, and the apply that follows removes it unless the project was created with `--managed --new`. The release note says so.
+**A recipe given to `--new` is not kept by default.** `--config <recipe> --new` copies the recipe into the new project, and the apply that follows removes it unless the project was created with `--managed --new`. The release note says so.
 
 **Old text can remain.** Projects ejected under an earlier release keep the `ejected` block in `.gitignore`; it ignores no path, and the doctors no longer read it. An edited whole-file `AGENTS.md` from an earlier release stays after `eject` and is reported.
 
@@ -283,7 +283,7 @@ The project owner decided on #1588 on 2026-12-19 and 2026-12-20:
 11. Adding one or two tools to an existing project is not managed, and a workspace never mixes managed and unmanaged folders (Decisions 1 and 4).
 12. The guidance moves into `CALAVERA.md`, and `AGENTS.md` holds only a reference to it (Decision 7).
 
-This ADR derives the rest. These follow from the owner's points, the code, earlier decisions, or consistency, and the owner confirms them when accepting this ADR. The owner has already confirmed 17 and 26, because each replaces an earlier owner decision:
+This ADR derives the rest. These follow from the owner's points, the code, earlier decisions, or consistency, and the owner accepted them with this ADR on 2026-12-23. The owner confirmed 17 and 26 separately, because each replaces an earlier owner decision:
 
 13. `--managed` is an option of `--new` only, given before it and refused after it; `apply`, `init --apply`, and the MCP tools take no such input and follow the folder's mode; the Composer offers a `--managed --new` command; `update` and the `artifacts` commands that write run only in a managed folder (Decision 3).
 14. `--managed --new` records the choice in the new project's state before the first apply, a folder that earlier releases manage stays managed, and a project `--new` creates inside a workspace takes the workspace's mode (Decisions 3 and 4).
@@ -293,7 +293,7 @@ This ADR derives the rest. These follow from the owner's points, the code, earli
 18. `--force` is one choice for the whole apply, covers AI artifacts as well as managed files and scripts, leaves edited marked blocks as hard stops, and the MCP tools take one boolean `force` input (Decision 5).
 19. Leaving removes the marker lines of the blocks that stay, keeps a changed marker and reports it, and a later run in either mode skips lines already present and names a negation that cancels one (Decision 8).
 20. An edited whole-file `AGENTS.md` from an earlier release stays and is reported, because nothing separates the person's text from Calavera's in it (Decisions 6 and 7).
-21. The `eject` list still marks edited items, and the rules for links, for re-reading before removal, for reporting, and for refusing without `--yes` when it cannot ask stay; the re-reading also covers the text of the recipe, the state, the lock, and the plan, and the whole of each package folder and of `.calavera/.transactions`, and the last record stays when any removal fails (Decision 6).
+21. The `eject` list still marks edited items, and the rules for links, for re-reading before removal, for reporting, and for refusing without `--yes` when it cannot ask stay; the re-reading also covers the text of the recipe, the state, the lock, and the plan, and the whole of each package folder, of `.calavera/.staging/`, and of `.calavera/.transactions`, and the last record stays when any removal fails (Decision 6).
 22. The `ejected` phase is removed, and an old block stays as inert text (Decision 6).
 23. The temporary folder is `.calavera/tmp/`, it ignores itself with its own `.gitignore`, a leftover plan at the old path is deleted, `eject`'s transient use of `.calavera/.staging/` moves into it, and the transaction folder, the cache, and the handling of pre-#988 leftovers stay where they are (Decision 9).
 24. The implementation items and which of them get their own ADR (Decision 10).
