@@ -15,8 +15,6 @@ import { artifactCatalog } from "@schalkneethling/calavera-artifact-core";
 
 import { hashAiInstall } from "../src/ai/artifacts.js";
 import { runArtifactCommand } from "../src/artifact-lifecycle.js";
-import { integrationCatalog } from "../src/catalog.js";
-import { EJECTED_BLOCK, EJECTED_LINE, readEjectedMarker } from "../src/ejected-marker.js";
 import { applyRecipeObject } from "../src/index.js";
 import { deriveProjectPhase } from "../src/project-phase.js";
 import { buildRecipe } from "../src/recipe.js";
@@ -42,8 +40,6 @@ const registry = () =>
       [OTHER, "0.2.0"],
     ]),
   );
-const marker = (/** @type {string} */ inside) =>
-  `node_modules/\n# calavera:${EJECTED_BLOCK}:start\n${inside}\n# calavera:${EJECTED_BLOCK}:end\n`;
 
 /** @param {(directory: string) => Promise<void>} callback */
 async function inProject(callback) {
@@ -103,12 +99,11 @@ function conditionOf(result, id) {
   return { selected: artifact.selected, ...artifact.condition };
 }
 
-test("a project without a recipe, state, lock, or marker is unmanaged", async () => {
+test("a project without a recipe, state, or lock is unmanaged", async () => {
   await inProject(async () => {
     const result = await derive();
     assert.equal(result.phase, "unmanaged");
     assert.deepEqual(result.artifacts, []);
-    assert.deepEqual(result.marker, { status: "absent" });
     assert.equal(result.rollbackFiles, null);
   });
 });
@@ -118,56 +113,6 @@ test("an empty lock file counts as no lock entries", async () => {
     await mkdir(".calavera");
     await writeJsonFile(LOCK, { schemaVersion: 1, artifacts: [] });
     assert.equal((await derive()).phase, "unmanaged");
-  });
-});
-
-test("the ejected marker without any record is ejected, edited or not", async () => {
-  await inProject(async () => {
-    await writeFile(".gitignore", marker(EJECTED_LINE));
-    let result = await derive();
-    assert.equal(result.phase, "ejected");
-    assert.deepEqual(result.marker, { status: "complete" });
-
-    await writeFile(".gitignore", marker(`${EJECTED_LINE}\ndist/`));
-    result = await derive();
-    assert.equal(result.phase, "ejected");
-    assert.deepEqual(result.marker, { status: "edited" });
-  });
-});
-
-test("a broken or unreadable marker counts as no marker", async () => {
-  await inProject(async () => {
-    await writeFile(".gitignore", `# calavera:${EJECTED_BLOCK}:start\n${EJECTED_LINE}\n`);
-    let result = await derive();
-    assert.equal(result.phase, "unmanaged");
-    assert.deepEqual(result.marker, { status: "broken" });
-
-    await writeFile(
-      ".gitignore",
-      marker(EJECTED_LINE).replace(
-        `# calavera:${EJECTED_BLOCK}:end`,
-        `  # calavera:${EJECTED_BLOCK}:end`,
-      ),
-    );
-    result = await derive();
-    assert.equal(result.phase, "unmanaged");
-    assert.deepEqual(result.marker, { status: "broken" });
-
-    await rm(".gitignore");
-    await mkdir(".gitignore");
-    result = await derive();
-    assert.equal(result.phase, "unmanaged");
-    assert.deepEqual(result.marker, { status: "unreadable", code: "EISDIR" });
-  });
-});
-
-test("the marker next to a record is ignored for the phase but still read", async () => {
-  await inProject(async () => {
-    await writeFile(".gitignore", marker("edited by hand"));
-    await writeRecipe([]);
-    const result = await derive();
-    assert.equal(result.phase, "composed");
-    assert.deepEqual(result.marker, { status: "edited" });
   });
 });
 
@@ -183,8 +128,8 @@ test("--init leaves a bootstrapped project until the base skill is gone", async 
     await writeFile(join(BASE_SKILL, "SKILL.md"), "edited\n");
     assert.equal((await derive()).phase, "bootstrapped");
 
-    // After an eject that removed the base skill and could not write its marker, or a person
-    // deleting it, the same state remains, and the project reads as incomplete (owner decision 18).
+    // After an eject that removed the base skill and stopped before the state, or a person deleting
+    // the skill, the same state remains, and the project reads as incomplete (owner decision 18).
     await rm(BASE_SKILL, { recursive: true });
     result = await derive();
     assert.equal(result.phase, "incomplete");
@@ -613,7 +558,6 @@ test("a pending transaction wins over every other record and lists the rollback"
     assert.deepEqual(result.rollbackFiles, [LOCK]);
     assert.deepEqual(result.artifacts, []);
     assert.equal(result.records, null);
-    assert.equal(result.marker, null);
 
     await writeFile(JOURNAL, "{ not json");
     assert.equal((await derive()).rollbackFiles, null);
@@ -822,16 +766,6 @@ test("the phase function writes nothing into the project", async () => {
   });
 });
 
-test("the ejected block is the fixed text ADR-0017, Amendment 5 names", async () => {
-  await inProject(async () => {
-    await writeFile(
-      ".gitignore",
-      "# calavera:ejected:start\n# create-project-calavera eject removed Calavera's records from this project.\n# calavera:ejected:end\n",
-    );
-    assert.deepEqual(await readEjectedMarker(), { status: "complete" });
-  });
-});
-
 test("a project that --init and apply managed reads incomplete once its recipe is gone", async () => {
   await inProject(async () => {
     runCli(["--init", "--yes", "--mcp-harness", "skip"]);
@@ -865,20 +799,5 @@ test("a bootstrapped project with lock entries reads incomplete once its recipe 
       baseSkillPresent: true,
       packagesPresent: true,
     });
-  });
-});
-
-test("no catalog integration or artifact takes the ejected block's ID", () => {
-  // ADR-0017, Amendment 5: the markers alone identify the block.
-  const ids = [...integrationCatalog, ...artifactCatalog].map(({ id }) => id);
-  assert.ok(ids.length > 0);
-  assert.equal(ids.includes(EJECTED_BLOCK), false);
-});
-
-test("readEjectedMarker reports a missing .gitignore as no marker", async () => {
-  await inProject(async () => {
-    assert.deepEqual(await readEjectedMarker(), { status: "absent" });
-    await writeFile(".gitignore", "node_modules/\n");
-    assert.deepEqual(await readEjectedMarker(), { status: "absent" });
   });
 });
