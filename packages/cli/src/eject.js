@@ -1835,7 +1835,7 @@ export function selectEjectItems(plan, { assumeYes }) {
  *
  * @type {Record<EjectItemKind, number>}
  */
-const STEP_ORDER = {
+export const STEP_ORDER = {
   cache: 0,
   // The `artifact-cache` block also hides the apply plan and its temporary files (ADR-0024), so
   // they go before the block too.

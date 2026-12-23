@@ -1694,3 +1694,40 @@ test("a second --yes lists exactly what the first left, and changes nothing", as
     assert.deepEqual(await snapshotDirectory("."), before);
   });
 });
+
+// Before #1601 this C8 test (ADR-0024, Decision 8, Group 3) used the `ejected` block, which apply no
+// longer reads. The artifact-cache block guards the same property (ADR-0032).
+test("an edited block or a broken marker stops apply before it writes anything", async () => {
+  const start = "# calavera:artifact-cache:start";
+  const end = "# calavera:artifact-cache:end";
+  for (const { gitignore, problem } of [
+    {
+      gitignore: `node_modules/\n${start}\n.calavera/cache/\nmine/\n${end}\n`,
+      problem: /\.gitignore: the Calavera block for artifact-cache /,
+    },
+    {
+      gitignore: `node_modules/\n${start}\n.calavera/cache/\n`,
+      problem: /\.gitignore: [^\n]*artifact-cache/,
+    },
+  ]) {
+    await inProject(async (root) => {
+      const init = runWithoutTerminal(root, ["init", "--yes"]);
+      assert.equal(init.status, 0, init.stderr);
+      // The cache folder makes apply declare the block.
+      await write(".calavera/cache/npm/index", "x\n");
+      await writeFile(".gitignore", gitignore);
+      const before = await snapshotDirectory(".");
+      for (const args of [
+        ["apply", "--dry-run", "--no-install"],
+        ["apply", "--yes", "--no-install"],
+      ]) {
+        const run = runWithoutTerminal(root, args);
+        const output = `${run.stdout}\n${run.stderr}`;
+        assert.equal(run.status, 1, output);
+        assert.match(output, /Calavera stopped before writing anything/);
+        assert.match(output, problem);
+      }
+      assert.deepEqual(await snapshotDirectory("."), before);
+    });
+  }
+});

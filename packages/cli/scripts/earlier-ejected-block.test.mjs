@@ -77,7 +77,7 @@ for (const [label, block] of Object.entries(BLOCKS)) {
     });
   });
 
-  test(`no command reads, changes, or reports a ${label} earlier block`, async () => {
+  test(`no command changes, reports, or stops on a ${label} earlier block`, async () => {
     await inProject(gitignore, async () => {
       const unchanged = async (/** @type {string} */ step) =>
         assert.ok((await readFile(".gitignore", "utf8")).startsWith(gitignore), step);

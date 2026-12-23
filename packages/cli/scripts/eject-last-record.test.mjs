@@ -24,6 +24,7 @@ import { hashArtifactPayload } from "@schalkneethling/calavera-artifact-core/reg
 
 import { hashAiInstall } from "../src/ai/artifacts.js";
 import { APPLY_PLAN_PATH } from "../src/apply-plan.js";
+import { STEP_ORDER } from "../src/eject.js";
 import { ejectSummaryLines } from "../src/eject-summary.js";
 import { agentBootstrapTexts, ejectProject, parseArgs } from "../src/index.js";
 import { deriveProjectPhase } from "../src/project-phase.js";
@@ -222,7 +223,10 @@ test("the cases cover every kind of item eject removes", async () => {
       for (const { kind } of (await eject(["--dry-run"])).items) kinds.add(kind);
     });
   }
-  assert.deepEqual([...kinds].sort(), [...Object.keys(KINDS), "lock", "recipe", "state"].sort());
+  // STEP_ORDER names every kind the type allows, so a new kind fails here until it has a case.
+  const all = Object.keys(STEP_ORDER).sort();
+  assert.deepEqual([...kinds].sort(), all);
+  assert.deepEqual([...Object.keys(KINDS), "lock", "recipe", "state"].sort(), all);
 });
 
 for (const records of RECORDS) {
@@ -342,6 +346,22 @@ test("a .gitignore that leads out of the project does not change which record st
     assert.deepEqual(result.reported, []);
     assert.equal(await exists(STATE), true);
     await assertSecondRunFinishes();
+  });
+});
+
+test("a block an earlier eject left does not change which record stays, and stays itself", async (t) => {
+  // The project was ejected by an earlier release, set up again, and is ejected before an apply.
+  const earlier =
+    "# calavera:ejected:start\n# create-project-calavera eject removed Calavera's records from this project.\n# calavera:ejected:end\n";
+  await inProject(async () => {
+    await writeFootprint({ records: [STATE, LOCK, RECIPE] });
+    await writeFile(".gitignore", `${earlier}${CACHE_BLOCK}`);
+    const result = await whileRefusing(t, "AGENTS.md", () => ejectApproved());
+    assert.equal(result.status, "failed");
+    assert.equal(await exists(STATE), true);
+    assert.equal((await ejectApproved()).status, "ejected");
+    assert.equal(await exists(".calavera"), false);
+    assert.equal(await readFile(".gitignore", "utf8"), earlier);
   });
 });
 

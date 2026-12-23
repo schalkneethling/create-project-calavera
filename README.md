@@ -945,8 +945,8 @@ once everything else it set out to remove is gone. When a removal fails, that
 record stays, `eject` says why and exits with status 1, and running `eject`
 again finishes. Afterward, `doctor`, `artifacts status`, and `artifacts doctor`
 report the project as `unmanaged`. If an earlier release left a block named
-`ejected` in your `.gitignore`, it is a comment that no command reads, so you can
-delete it. The decision record is
+`ejected` in your `.gitignore`, no command reads it, so you can delete it. Keep
+any lines you added inside it. The decision record is
 [ADR-0032](docs/adr/0032-remove-the-ejected-marker-and-phase.md).
 
 `eject` never changes `package.json`. It reports each script that runs

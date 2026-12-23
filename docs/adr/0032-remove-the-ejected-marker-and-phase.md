@@ -12,7 +12,11 @@ ADR-0030, accepted on 2026-12-23, makes `eject` final, so nothing needs to remem
 
 The block did a second job that is easy to miss. `eject` wrote it just before it deleted its last record, and kept that record when the block was not written. The block was not written after any failed removal, so a failed removal of, for example, `AGENTS.md` kept the state only through the block. Removing the block alone would let a run that failed partway delete every record.
 
-That protection also had two gaps. It did not apply when `.gitignore` led to a file outside the project, because `eject` then planned no block, and it did not apply to an `eject --yes` run that left an item for an interactive approval.
+That protection also had three gaps, because it applied only when `eject` planned a block:
+
+- `.gitignore` already held a complete block, for example in a project that was ejected, set up again with `init`, and ejected before any `apply`;
+- `.gitignore` led to a file outside the project;
+- an `eject --yes` run left an item for an interactive approval.
 
 ## Decision
 
@@ -20,7 +24,7 @@ That protection also had two gaps. It did not apply when `.gitignore` led to a f
 
 `eject` writes nothing into `.gitignore` except the removal of the `artifact-cache` block, and it creates no `.gitignore`. `apply` has no special case for the block. `packages/cli/src/ejected-marker.js` is deleted, with the parts of the planners and the summaries that served only the block: the `remove` option of `planGitignoreBlocks`, `fixedBlockIn`, and `fixedBlockProblem` in `packages/cli/src/ignore-lines.js`.
 
-A block that an earlier release wrote stays in the person's `.gitignore`. It holds only comments, so Git ignores no path because of it. No command reads, changes, or reports it, in any state: a complete block, an edited one, and one with a broken marker are all plain text. An edited or broken block therefore no longer stops `apply` or `eject`.
+A block that an earlier release wrote stays in the person's `.gitignore`. As written, it holds only comments, so Git ignores no path because of it; any lines the person added inside it keep working. No command reads, changes, or reports it, in any state: a complete block, an edited one, and one with a broken marker are all plain text. An edited or broken block therefore no longer stops `apply` or `eject`.
 
 ### 2. The phase goes
 
@@ -28,7 +32,7 @@ A block that an earlier release wrote stays in the person's `.gitignore`. It hol
 
 ### 3. The last record stays after any failed removal
 
-The last record is `.calavera/state.json`, or the lock when there is no state, or the recipe when there is neither. `executeEject` in `packages/cli/src/eject.js` removes it after every other item, and keeps it when any other removal failed or was skipped, whatever the item. The next `eject` plans what is left and finishes.
+The last record is `.calavera/state.json`, or the lock when there is no state, or the recipe when there is neither. `executeEject` in `packages/cli/src/eject.js` removes it after every other item, and keeps it when any other removal failed or was skipped, whatever the item. The next `eject` plans what is left and removes it.
 
 - **Which items count.** The rule covers the items the run set out to remove, so it holds for an approved run and for `--yes`. An item that `--yes` leaves for an interactive approval is not a failed removal, so what `--yes` leaves does not change here; item 4 of ADR-0030, Decision 10, changes it.
 - **A record that is already gone does not count.** When the person deletes the state while the list is on screen, the lock is the last record. Otherwise `eject` would protect a file that no longer exists and delete the one that does.
@@ -57,7 +61,7 @@ The release note says:
 
 - `eject` no longer adds the `ejected` block to `.gitignore`, and an ejected project reads as `unmanaged`;
 - code that reads `phase` compares with `unmanaged` instead of `ejected`, and code that reads `phaseNotes`, `ejectedBlock`, or the `marker` check drops it;
-- a block that an earlier release wrote is inert, and the person can delete it;
+- a block that an earlier release wrote is inert, and the person can delete it, keeping any lines they added inside it;
 - `eject` keeps its last record whenever another removal failed.
 
 ## How C8 holds
@@ -68,7 +72,9 @@ The release note says:
 - **Artifacts are not written to `package.json`.** Unchanged.
 - **Conflicts surface as a hard stop or a migration decision.** A failed removal still ends the run as failed, and a record always stays for the next run. An edited `ejected` block is no longer a conflict, because no command writes to it.
 
-ADR-0030, "The tests that change", names no C8 test for this item, and none changes. The tests of the marker, the phase, and the notes go with them.
+**One C8 test changes, which needs the owner's approval with this ADR.** ADR-0030, "The tests that change", names no C8 test for this item. ADR-0024, Decision 8, Group 3, lists one that cannot pass as written: "an edited block or a broken marker stops apply before it writes anything" in `packages/cli/scripts/ejected-block.test.mjs`. It edits or breaks the `ejected` block and expects `apply` to stop, and ADR-0030, Decision 6, says that `apply` no longer reads that block. The property it guards, that such a block stops the dry run and `apply` before either writes anything in the project, still holds for every block Calavera manages. The test therefore moves to `packages/cli/scripts/eject-command.test.mjs` under the same title and uses the `artifact-cache` block, with the same comparison of the whole project. One assertion does not move: the refusal for the `ejected` block quoted none of the person's lines, while the refusal for a recorded block shows what the block holds, as ADR-0016, Decision 2, describes.
+
+The other tests of the marker, the phase, and the notes go with them.
 
 ## Litmus test
 
@@ -80,7 +86,7 @@ Vite+ has no equivalent, because this is Calavera's own lifecycle.
 
 **A lock without entries as the last record reads as `unmanaged`.** When it is all that a failed run kept, the doctors do not say that an `eject` is unfinished, as before this ADR. `eject` still finds the lock and finishes.
 
-**More failed runs keep a record.** A run with `--yes`, and a run in a project whose `.gitignore` leads outside the project, now keep the last record too.
+**More failed runs keep a record.** The three gaps in the Context are closed.
 
 ## Alternatives considered
 
