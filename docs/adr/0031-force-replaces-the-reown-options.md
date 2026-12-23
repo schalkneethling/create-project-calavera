@@ -1,6 +1,6 @@
 # ADR-0031: `--force` Replaces the Four Reown Options
 
-- **Status:** Proposed. The owner approved this ADR in advance on 2026-12-23, on #1600, within the limits recorded there. Three points go beyond them and wait for the owner ("Open questions for the owner"): a symbolic link that leads outside the project, the refusal of every undeclared MCP input, and test changes that ADR-0030 does not name.
+- **Status:** Accepted (2026-12-23, Schalk Neethling). The owner approved the direction in advance on #1600, and then accepted the three points that go beyond that approval ("Owner decisions").
 - **Date:** 2026-12-23
 - **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1600
 - **Code references:** Code is cited by file and symbol, not by line number.
@@ -54,7 +54,7 @@ npm has a `--force` option of its own, so `npm create project-calavera apply --f
 
 `inspect_project`, `dry_run_apply`, and `apply_recipe` take `force`, an optional boolean that defaults to `false`.
 
-The three input schemas become strict, so a call with an input the tool does not declare fails with an error that names the input, before the tool runs. This is how the tools reject `reownManagedFiles` and `reownPackageScripts`, which #1600 requires. Rejecting only those two names would keep them in the code, which the removal rule in AGENTS.md rules out. The consequence is wider than the two names: any other undeclared input to these three tools, which is ignored today, is an error too. An agent that passes `config` to `inspect_project`, which only the other two tools declare, is one example. No declared input changes. The owner confirms this (question 2). `callMcpTool`, which tests call without the server, applies the same check.
+The three input schemas become strict, so a call with an input the tool does not declare fails with an error that names the input, before the tool runs. This is how the tools reject `reownManagedFiles` and `reownPackageScripts`, which #1600 requires. Rejecting only those two names would keep them in the code, which the removal rule in AGENTS.md rules out. The consequence is wider than the two names: any other undeclared input to these three tools, which is ignored today, is an error too. An agent that passes `config` to `inspect_project`, which only the other two tools declare, is one example. No declared input changes. The owner accepted this (owner decision 2). `callMcpTool`, which tests call without the server, applies the same check.
 
 - **`inspect_project`** with `force: true` reports the managed files and scripts `--force` would replace as warnings, not as conflicts. It does not report AI artifacts, with or without `force`, because comparing them needs the package from the registry or the cache. The input description says that `dry_run_apply` gives the whole list.
 - **`dry_run_apply`** with `force: true` returns the whole list (Decision 4) and writes the plan (Decision 5).
@@ -79,6 +79,7 @@ Everything else keeps its rule, with or without `--force`:
 - **Marked blocks.** An edited block in `.gitignore` or `.vite-hooks/`, and a hook group the person edited, stop apply (ADR-0015, Decision 5; ADR-0016, Decision 2).
 - **A blocked rename.** When `lint` holds a value Calavera wrote and `lint:styles` holds one of the person's, the plan does not write `lint:styles` (`planScriptRenames`), and today's reown option refuses the name for that reason. `--force` replaces what `--reown-package-script` replaces today (ADR-0030, Decision 5), so both scripts stay, and `legacy-package-script-conflict` keeps naming the remedy.
 - **The recipe.** A `calavera.config.json` that differs from one given with `--config`, or that `init` composes, keeps its own checks.
+- **A file behind a link that leads outside the project.** Apply and its dry run stop when `--force` would overwrite one (owner decision 1).
 - **An item of the wrong kind,** such as a folder where a managed file goes. Apply cannot show or replace its contents as a file, so it stops, as today. The error names the path, which today's `EISDIR` error does not.
 - **The `artifacts` commands and the bootstrap.** They have no `--force`. They still refuse to overwrite an edited artifact, with the message they have today.
 
@@ -167,19 +168,20 @@ Two parts of the code must move for that to be true:
 
 Apply reads each item again right before it overwrites it, and stops when it changed. This closes the time a prompt or an install leaves open.
 
-| Apply stops when                                                                    | The remedy it names                                                                                                                                |
-| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A managed file or artifact is edited or unrecorded, and the run has no `--force`    | Keep it: move or rename the file, or deselect the tool. Replace it: run the dry run with `--force`, which lists everything `--force` would replace |
-| The plan cannot be used, including one with schema version 2                        | Run the dry run again, or delete the plan                                                                                                          |
-| The plan has `force: true`, and the run has no `--force`                            | Run apply with `--force` to apply what the dry run showed, or run the dry run again without it                                                     |
-| The plan has `force: false`, and the run has `--force`                              | Run the dry run with `--force`, or run apply without it                                                                                            |
-| The recipe, the lock, or the artifact list differs from the plan                    | As today, with `--force` in the dry-run command when the run has it                                                                                |
-| Apply would overwrite an item the plan does not list                                | Run the dry run with `--force` again, and review the item it names                                                                                 |
-| A listed item changed, or no longer exists, since the dry run                       | The same                                                                                                                                           |
-| An item changed between the comparison and its write                                | The same; the error names what this run already wrote                                                                                              |
-| There is no plan, the run has an overwrite, it cannot ask, and `--yes` is not given | Run the dry run with `--force` and then apply, or add `--yes`                                                                                      |
-| `apply_recipe` has an overwrite and no plan                                         | Call `dry_run_apply` with `force: true` and show the result to the user                                                                            |
-| An item is of the wrong kind                                                        | Move it away, then run the command again                                                                                                           |
+| Apply stops when                                                                                      | The remedy it names                                                                                                                                |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A managed file or artifact is edited or unrecorded, and the run has no `--force`                      | Keep it: move or rename the file, or deselect the tool. Replace it: run the dry run with `--force`, which lists everything `--force` would replace |
+| The plan cannot be used, including one with schema version 2                                          | Run the dry run again, or delete the plan                                                                                                          |
+| The plan has `force: true`, and the run has no `--force`                                              | Run apply with `--force` to apply what the dry run showed, or run the dry run again without it                                                     |
+| The plan has `force: false`, and the run has `--force`                                                | Run the dry run with `--force`, or run apply without it                                                                                            |
+| The recipe, the lock, or the artifact list differs from the plan                                      | As today, with `--force` in the dry-run command when the run has it                                                                                |
+| Apply would overwrite an item the plan does not list                                                  | Run the dry run with `--force` again, and review the item it names                                                                                 |
+| A listed item changed, or no longer exists, since the dry run                                         | The same                                                                                                                                           |
+| An item changed between the comparison and its write                                                  | The same; the error names what this run already wrote                                                                                              |
+| There is no plan, the run has an overwrite, it cannot ask, and `--yes` is not given                   | Run the dry run with `--force` and then apply, or add `--yes`                                                                                      |
+| `apply_recipe` has an overwrite and no plan                                                           | Call `dry_run_apply` with `force: true` and show the result to the user                                                                            |
+| An item is of the wrong kind                                                                          | Move it away, then run the command again                                                                                                           |
+| `--force` would overwrite a file through a link that leads outside the project; the dry run stops too | Replace the link with a file, then run the command again                                                                                           |
 
 In MCP, each remedy names `dry_run_apply` and `force: true` in place of the command.
 
@@ -212,20 +214,21 @@ With a plan, apply does not ask again, because the plan is the approval. `--yes`
 - **Documents.** The README, `docs/vite-plus.md`, `SKILL.md` in `packages/cli/src/bootstrap/calavera/` and in `packages/artifacts/skill-calavera/`, and the line patterns in `scripts/rehearsal-checks.mjs`.
 - **Earlier ADRs.** The pull request with the code adds a dated note to ADR-0018, ADR-0024, and ADR-0025.
 
-## Open questions for the owner
+## Owner decisions
 
-### 1. What does `--force` do with a symbolic link that leads outside the project?
+The owner accepted these three points on 2026-12-23. Each goes beyond the advance approval on #1600.
 
-The advance approval reserves "a wider or narrower set of files that `--force` overwrites" for the owner, and each answer changes what is overwritten.
+### 1. `--force` stops at a link that leads outside the project
+
+The advance approval reserved "a wider or narrower set of files that `--force` overwrites" for the owner, and this rule narrows it.
 
 Apply writes a managed file with `writeFile`, which follows a link. On 2026-12-23, `.editorconfig` was made a link to an edited file outside the project, and `apply --reown-managed-file .editorconfig` replaced the contents of the outside file. `--force` would extend this to unrecorded files, where such links are more likely: a person who links `.editorconfig` to a shared one in their home folder never had Calavera write it.
 
-- **Stop (recommended).** When `--force` would overwrite a file through a link that leads outside the project, apply and its dry run stop, and the remedy is to replace the link with a file. The owner chose this rule for the files the bootstrap writes (#1239), and #1434 followed it for the state file. The safety invariants in AGENTS.md (C8) say that Calavera writes into projects.
-- **Follow it.** `--force` replaces the outside file, and the dry run names where the link leads. The set of files is then exactly what ADR-0030 describes.
+When `--force` would overwrite a file through a link that leads outside the project, apply and its dry run therefore stop, and the remedy is to replace the link with a file. The owner chose the same rule for the files the bootstrap writes (#1239), and #1434 followed it for the state file. The safety invariants in AGENTS.md (C8) say that Calavera writes into projects.
 
-Two related cases exist today without any option, and neither is an overwrite in the sense of this ADR: apply creates a missing file through a dangling link, and it updates a recorded, unedited file through a link. Both can write outside the project. They need an issue of their own, whatever the answer here.
+Two related cases exist today without any option, and neither is an overwrite in the sense of this ADR: apply creates a missing file through a dangling link, and it updates a recorded, unedited file through a link. Both can write outside the project, and this ADR does not change them. They need an issue of their own.
 
-The other links need no answer, and the dry run says which case applies:
+For every other link, the dry run says which case applies:
 
 | The link                                                                       | What `--force` does                                                              |
 | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
@@ -233,20 +236,20 @@ The other links need no answer, and the dry run says which case applies:
 | A hook or agent without a lock entry                                           | Replaces the link itself, because the install transaction moves files into place |
 | A skill folder                                                                 | Replaces the link itself, and never touches what it leads to                     |
 
-### 2. May the three MCP tools refuse every undeclared input?
+### 2. The three MCP tools refuse every undeclared input
 
-#1600 requires that they reject the two old inputs, and the approval reserves a change to another MCP input. A strict schema rejects the old inputs without keeping their names, but it also refuses any other undeclared input (Decision 2). **Recommended: yes.** The alternative is a check that names the two old inputs, which must later be removed.
+#1600 requires that they reject the two old inputs, and the approval reserved a change to another MCP input. A strict schema rejects the old inputs without keeping their names, and it also refuses any other undeclared input (Decision 2).
 
-### 3. May these C8 tests change?
+### 3. Two C8 test changes that ADR-0030 does not name
 
-ADR-0030, "The tests that change", does not name them, and #1600 allows only the changes named there. **Recommended: yes,** because each follows from ADR-0030, Decision 3.
+ADR-0030, "The tests that change", does not name them, and #1600 allows only the changes named there. Both follow from ADR-0030, Decision 3.
 
 - `expectedApplyPlan` in `project-snapshot.mjs`, which `assertOnlyApplyPlanWritten` compares the plan with, expects schema version 3, `force`, and `overwrites`. The comparison stays exact. Eight test files use it.
 - In `apply-plan.test.mjs`, "a dry run without artifacts writes no plan, and its apply deletes an earlier plan …" starts from an earlier plan and asserts that the dry run changes nothing. It asserts instead that the dry run deletes that plan and writes nothing else.
 
 ## How C8 holds
 
-- **Only the CLI writes into projects.** `--force` adds no writer. Question 1 covers the way it could write outside a project.
+- **Only the CLI writes into projects.** `--force` adds no writer. It does not overwrite a file outside the project (owner decision 1).
 - **`dry_run_apply` is the approval boundary.** The dry run lists every overwrite with both versions, the plan records each with a digest, and an apply with a plan overwrites no other item. `apply_recipe` overwrites nothing without a plan. Today, by contrast, a reown input replaces whatever the file holds when apply runs.
 - **Local edits are preserved.** Without `--force`, every refusal and every kept script stays. With it, the person has asked for the loss and has seen it, or has accepted it unseen by typing `--yes`.
 - **Artifacts are not written to `package.json`.** Unchanged.
@@ -254,7 +257,7 @@ ADR-0030, "The tests that change", does not name them, and #1600 allows only the
 
 ### The tests that change
 
-The C8 tests that change are those ADR-0030 names for this item, and those in question 3 once the owner agrees. If any other cannot pass, the implementation stops and opens a decision issue.
+The C8 tests that change are those ADR-0030 names for this item, and those in owner decision 3. If any other cannot pass, the implementation stops and opens a decision issue.
 
 - **`check-config-schema.test.mjs`:** "apply can re-own approved managed file drift before writing recipe updates" passes `force: true`. It keeps its assertions that apply refuses the edited file without the option and replaces it with the option. Its title says that the edit is replaced, which settles #1260. The case for the option parser covers `--force`.
 - **`reown-managed-file-wording.test.mjs`:** is renamed after `--force`, and checks the same warning, help text, input description, and skill line in the new words.
@@ -263,7 +266,7 @@ The C8 tests that change are those ADR-0030 names for this item, and those in qu
 - **Two fixtures with the schema version:** `apply-plan-module.test.mjs` and `formatted-package-copies.test.mjs` hold the number 2, which becomes 3.
 - **Tests outside C8 that pass a reown option or assert its messages:** change their input and expected text only. `git grep -i reown` lists them.
 
-New tests cover each row of the tables in Decisions 5, 6, and 7, through the CLI and through MCP, and each fails when its check is removed. They include a file that appears after the dry run, a file added to a skill folder, a symbolic link in a skill folder, a script whose value is not a string, an unlocked artifact whose output exists, a folder without a `package.json`, with and without `create-here`, where a stop leaves none behind, a dry run with `--tool`, a declined question that leaves no staging folder, and the old inputs refused by the running MCP server.
+New tests cover each row of the tables in Decisions 5, 6, and 7, through the CLI and through MCP, and each fails when its check is removed. They include a file that appears after the dry run, a file added to a skill folder, a symbolic link in a skill folder, a link that leads outside the project, a script whose value is not a string, an unlocked artifact whose output exists, a folder without a `package.json`, with and without `create-here`, where a stop leaves none behind, a dry run with `--tool`, a declined question that leaves no staging folder, and the old inputs refused by the running MCP server.
 
 ## Changeset and release note
 
@@ -304,3 +307,4 @@ Vite+ has no equivalent. This is Calavera's own lifecycle (ADR-0030, "Litmus tes
 - **Delete the earlier plan whenever a dry run stops.** Not chosen. A registry failure would discard the artifact versions the person reviewed, and the next apply would resolve them again (ADR-0024, Decision 2).
 - **Let `--yes` get past a plan that does not match.** Not chosen. It would turn the plan's hard stop into a question that is already answered.
 - **Print `apply --force` as the command that replaces a kept script.** Not chosen. The person asked about one script, and the command replaces every item (Decision 8).
+- **Follow a link that leads outside the project.** Not chosen (owner decision 1). `--force` would replace a file that other projects may share.
