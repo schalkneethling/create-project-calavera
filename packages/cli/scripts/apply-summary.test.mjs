@@ -123,7 +123,7 @@ const dispatcherSummary =
  * plan a dry run writes, or one an interrupted dry run leaves, does not show in `git status`.
  */
 const cacheLines =
-  '".calavera/cache/", ".calavera/artifact-transaction.lock", ".calavera/artifact-transaction.lock.*.tmp", ".calavera/artifact-transaction.lock.*.takeover", ".calavera/apply-plan.json", ".calavera/apply-plan.json.*.tmp"';
+  '".calavera/cache/", ".calavera/artifact-transaction.lock", ".calavera/artifact-transaction.lock.*.tmp", ".calavera/artifact-transaction.lock.*.takeover"';
 
 const notes = [
   "Notes:",

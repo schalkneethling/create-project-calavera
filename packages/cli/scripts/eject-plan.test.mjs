@@ -726,20 +726,17 @@ test(
         );
         assert.equal(outcome.failed[0]?.error.code ?? "", "EACCES");
         // The package folder is no longer in .calavera/packages/, half removed, but whole in
-        // .calavera/.staging/, which the next run removes.
+        // .calavera/tmp/, which the next run removes.
         assert.deepEqual(await readdir(".calavera/packages/skill-project-goal"), []);
-        const [holder] = await readdir(".calavera/.staging");
+        const [holder] = (await readdir(".calavera/tmp")).filter((name) => name !== ".gitignore");
         assert.ok(holder?.startsWith("eject-"));
-        assert.equal(
-          await readFile(`.calavera/.staging/${holder}/package/locked/file`, "utf8"),
-          "x\n",
-        );
+        assert.equal(await readFile(`.calavera/tmp/${holder}/package/locked/file`, "utf8"), "x\n");
       } finally {
-        const [holder] = await readdir(".calavera/.staging");
-        await chmod(`.calavera/.staging/${holder}/package/locked`, 0o755);
+        const [holder] = (await readdir(".calavera/tmp")).filter((name) => name !== ".gitignore");
+        await chmod(`.calavera/tmp/${holder}/package/locked`, 0o755);
       }
       const next = await planEject({ guidance, loadFormatter, dryRun: false });
-      assert.equal(item(next, ".calavera/.staging").kind, "transient");
+      assert.equal(item(next, ".calavera/tmp").kind, "transient");
     });
   },
 );

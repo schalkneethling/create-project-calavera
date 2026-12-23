@@ -1453,7 +1453,7 @@ test("a pre-commit hook counts as run only when the top-level git commit started
 });
 
 // ---------------------------------------------------------------------------------------------
-// ADR-0024: an apply dry run whose recipe selects an artifact writes .calavera/apply-plan.json and
+// ADR-0024: an apply dry run whose recipe selects an artifact writes .calavera/tmp/apply-plan.json and
 // nothing else, and the plan holds what the dry run's JSON report lists (#1470).
 
 const PLAN_RECIPE = { ai: [{ id: "skill-release-with-confidence" }] };
@@ -1473,14 +1473,16 @@ const PLAN_REPORT = {
 };
 
 /**
- * A project with a `.calavera/` folder, optionally holding `lock` as its artifact lock, the
- * snapshot taken before its dry run, and a writer that stands in for the dry run's plan.
+ * A project with a `.calavera/tmp/` folder and its `.gitignore`, optionally holding `lock` as its
+ * artifact lock, the snapshot taken before its dry run, and a writer that stands in for the dry
+ * run's plan.
  *
  * @param {string} [lock]
  */
 async function planFixture(lock) {
   const project = await mkdtemp(join(scratch, "apply-plan-"));
-  await mkdir(join(project, ".calavera"));
+  await mkdir(join(project, ".calavera", "tmp"), { recursive: true });
+  await writeFile(join(project, ".calavera", "tmp", ".gitignore"), "*\n");
   await writeFile(join(project, ".calavera", "state.json"), "{}\n");
   if (lock !== undefined) await writeFile(join(project, ".calavera", "artifacts.lock.json"), lock);
   await writeFile(join(project, "package.json"), "{}\n");
@@ -1490,7 +1492,7 @@ async function planFixture(lock) {
   return { project, before, writePlan };
 }
 
-test("an apply dry run passes when it writes only a plan that holds what its report lists (#1470)", async () => {
+test("an apply dry run passes when it writes only its plan folder, with a plan that holds what its report lists (#1470)", async () => {
   const unlocked = await planFixture();
   await unlocked.writePlan(
     expectedApplyPlan({
@@ -1526,8 +1528,8 @@ test("an apply dry run fails when it changes a file other than the plan, and nam
   await writeFile(join(fixture.project, "package.json"), '{ "scripts": {} }\n');
   await assertCheckFails(
     assertDryRunWroteOnlyPlan(fixture.project, fixture.before, PLAN_REPORT, "dry run"),
-    /^a dry run to change only \.calavera\/apply-plan\.json/,
-    /^changed: \.calavera\/apply-plan\.json, package\.json$/,
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+    /^changed: \.calavera\/tmp\/apply-plan\.json, package\.json$/,
   );
 });
 
@@ -1535,8 +1537,8 @@ test("an apply dry run fails when it writes no plan for a recipe that selects an
   const fixture = await planFixture();
   await assertCheckFails(
     assertDryRunWroteOnlyPlan(fixture.project, fixture.before, PLAN_REPORT, "dry run"),
-    /^a dry run to change only \.calavera\/apply-plan\.json/,
-    /^no \.calavera\/apply-plan\.json\nchanged: nothing$/,
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+    /^no \.calavera\/tmp\/apply-plan\.json\nchanged: nothing$/,
   );
 });
 
@@ -1551,8 +1553,8 @@ test("an apply dry run fails when its plan differs from what its report lists (#
   );
   await assertCheckFails(
     assertDryRunWroteOnlyPlan(fixture.project, fixture.before, PLAN_REPORT, "dry run"),
-    /^a dry run to change only \.calavera\/apply-plan\.json/,
-    /^\.calavera\/apply-plan\.json differs in artifacts\. It holds:\n[\s\S]*"version": "1\.1\.0"[\s\S]*\nThe report and the lock describe:\n[\s\S]*"version": "1\.2\.0"/,
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+    /^\.calavera\/tmp\/apply-plan\.json differs in artifacts\. It holds:\n[\s\S]*"version": "1\.1\.0"[\s\S]*\nThe report and the lock describe:\n[\s\S]*"version": "1\.2\.0"/,
   );
   // A plan for another recipe fails the same way.
   await fixture.writePlan(
@@ -1564,9 +1566,9 @@ test("an apply dry run fails when its plan differs from what its report lists (#
   );
   await assertCheckFails(
     assertDryRunWroteOnlyPlan(fixture.project, fixture.before, PLAN_REPORT, "dry run"),
-    /^a dry run to change only \.calavera\/apply-plan\.json/,
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
     new RegExp(
-      `^\\.calavera\\/apply-plan\\.json differs in recipeHash\\. [\\s\\S]*\\nThe report and the lock describe:\\n[\\s\\S]*"recipeHash": "${RegExp.escape(expectedApplyPlan({ recipe: PLAN_RECIPE }).recipeHash)}"`,
+      `^\\.calavera\\/tmp\\/apply-plan\\.json differs in recipeHash\\. [\\s\\S]*\\nThe report and the lock describe:\\n[\\s\\S]*"recipeHash": "${RegExp.escape(expectedApplyPlan({ recipe: PLAN_RECIPE }).recipeHash)}"`,
     ),
   );
 });
@@ -1582,15 +1584,15 @@ test("an apply dry run fails when its plan's package copies differ from what its
   );
   await assertCheckFails(
     assertDryRunWroteOnlyPlan(fixture.project, fixture.before, PLAN_REPORT, "dry run"),
-    /^a dry run to change only \.calavera\/apply-plan\.json/,
-    /^\.calavera\/apply-plan\.json differs in packageCopies\. It holds:\n[\s\S]*"hash": "sha256-other"[\s\S]*\nThe report and the lock describe:\n[\s\S]*"hash": "sha256-copy"/,
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+    /^\.calavera\/tmp\/apply-plan\.json differs in packageCopies\. It holds:\n[\s\S]*"hash": "sha256-other"[\s\S]*\nThe report and the lock describe:\n[\s\S]*"hash": "sha256-copy"/,
   );
   // A plan that leaves the copies out fails the same way.
   await fixture.writePlan(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT] }));
   await assertCheckFails(
     assertDryRunWroteOnlyPlan(fixture.project, fixture.before, PLAN_REPORT, "dry run"),
-    /^a dry run to change only \.calavera\/apply-plan\.json/,
-    /^\.calavera\/apply-plan\.json differs in packageCopies\./,
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+    /^\.calavera\/tmp\/apply-plan\.json differs in packageCopies\./,
   );
 });
 
@@ -1745,11 +1747,11 @@ test("apply-dry-run-output fails when the dry run changes a file other than the 
   };
   await assertCheckFails(
     check.run(context),
-    /^a dry run to change only \.calavera\/apply-plan\.json/,
-    /^changed: \.calavera\/apply-plan\.json, \.calavera\/state\.json$/,
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+    /^changed: \.calavera\/state\.json, \.calavera\/tmp\/apply-plan\.json$/,
   );
 
-  // The rehearsal failure of run 47195358687: a dry run that writes only the plan passes the
+  // The rehearsal failure of run 47195358687: a dry run that writes only its plan folder passes the
   // dry-run assertion, so the check goes on to the listing, which this stub's output fails.
   await writeFile(join(fixture.project, ".calavera", "state.json"), "{}\n");
   const listingOnly = { ...context, shared: new Map(context.shared) };
@@ -1786,13 +1788,13 @@ test("an apply dry run fails when its plan's lock digest is not the lock's (#147
         { recipe: PLAN_RECIPE, autoInstalledArtifacts: [], packageCopies: [] },
         "dry run",
       ),
-      /^a dry run to change only \.calavera\/apply-plan\.json/,
-      /^\.calavera\/apply-plan\.json differs in lockHash\. /,
+      /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+      /^\.calavera\/tmp\/apply-plan\.json differs in lockHash\. /,
     );
   }
 });
 
-test("an apply dry run may create .calavera/ for its plan, but nothing else (#1470)", async () => {
+test("an apply dry run may create .calavera/tmp/ for its plan, but nothing else (#1470)", async () => {
   /** A project with no `.calavera/` folder yet, and its snapshot. */
   const bare = async () => {
     const project = await mkdtemp(join(scratch, "apply-plan-bare-"));
@@ -1800,28 +1802,40 @@ test("an apply dry run may create .calavera/ for its plan, but nothing else (#14
     return { project, before: await snapshotDirectory(project) };
   };
   const plan = `${JSON.stringify(expectedApplyPlan({ recipe: PLAN_RECIPE, artifacts: [PLAN_ARTIFACT], packageCopies: [PLAN_COPY] }), null, 2)}\n`;
+  /** What a dry run writes into a project: the folder, its .gitignore, and the plan. */
+  const writeDryRun = async (/** @type {string} */ project, ignore = "*\n") => {
+    await mkdir(join(project, ".calavera", "tmp"), { recursive: true });
+    await writeFile(join(project, ".calavera", "tmp", ".gitignore"), ignore);
+    await writeFile(join(project, APPLY_PLAN_PATH), plan);
+  };
 
   const created = await bare();
-  await mkdir(join(created.project, ".calavera"));
-  await writeFile(join(created.project, APPLY_PLAN_PATH), plan);
+  await writeDryRun(created.project);
   await assertDryRunWroteOnlyPlan(created.project, created.before, PLAN_REPORT, "dry run");
 
   const alsoChanged = await bare();
-  await mkdir(join(alsoChanged.project, ".calavera"));
-  await writeFile(join(alsoChanged.project, APPLY_PLAN_PATH), plan);
+  await writeDryRun(alsoChanged.project);
   await writeFile(join(alsoChanged.project, "package.json"), '{ "name": "x" }\n');
   await assertCheckFails(
     assertDryRunWroteOnlyPlan(alsoChanged.project, alsoChanged.before, PLAN_REPORT, "dry run"),
-    /^a dry run to change only \.calavera\/apply-plan\.json/,
-    /^changed: \.calavera\/, \.calavera\/apply-plan\.json, package\.json$/,
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+    /^changed: \.calavera\/, \.calavera\/tmp\/, \.calavera\/tmp\/\.gitignore, \.calavera\/tmp\/apply-plan\.json, package\.json$/,
+  );
+
+  const notIgnored = await bare();
+  await writeDryRun(notIgnored.project, "");
+  await assertCheckFails(
+    assertDryRunWroteOnlyPlan(notIgnored.project, notIgnored.before, PLAN_REPORT, "dry run"),
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+    /^\.calavera\/tmp\/\.gitignore does not hold the single line \*$/,
   );
 
   const emptyFolder = await bare();
   await mkdir(join(emptyFolder.project, ".calavera"));
   await assertCheckFails(
     assertDryRunWroteOnlyPlan(emptyFolder.project, emptyFolder.before, PLAN_REPORT, "dry run"),
-    /^a dry run to change only \.calavera\/apply-plan\.json/,
-    /^no \.calavera\/apply-plan\.json\nchanged: \.calavera\/$/,
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+    /^no \.calavera\/tmp\/apply-plan\.json\nchanged: \.calavera\/$/,
   );
 });
 
@@ -1837,8 +1851,8 @@ test("an apply dry run fails when the plan was there before it, or is a link, or
   const withPlan = await snapshotDirectory(earlier.project);
   await assertCheckFails(
     assertDryRunWroteOnlyPlan(earlier.project, withPlan, PLAN_REPORT, "dry run"),
-    /^a dry run to change only \.calavera\/apply-plan\.json/,
-    /^\.calavera\/apply-plan\.json existed before the dry run, so the check cannot tell whether the dry run wrote it\nchanged: nothing$/,
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+    /^\.calavera\/tmp\/apply-plan\.json existed before the dry run, so the check cannot tell whether the dry run wrote it\nchanged: nothing$/,
   );
 
   const linked = await planFixture();
@@ -1857,16 +1871,16 @@ test("an apply dry run fails when the plan was there before it, or is a link, or
   await symlink(target, join(linked.project, APPLY_PLAN_PATH));
   await assertCheckFails(
     assertDryRunWroteOnlyPlan(linked.project, linkedBefore, PLAN_REPORT, "dry run"),
-    /^a dry run to change only \.calavera\/apply-plan\.json/,
-    /^\.calavera\/apply-plan\.json is a symbolic link, link to /,
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+    /^\.calavera\/tmp\/apply-plan\.json is a symbolic link, link to /,
   );
 
   const broken = await planFixture();
   await writeFile(join(broken.project, APPLY_PLAN_PATH), "{ not json\n");
   await assertCheckFails(
     assertDryRunWroteOnlyPlan(broken.project, broken.before, PLAN_REPORT, "dry run"),
-    /^a dry run to change only \.calavera\/apply-plan\.json/,
-    /^\.calavera\/apply-plan\.json is not JSON:\n\{ not json$/,
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+    /^\.calavera\/tmp\/apply-plan\.json is not JSON:\n\{ not json$/,
   );
 });
 
@@ -2046,8 +2060,8 @@ test("both apply dry-run checks fail when only the --json run writes a plan (#14
         }),
       ),
     }),
-    /^a dry run to change only \.calavera\/apply-plan\.json/,
-    /^no \.calavera\/apply-plan\.json\nchanged: nothing$/,
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+    /^no \.calavera\/tmp\/apply-plan\.json\nchanged: nothing$/,
   );
 
   const second = await planFixture();
@@ -2070,8 +2084,8 @@ test("both apply dry-run checks fail when only the --json run writes a plan (#14
         expectedApplyPlan({ recipe: PLAN_RECIPE }),
       ),
     }),
-    /^a dry run to change only \.calavera\/apply-plan\.json/,
-    /^no \.calavera\/apply-plan\.json\nchanged: nothing$/,
+    /^a dry run to change only \.calavera\/tmp\/apply-plan\.json/,
+    /^no \.calavera\/tmp\/apply-plan\.json\nchanged: nothing$/,
   );
 });
 
@@ -2098,7 +2112,7 @@ test("clean --dry-run still fails when it writes an apply plan, because it may c
   await assertCheckFails(
     check.run(context),
     /^a dry run to leave the project unchanged$/,
-    /^changed: \.calavera\/apply-plan\.json$/,
+    /^changed: \.calavera\/tmp\/apply-plan\.json$/,
   );
 });
 
@@ -2129,9 +2143,10 @@ test("the second dry run fails when a next-step command it prints does not work 
         pasted.push(args[3] ?? "");
         return result(1, "pnpm: command broken");
       }
-      // Each dry run writes the plan its recipe selects an artifact for, and creates `.calavera/`
-      // for it (ADR-0024).
-      await mkdir(join(project, ".calavera"), { recursive: true });
+      // Each dry run writes the plan its recipe selects an artifact for, and creates
+      // `.calavera/tmp/` and its `.gitignore` for it (ADR-0024; ADR-0030, Decision 9).
+      await mkdir(join(project, ".calavera", "tmp"), { recursive: true });
+      await writeFile(join(project, ".calavera", "tmp", ".gitignore"), "*\n");
       await writeFile(
         join(project, APPLY_PLAN_PATH),
         `${JSON.stringify(expectedApplyPlan({ recipe: PLAN_RECIPE }), null, 2)}\n`,

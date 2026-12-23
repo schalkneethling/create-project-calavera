@@ -1,0 +1,122 @@
+// @ts-check
+// ADR-0030, Decision 9 (#1599): `.calavera/tmp/` holds Calavera's transient files outside an
+// artifact transaction: the apply plan a dry run writes, and the package folders `eject` stages
+// before it deletes them. The folder ignores itself, so none of them shows in `git status`.
+import { lstat, mkdir, readFile, readdir, realpath, rm, rmdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve, sep } from "node:path";
+
+const CALAVERA_ROOT = ".calavera";
+export const TRANSIENT_ROOT = `${CALAVERA_ROOT}/tmp`;
+export const IGNORE_NAME = ".gitignore";
+const IGNORE_TEXT = "*\n";
+/** The prefix of the folder `eject` moves a package folder into before it deletes it. */
+export const EJECT_HOLDER_PREFIX = "eject-";
+// `mkdtemp` appends six characters to the prefix, and eject puts only `package` inside.
+const HOLDER_NAME = new RegExp(`^${EJECT_HOLDER_PREFIX}[A-Za-z0-9]{6}$`);
+const HOLDER_CONTENT = "package";
+
+/**
+ * Creates `path` unless something is already there.
+ *
+ * @param {string} path
+ * @returns {Promise<boolean>} Whether this call created it.
+ */
+export async function makeFolder(path) {
+  try {
+    await mkdir(path);
+    return true;
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === "EEXIST") return false;
+    throw error;
+  }
+}
+
+/**
+ * Writes `.calavera/tmp/.gitignore` with the single line `*`, unless something is already at that
+ * path. The exclusive flag never follows a link there.
+ */
+export async function writeTransientIgnore() {
+  try {
+    await writeFile(`${TRANSIENT_ROOT}/${IGNORE_NAME}`, IGNORE_TEXT, { flag: "wx" });
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EEXIST") throw error;
+  }
+}
+
+/** Whether `.calavera` and `.calavera/tmp` are both real folders, not links. */
+export async function hasTransientFolder() {
+  for (const path of [CALAVERA_ROOT, TRANSIENT_ROOT]) {
+    try {
+      if (!(await lstat(path)).isDirectory()) return false;
+    } catch (error) {
+      const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+      if (code === "ENOENT" || code === "ENOTDIR") return false;
+      throw error;
+    }
+  }
+  return true;
+}
+
+/** Whether the folder's `.gitignore` is missing, or is the one Calavera writes. */
+export async function hasOwnIgnoreFile() {
+  const path = `${TRANSIENT_ROOT}/${IGNORE_NAME}`;
+  try {
+    return (await lstat(path)).isFile() && (await readFile(path, "utf8")) === IGNORE_TEXT;
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return true;
+    throw error;
+  }
+}
+
+// Releases before #1599 advised an MCP host under Bun to point `TMPDIR` at this folder, so it
+// stays while the temporary directory is in it.
+async function holdsTemporaryDirectory() {
+  /** @param {string} path */
+  const real = (path) => realpath(path).catch(() => resolve(path));
+  const folder = await real(TRANSIENT_ROOT);
+  const temporary = await real(tmpdir());
+  return temporary === folder || temporary.startsWith(`${folder}${sep}`);
+}
+
+/**
+ * Removes `.calavera/tmp/` when nothing but the `.gitignore` Calavera wrote is left in it. A linked
+ * folder is left as it is.
+ */
+export async function removeTransientFolderIfUnused() {
+  if (!(await hasTransientFolder())) return;
+  try {
+    if ((await readdir(TRANSIENT_ROOT)).some((name) => name !== IGNORE_NAME)) return;
+    if (!(await hasOwnIgnoreFile()) || (await holdsTemporaryDirectory())) return;
+    await rm(`${TRANSIENT_ROOT}/${IGNORE_NAME}`, { force: true });
+    await rmdir(TRANSIENT_ROOT);
+  } catch (error) {
+    const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+    // A dry run that ran at the same time wrote into the folder, so it keeps its `.gitignore`.
+    if (code === "ENOTEMPTY" || code === "EEXIST") await writeTransientIgnore();
+    else if (code !== "ENOENT") throw error;
+  }
+}
+
+/**
+ * The folders an interrupted `eject` left in `.calavera/tmp/`, and nothing that only looks like
+ * one. A folder that cannot be listed counts as none.
+ *
+ * @returns {Promise<string[]>}
+ */
+export async function ejectHolderPaths() {
+  /** @type {string[]} */
+  const paths = [];
+  if (!(await hasTransientFolder())) return paths;
+  try {
+    for (const entry of await readdir(TRANSIENT_ROOT, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !HOLDER_NAME.test(entry.name)) continue;
+      const path = `${TRANSIENT_ROOT}/${entry.name}`;
+      if ((await readdir(path)).every((name) => name === HOLDER_CONTENT)) paths.push(path);
+    }
+  } catch (error) {
+    const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+    if (code !== "ENOENT" && code !== "EACCES" && code !== "EPERM") throw error;
+  }
+  return paths.sort();
+}

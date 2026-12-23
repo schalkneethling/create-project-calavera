@@ -20,7 +20,6 @@
 
 import {
   lstat,
-  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -63,6 +62,7 @@ import {
   hashAiInstall,
 } from "./ai/artifacts.js";
 import {
+  refuseLinkedArtifactFolders,
   ARTIFACT_CACHE_BLOCK,
   CACHE_ROOT,
   LOCK_PATH,
@@ -109,13 +109,23 @@ import {
   tomlPosition,
   writtenVersion,
 } from "./utils/mcp-config.js";
-// `STAGING_ROOT` is where `eject` moves a package folder before it deletes it, so a delete that
-// stops part way leaves the folder either whole in `.calavera/packages/` or here, never half
-// removed. An earlier run's leftovers here are transient, so the next run removes them (ADR-0017,
-// Decision 7). Apply removes only the old copies of locked packages that releases before #988 left
-// here (ADR-0017, Amendment 4).
+// `eject` moves a package folder into `TRANSIENT_ROOT` before it deletes it, so a delete that stops
+// part way leaves the folder either whole in `.calavera/packages/` or there, never half removed
+// (ADR-0017, Decision 7; ADR-0030, Decision 9). Releases before that change staged in
+// `STAGING_ROOT`, whose contents stay transient, so `eject` still removes it (Amendment 4).
 import { STAGING_ROOT } from "./staging-leftovers.js";
-import { APPLY_PLAN_PATH, isTemporaryPlanName } from "./apply-plan.js";
+import { APPLY_PLAN_PATH, isTemporaryPlanName, oldPlanPaths } from "./apply-plan.js";
+import {
+  EJECT_HOLDER_PREFIX,
+  IGNORE_NAME,
+  TRANSIENT_ROOT,
+  ejectHolderPaths,
+  hasOwnIgnoreFile,
+  hasTransientFolder,
+  makeFolder,
+  removeTransientFolderIfUnused,
+  writeTransientIgnore,
+} from "./transient-folder.js";
 
 const CALAVERA_ROOT = ".calavera";
 // The folder that holds the MCP setup notes. `eject` removes it once removing the notes has left
@@ -124,8 +134,7 @@ const MCP_NOTES_ROOT = dirname(AGENT_BOOTSTRAP_MCP_FILE);
 
 /**
  * The entries of `.calavera/` that belong to the footprint; any other entry is the person's. The
- * temporary files a dry run writes the apply plan through belong to it too (ADR-0024), by the
- * pattern their names follow.
+ * plan files an earlier release wrote there belong to it too, as `oldPlanPaths` finds them.
  */
 const CALAVERA_ENTRIES = new Set(
   [
@@ -136,7 +145,7 @@ const CALAVERA_ENTRIES = new Set(
     STAGING_ROOT,
     TRANSACTION_ROOT,
     TRANSACTION_PATH,
-    APPLY_PLAN_PATH,
+    TRANSIENT_ROOT,
   ].map((path) => path.slice(`${CALAVERA_ROOT}/`.length)),
 );
 
@@ -148,7 +157,8 @@ const CANNOT_DETECT = "edits cannot be detected";
  *   in an existing `AGENTS.md`, `fallback-guidance` is `AGENTS.calavera.md`, `mcp-notes` is
  *   `.agents/calavera/mcp.md`, `mcp-entry` is the `calavera` entry in an MCP harness file, and
  *   `coderabbit-config` is a `.coderabbit.yaml` that Calavera created whole. `apply-plan` is the
- *   plan a dry run wrote, `.calavera/apply-plan.json`, or a temporary file it left (ADR-0024).
+ *   plan a dry run wrote, `.calavera/tmp/apply-plan.json`, a temporary file it left (ADR-0024), or
+ *   either of them at the path an earlier release used in `.calavera/`.
  *
  * @typedef {object} EjectItem One footprint item `eject` removes.
  * @property {EjectItemKind} kind
@@ -1656,19 +1666,35 @@ async function planPackageFolders(lockEntries, lockProblem) {
 }
 
 /**
- * The names of the regular files in `.calavera/` that match `apply-plan.json.*.tmp`, the temporary
- * files an interrupted dry run can leave (ADR-0024, Decision 2).
+ * What `.calavera/tmp/` holds: the temporary plan files an interrupted dry run left (ADR-0024,
+ * Decision 2), and, in `kept`, why the folder needs an interactive approval. The folder goes as a
+ * whole, so it does when it holds something Calavera did not write, or cannot be read.
  *
- * @returns {Promise<string[]>}
+ * @returns {Promise<{ listable: boolean, temporaryPlans: string[], kept?: string }>}
  */
-async function temporaryPlanNames() {
-  if (!(await present(CALAVERA_ROOT)) || !(await isRealDirectory(CALAVERA_ROOT))) return [];
+async function inspectTransientFolder() {
   /** @type {string[]} */
-  const names = [];
-  for (const name of (await readdir(CALAVERA_ROOT)).filter(isTemporaryPlanName)) {
-    if ((await lstat(`${CALAVERA_ROOT}/${name}`)).isFile()) names.push(name);
+  const temporaryPlans = [];
+  if (!(await hasTransientFolder())) return { listable: false, temporaryPlans };
+  try {
+    const holders = new Set(await ejectHolderPaths());
+    const others = [];
+    for (const name of (await readdir(TRANSIENT_ROOT)).sort()) {
+      const path = `${TRANSIENT_ROOT}/${name}`;
+      if (path === APPLY_PLAN_PATH || holders.has(path)) continue;
+      if (name === IGNORE_NAME && (await hasOwnIgnoreFile())) continue;
+      if (isTemporaryPlanName(name) && (await lstat(path)).isFile()) temporaryPlans.push(name);
+      else others.push(name);
+    }
+    const kept = others.length
+      ? `It holds ${others.join(", ")}, which Calavera did not write`
+      : undefined;
+    return { listable: true, temporaryPlans, kept };
+  } catch (error) {
+    const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+    if (code !== "EACCES" && code !== "EPERM") throw error;
+    return { listable: false, temporaryPlans, kept: `Calavera cannot read it (${code})` };
   }
-  return names;
 }
 
 /**
@@ -1679,10 +1705,11 @@ async function temporaryPlanNames() {
  */
 async function unnamedCalaveraEntries() {
   if (!(await present(CALAVERA_ROOT)) || !(await isRealDirectory(CALAVERA_ROOT))) return [];
-  const temporaryPlans = new Set(await temporaryPlanNames());
+  const oldPlans = new Set(await oldPlanPaths());
   return (await readdir(CALAVERA_ROOT))
-    .filter((name) => !CALAVERA_ENTRIES.has(name) && !temporaryPlans.has(name))
-    .map((name) => `${CALAVERA_ROOT}/${name}`);
+    .filter((name) => !CALAVERA_ENTRIES.has(name))
+    .map((name) => `${CALAVERA_ROOT}/${name}`)
+    .filter((path) => !oldPlans.has(path));
 }
 
 /**
@@ -1799,12 +1826,15 @@ async function planFootprint({ config, guidance, loadFormatter }) {
   // are removed with no edit check, like the cache. A link at the plan's path holds nothing the
   // plan does, so it is removed itself, as clean removes it, without an interactive approval.
   // Anything else at the plan's path, such as a folder, is not the plan, so it needs an
-  // interactive approval, as `clean` leaves it.
-  if (await present(APPLY_PLAN_PATH)) {
+  // interactive approval, as `clean` leaves it, and so does the temporary folder that holds it.
+  let otherAtPlanPath = false;
+  const transient = await inspectTransientFolder();
+  if (transient.listable && (await present(APPLY_PLAN_PATH))) {
     const entry = await lstat(APPLY_PLAN_PATH);
     if (entry.isFile() || entry.isSymbolicLink()) {
       await own("apply-plan", APPLY_PLAN_PATH, {}, { linkMatchesRecords: true });
     } else {
+      otherAtPlanPath = true;
       items.push({
         kind: "apply-plan",
         path: APPLY_PLAN_PATH,
@@ -1816,9 +1846,27 @@ async function planFootprint({ config, guidance, loadFormatter }) {
       });
     }
   }
-  for (const name of await temporaryPlanNames()) {
-    await own("apply-plan", `${CALAVERA_ROOT}/${name}`);
+  for (const name of transient.temporaryPlans) {
+    await own("apply-plan", `${TRANSIENT_ROOT}/${name}`);
   }
+  // ADR-0030, Decision 9: a plan an earlier release left is deleted and never read.
+  for (const path of await oldPlanPaths()) {
+    await own("apply-plan", path, {}, { linkMatchesRecords: true });
+  }
+  const transientKept = otherAtPlanPath
+    ? `It holds ${APPLY_PLAN_PATH}, which is not a plan a dry run wrote`
+    : transient.kept;
+  await own(
+    "transient",
+    TRANSIENT_ROOT,
+    transientKept
+      ? {
+          edits: "cannot-detect",
+          matchesRecords: false,
+          reason: `${transientKept}; ${CANNOT_DETECT}.`,
+        }
+      : {},
+  );
   if (await present(config)) {
     items.push({
       kind: "recipe",
@@ -1901,10 +1949,9 @@ export function selectEjectItems(plan, { assumeYes }) {
   const unapproved = plan.items.filter(({ matchesRecords }) => !matchesRecords);
   const leftKinds = new Set(unapproved.map(({ kind }) => kind));
   // ADR-0017 Amendment 2: the block keeps the cache out of `git status`, so it stays while a
-  // linked cache does, and while anything else at the plan's path stays, which the block also
-  // hides (ADR-0024, Decision 5). The state stays while a block that it records stays, and the
-  // block stays while the state does, so the records left behind still describe the project.
-  const hiddenPathStays = leftKinds.has("cache") || leftKinds.has("apply-plan");
+  // linked cache does. The state stays while a block that it records stays, and the block stays
+  // while the state does, so the records left behind still describe the project.
+  const hiddenPathStays = leftKinds.has("cache");
   const blockStays = plan.items.some(
     ({ kind, matchesRecords }) =>
       kind === "artifact-cache-block" && (!matchesRecords || hiddenPathStays),
@@ -1938,8 +1985,8 @@ export function selectEjectItems(plan, { assumeYes }) {
  */
 const STEP_ORDER = {
   cache: 0,
-  // The `artifact-cache` block also hides the apply plan and its temporary files (ADR-0024), so
-  // they go before the block too.
+  // The plan files go before the temporary folder that ignores them, and, at the old path, before
+  // the `artifact-cache` block that an earlier release listed them in.
   "apply-plan": 0,
   "artifact-cache-block": 1,
   recipe: 2,
@@ -1983,15 +2030,19 @@ async function removeIfEmpty(path) {
 }
 
 /**
- * Deletes a package folder through `.calavera/.staging/`: the folder is moved there first, which
+ * Deletes a package folder through `.calavera/tmp/`: the folder is moved there first, which
  * is one rename, and deleted there, so a delete that stops part way leaves a transient folder the
  * next run removes, not a half-removed package folder that its lock entry still names.
  *
  * @param {string} path
  */
 async function removePackageFolder(path) {
-  await mkdir(STAGING_ROOT, { recursive: true });
-  const holder = await mkdtemp(join(STAGING_ROOT, "eject-"));
+  // #1599: nothing is staged through a linked folder, which could lead outside the project.
+  await refuseLinkedArtifactFolders([TRANSIENT_ROOT]);
+  await makeFolder(CALAVERA_ROOT);
+  await makeFolder(TRANSIENT_ROOT);
+  await writeTransientIgnore();
+  const holder = await mkdtemp(join(TRANSIENT_ROOT, EJECT_HOLDER_PREFIX));
   const staged = join(holder, "package");
   await rename(path, staged);
   await rm(holder, { recursive: true, force: true });
@@ -2114,8 +2165,8 @@ async function writeEjectedBlock(block) {
  * `ejectSteps` gives. First it reads each item's check again, and removes nothing when an item
  * changed since the plan, so it never removes text the approved list did not show. An item whose
  * removal fails does not stop the others; only the items that depend on it are skipped. Then it
- * removes the package ID folders it emptied, `.calavera/packages/`, `.calavera/.staging/`, and
- * `.calavera/`, when they are empty, and `.agents/calavera/` when it removed the MCP setup notes
+ * removes the package ID folders it emptied, `.calavera/packages/`, `.calavera/.staging/`,
+ * `.calavera/tmp/`, and `.calavera/`, when they are empty, and `.agents/calavera/` when it removed the MCP setup notes
  * from it and nothing else remains (ADR-0017, Decision 2). A folder that still holds anything
  * stays. Given the `ejected` block, it writes the block once every other item is removed and
  * before the last remaining record (`lastRecordOf`), and only when no removal failed or was
@@ -2228,6 +2279,8 @@ export async function executeEject(items, ejectedBlock) {
   for (const folder of idFolders) await removeIfEmpty(folder);
   await removeIfEmpty(PACKAGE_PATH);
   await removeIfEmpty(STAGING_ROOT);
+  // Staging a package folder above creates the temporary folder again after its item removed it.
+  if (items.some(({ kind }) => kind === "package-folder")) await removeTransientFolderIfUnused();
   await removeIfEmpty(CALAVERA_ROOT);
   if (outcome.removed.some(({ kind }) => kind === "mcp-notes")) {
     await removeIfEmpty(MCP_NOTES_ROOT);
@@ -2290,6 +2343,7 @@ export async function footprintIn(directory) {
     CACHE_ROOT,
     PACKAGE_PATH,
     STAGING_ROOT,
+    TRANSIENT_ROOT,
     TRANSACTION_ROOT,
     TRANSACTION_PATH,
     CONFIG_FILE,
