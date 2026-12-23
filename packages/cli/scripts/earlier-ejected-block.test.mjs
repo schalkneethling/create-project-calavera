@@ -1,7 +1,7 @@
 // @ts-check
 // Issue #1601, ADR-0032: `eject` in an earlier release left a block named `ejected` in
 // `.gitignore`. Calavera no longer reads, changes, or reports it, whatever state the person left it
-// in, so it is text like any other line of theirs. This file is the only one that knows its text.
+// in, so it is text like any other line of theirs.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempDisposable, readFile, realpath, writeFile } from "node:fs/promises";
@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { callMcpTool } from "../src/mcp.js";
 
 const cliPath = fileURLToPath(new URL("../bin/create-project-calavera.js", import.meta.url));
 
@@ -72,6 +74,9 @@ for (const [label, block] of Object.entries(BLOCKS)) {
         assert.equal("phaseNotes" in report, false);
         run(args, status);
       }
+      const fromTool = await callMcpTool("artifact_status", {});
+      assert.equal(fromTool.phase, "unmanaged");
+      assert.equal("phaseNotes" in fromTool, false);
       assert.equal(JSON.parse(run(["eject", "--yes", "--json"])).status, "nothing-to-do");
       assert.equal(await readFile(".gitignore", "utf8"), gitignore);
     });

@@ -88,6 +88,8 @@ Vite+ has no equivalent, because this is Calavera's own lifecycle.
 
 **More failed runs keep a record.** The three gaps in the Context are closed.
 
+**`eject` can leave an empty `.gitignore`.** This happens when the `artifact-cache` block was all the file held, for example because `apply` created the file. Before, the `ejected` block took its place, so the file was never empty. #1602 decides whether an empty file goes too.
+
 ## Alternatives considered
 
 - **Keep `phaseNotes` as an empty list.** This would avoid removing a field, but the field could never hold anything again. Rejected under the removal rule.
