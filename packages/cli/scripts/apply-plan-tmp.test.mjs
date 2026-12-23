@@ -106,6 +106,7 @@ test("a dry run writes the plan and the folder's .gitignore, and git status show
     assert.deepEqual(
       Object.keys(after)
         .filter((key) => !(key in before))
+        .map((key) => key.replaceAll("\\", "/"))
         .sort(),
       [".calavera/", ".calavera/tmp/", ".calavera/tmp/.gitignore", PLAN],
     );
@@ -238,7 +239,9 @@ test("eject moves a package folder into .calavera/tmp/ before it deletes it", as
     assert.deepEqual(outcome.failed, []);
     assert.ok(destinations.length > 0);
     assert.ok(
-      destinations.every((destination) => destination.startsWith(".calavera/tmp/eject-")),
+      destinations.every((destination) =>
+        destination.replaceAll("\\", "/").startsWith(".calavera/tmp/eject-"),
+      ),
       destinations.join(", "),
     );
     assert.equal(await exists(TMP), false);
@@ -568,3 +571,17 @@ test(
     });
   },
 );
+
+test("a dry run stops when the folder's .gitignore does not keep the plan out of Git", async () => {
+  for (const text of ["# mine\n", "*\n!*.json\n"]) {
+    await inProject(async () => {
+      await mkdir(TMP, { recursive: true });
+      await writeFile(`${TMP}/.gitignore`, text);
+
+      await assert.rejects(dryRun(), /does not keep the apply plan out of Git/);
+
+      assert.equal(await exists(PLAN), false);
+      assert.equal(await readFile(`${TMP}/.gitignore`, "utf8"), text);
+    });
+  }
+});

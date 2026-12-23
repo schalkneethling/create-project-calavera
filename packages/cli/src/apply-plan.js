@@ -14,6 +14,7 @@ import {
   TRANSIENT_ROOT,
   makeFolder,
   removeTransientFolderIfUnused,
+  requireIgnoredTransientFiles,
   writeTransientIgnore,
 } from "./transient-folder.js";
 import { formatGeneratedText } from "./utils/generated-text.js";
@@ -264,6 +265,7 @@ export async function writeApplyPlan(plan, loadFormatter) {
       createdParent = (await makeFolder(CALAVERA_ROOT)) || createdParent;
       createdFolder = (await makeFolder(TRANSIENT_ROOT)) || createdFolder;
       await writeTransientIgnore();
+      await requireIgnoredTransientFiles();
       const remaining = await removeTemporaryPlanFiles();
       await writeFile(temporary, text, { flag: "wx" });
       await rename(temporary, APPLY_PLAN_PATH);

@@ -1675,7 +1675,12 @@ async function planPackageFolders(lockEntries, lockProblem) {
 async function inspectTransientFolder() {
   /** @type {string[]} */
   const temporaryPlans = [];
-  if (!(await hasTransientFolder())) return { listable: false, temporaryPlans };
+  if (!(await hasTransientFolder())) {
+    // A file at the folder's path is not Calavera's, and neither is anything it holds.
+    const isFile = (await present(TRANSIENT_ROOT)) && (await lstat(TRANSIENT_ROOT)).isFile();
+    const kept = isFile ? "It is a file, not the folder Calavera creates" : undefined;
+    return { listable: false, temporaryPlans, kept };
+  }
   try {
     const holders = new Set(await ejectHolderPaths());
     const others = [];
@@ -1695,6 +1700,11 @@ async function inspectTransientFolder() {
     if (code !== "EACCES" && code !== "EPERM") throw error;
     return { listable: false, temporaryPlans, kept: `Calavera cannot read it (${code})` };
   }
+}
+
+// What `eject` compares for `.calavera/tmp/`: the folder, and what in it Calavera did not write.
+async function transientSeen() {
+  return `${await entryIdentity(TRANSIENT_ROOT)} ${(await inspectTransientFolder()).kept ?? ""}`;
 }
 
 /**
@@ -1867,6 +1877,8 @@ async function planFootprint({ config, guidance, loadFormatter }) {
         }
       : {},
   );
+  const transientItem = items.find((entry) => entry.path === TRANSIENT_ROOT);
+  if (transientItem) transientItem.seen = await transientSeen();
   if (await present(config)) {
     items.push({
       kind: "recipe",
@@ -2061,10 +2073,12 @@ async function currentlySeen(item) {
     case "state":
     case "lock":
     case "cache":
-    case "transient":
     case "apply-plan":
     case "recipe":
       return entryIdentity(item.path);
+    // ADR-0030, Decision 9: what arrives in `.calavera/tmp/` after the list is not approved.
+    case "transient":
+      return item.path === TRANSIENT_ROOT ? transientSeen() : entryIdentity(item.path);
     case "artifact-cache-block":
     case "guidance-file":
     case "guidance-section":

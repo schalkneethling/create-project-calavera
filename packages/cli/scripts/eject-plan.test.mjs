@@ -1544,3 +1544,38 @@ test("a linked parent folder retargeted to an identical copy after the plan stop
     });
   }
 });
+
+test("--yes keeps a file a person has at .calavera/tmp", async () => {
+  await inProject(async () => {
+    await writeFootprint();
+    await rm(".calavera/tmp", { recursive: true, force: true });
+    await writeFile(".calavera/tmp", "mine\n");
+
+    const { leave } = selectEjectItems(
+      await planEject({ guidance, loadFormatter, dryRun: false }),
+      {
+        assumeYes: true,
+      },
+    );
+
+    assert.equal(paths(leave).includes(".calavera/tmp"), true);
+  });
+});
+
+test("eject removes nothing when a file arrives in .calavera/tmp/ after the plan was made", async () => {
+  await inProject(async () => {
+    await writeFootprint();
+    await mkdir(".calavera/tmp", { recursive: true });
+    await writeFile(".calavera/tmp/.gitignore", "*\n");
+    const plan = await planEject({ guidance, loadFormatter, dryRun: false });
+    // The person adds a file while the approval prompt waits.
+    await writeFile(".calavera/tmp/notes.md", "mine\n");
+    const before = await snapshotDirectory();
+
+    await assert.rejects(
+      executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
+      /eject stopped before removing anything, because \.calavera\/tmp changed since eject listed/,
+    );
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
