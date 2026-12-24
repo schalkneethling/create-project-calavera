@@ -1,5 +1,26 @@
 # create-project-calavera
 
+## 8.0.0
+
+### Major Changes
+
+- dc8c27f: `eject` no longer adds the `ejected` block to `.gitignore`, and the `ejected` phase is gone (#1601, ADR-0032). After `eject`, `doctor`, `artifacts doctor`, `artifacts status`, and the MCP `artifact_status` tool report the project as `unmanaged`, as they do for any project without a recipe, a state, or a lock entry. Both doctors still exit with status 1 there.
+
+  If a script or an agent reads this output, change it as follows:
+
+  - Compare `phase` with `unmanaged` instead of `ejected`.
+  - Stop reading `phaseNotes` in `artifact_status`, `artifacts status --json`, and `artifacts doctor --json`, the `marker` check in the `issues` of `doctor --json`, and `ejectedBlock` in `eject --json`. They described only the block, and nothing replaces them. The `status` of a finished `eject --json` run is still `ejected`.
+
+  A block that an earlier release wrote stays in `.gitignore` as a comment that ignores no path. No command reads, changes, or reports it, and an edited one no longer stops `apply` or `eject`. You can delete it; keep any lines you added inside it.
+
+  `eject` now keeps its last record, the state, else the lock, else the recipe, whenever any other removal failed, so a second `eject` finds what is left and removes it. Before, three cases could lose that record: a `.gitignore` that already held the `ejected` block, a `.gitignore` that leads outside the project, and a `--yes` run that left items for an approval.
+
+- cc8f67e: Calavera writes its agent guidance into `CALAVERA.md` and adds one marked section to `AGENTS.md` that points to it. `--agents-md`, the question it answered, and `AGENTS.calavera.md` are gone; remove `--agents-md` from scripts. Run `--init` again to move unedited guidance from an earlier release. Edited guidance stays where it is.
+
+### Minor Changes
+
+- 57ffb61: The apply plan moves from `.calavera/apply-plan.json` to `.calavera/tmp/apply-plan.json` (#1599, ADR-0030). `.calavera/tmp/` holds its own `.gitignore`, so the `artifact-cache` block in `.gitignore` no longer lists the plan, and the next apply updates an unedited block once. Apply and `clean` remove the folder when nothing else is in it, `eject` removes it (a file Calavera did not write there needs an interactive approval), and `eject` stages the package folders it removes there. Apply, `clean`, and `eject` delete a plan that an earlier release left in `.calavera/` and never read it, and their dry runs list the deletion. Run the dry run again after you upgrade. The Bun recovery advice in the guidance now names `.calavera/bun-tmp` for `TMPDIR`; if your MCP configuration points `TMPDIR` at `.calavera/tmp`, change it, because `eject` removes that folder.
+
 ## 7.2.0
 
 ### Minor Changes
