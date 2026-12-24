@@ -36,7 +36,7 @@ import { isPlainObject } from "./utils/guards.js";
  *
  * @typedef {{ level: "info" | "warn" | "error", message: string }} PhaseLine
  * @typedef {{ path: string | null, kind: string | null, reason: string }} FormatterFailureFinding
- * @typedef {{ command: string, artifacts: ArtifactStatusEntry[], offline: boolean, updateAllCommand: string | null, checkUpdatesCommand: string | null, updateAllBlockedBy: string[], ok: boolean, phase: string, phaseLine: PhaseLine, phaseNotes: string[], formatterFailures: FormatterFailureFinding[], managedFilePlanProblem: string | null, cacheBlockProblem: string | null, rollbackFiles?: string[] | null }} ArtifactStatusReport
+ * @typedef {{ command: string, artifacts: ArtifactStatusEntry[], offline: boolean, updateAllCommand: string | null, checkUpdatesCommand: string | null, updateAllBlockedBy: string[], ok: boolean, phase: string, phaseLine: PhaseLine, formatterFailures: FormatterFailureFinding[], managedFilePlanProblem: string | null, cacheBlockProblem: string | null, rollbackFiles?: string[] | null }} ArtifactStatusReport
  * @typedef {{ level: "info" | "success" | "warn" | "error", message: string }} ReportLine
  * @typedef {{ id: string, version: string, tag: "latest" | "next" }} RemovedLockEntry
  */
@@ -203,17 +203,16 @@ export function isArtifactHealthy(artifact) {
 
 /**
  * The lines `artifacts status` and `artifacts doctor` print first (ADR-0020, Decision 4): the phase
- * line, the notes about the `ejected` marker, and the managed-file check's formatter failures and
+ * line, and the managed-file check's formatter failures and
  * plan problem, which artifacts doctor reports as errors and status as notes. During a pending
  * transaction, each file the rollback would replace or remove follows the phase line.
  *
- * @param {Pick<ArtifactStatusReport, "command" | "phase" | "phaseLine" | "phaseNotes" | "formatterFailures" | "managedFilePlanProblem" | "cacheBlockProblem" | "rollbackFiles">} result
+ * @param {Pick<ArtifactStatusReport, "command" | "phase" | "phaseLine" | "formatterFailures" | "managedFilePlanProblem" | "cacheBlockProblem" | "rollbackFiles">} result
  * @returns {ReportLine[]}
  */
 export function formatPhaseReport(result) {
   /** @type {ReportLine[]} */
   const lines = [{ level: result.phaseLine.level, message: result.phaseLine.message }];
-  for (const message of result.phaseNotes) lines.push({ level: "info", message });
   /** @type {ReportLine["level"]} */
   const checkLevel = result.command === "artifacts doctor" ? "error" : "info";
   for (const { reason } of result.formatterFailures) {

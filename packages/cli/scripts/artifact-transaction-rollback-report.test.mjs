@@ -284,12 +284,20 @@ test("an artifacts command run in this process that fails after a rollback keeps
 
 // #612 review, finding 1: apply rolls back before it reads the state and .gitignore (ADR-0024,
 // Decision 3), so the files it then writes start from what the rollback restored. Here apply
-// rewrites .gitignore to remove the `ejected` block, and the transaction's own line must not come
-// back with it.
+// rewrites .gitignore to remove its recorded `artifact-cache` block, because the recipe selects no
+// artifact, and the transaction's own line must not come back with it.
 test("apply plans from the files the rollback restored, so the restore lasts", async () => {
   await inProjectWithPendingTransaction(async (project) => {
     const block =
-      "# calavera:ejected:start\n# create-project-calavera eject removed Calavera's records from this project.\n# calavera:ejected:end\n";
+      "# calavera:artifact-cache:start\n.calavera/cache/\n# calavera:artifact-cache:end\n";
+    await mkdir(".calavera", { recursive: true });
+    await writeFile(
+      ".calavera/state.json",
+      `${JSON.stringify({
+        version: 1,
+        gitignoreBlocks: [{ integration: "artifact-cache", lines: [".calavera/cache/"] }],
+      })}\n`,
+    );
     const transactionRoot = join(project, ".calavera/.transactions/pending");
     await mkdir(join(transactionRoot, "backups"), { recursive: true });
     await writeFile(".gitignore", `node_modules\n.calavera/cache/\n${block}`);

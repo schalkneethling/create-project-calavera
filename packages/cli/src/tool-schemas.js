@@ -721,7 +721,7 @@ export const mcpOnlyToolSchemas = Object.freeze({
         .string()
         .optional()
         .describe(
-          "Where the project is in Calavera's lifecycle: pending-transaction, unmanaged, ejected, bootstrapped, composed, applied, drifted, or incomplete (ADR-0020). With pending-transaction, an artifact operation stopped before its rollback ran, so the report lists no artifacts.",
+          "Where the project is in Calavera's lifecycle: pending-transaction, unmanaged, bootstrapped, composed, applied, drifted, or incomplete (ADR-0020). With pending-transaction, an artifact operation stopped before its rollback ran, so the report lists no artifacts.",
         ),
       phaseLine: z
         .looseObject({
@@ -735,12 +735,6 @@ export const mcpOnlyToolSchemas = Object.freeze({
         .optional()
         .describe(
           "The line the report starts with, which names the phase and what resolves it. This tool runs no project code, so it says when a managed file needs the project's formatter to be checked.",
-        ),
-      phaseNotes: z
-        .array(z.string())
-        .optional()
-        .describe(
-          "Notes about the marker eject leaves in .gitignore, which apply stops on when it was edited or broken.",
         ),
       formatterFailures: z
         .array(

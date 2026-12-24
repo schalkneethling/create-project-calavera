@@ -380,7 +380,6 @@ test("artifact_status returns the pending-transaction phase instead of recoverin
         ),
       },
       cacheBlockProblem: null,
-      phaseNotes: [],
       formatterFailures: [],
       managedFilePlanProblem: null,
     });
