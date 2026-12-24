@@ -1788,7 +1788,7 @@ test("agent bootstrap assume-yes skips MCP auto-config without explicit harness"
   }
 });
 
-test("agent bootstrap preserves existing AGENTS.md and writes fallback guidance", async (t) => {
+test("agent bootstrap preserves existing AGENTS.md text and writes CALAVERA.md", async (t) => {
   const originalDirectory = process.cwd();
   const projectDirectory = await temporaryFolder(t, "calavera-agent-init-");
 
@@ -1799,20 +1799,24 @@ test("agent bootstrap preserves existing AGENTS.md and writes fallback guidance"
 
     const result = await agentBootstrap({ json: true, mcpHarness: "skip" });
     const existingGuidance = await readFile("AGENTS.md", "utf8");
-    const fallbackGuidance = await readFile("AGENTS.calavera.md", "utf8");
+    const calaveraGuidance = await readFile("CALAVERA.md", "utf8");
     const mcpGuidance = await readFile(".agents/calavera/mcp.md", "utf8");
     const skill = await readFile(".agents/skills/calavera/SKILL.md", "utf8");
     const codeRabbitConfig = await readFile(".coderabbit.yaml", "utf8");
     const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
 
-    assert.equal(existingGuidance, "Existing project guidance.\n");
-    assert.match(fallbackGuidance, /Calavera Agent Guidance/);
-    assert.match(fallbackGuidance, /Treat files listed by `dry_run_apply`/);
-    assert.doesNotMatch(fallbackGuidance, /\.calavera\/run-if-files\.mjs/);
-    assert.match(fallbackGuidance, /Do not hand-write or edit them/);
-    assert.match(fallbackGuidance, /reports `-32000`/);
-    assert.match(fallbackGuidance, /treat the outcome as unknown instead of failed/);
-    assert.match(fallbackGuidance, /\.calavera\/state\.json/);
+    // ADR-0034: every byte that was there stays, and only the marked reference follows it.
+    assert.equal(
+      existingGuidance,
+      "Existing project guidance.\n\n<!-- calavera-agent-bootstrap:start -->\n\nWhen you work with Calavera, read this file: @CALAVERA.md\n\n<!-- calavera-agent-bootstrap:end -->\n",
+    );
+    assert.match(calaveraGuidance, /Calavera Agent Guidance/);
+    assert.match(calaveraGuidance, /Treat files listed by `dry_run_apply`/);
+    assert.doesNotMatch(calaveraGuidance, /\.calavera\/run-if-files\.mjs/);
+    assert.match(calaveraGuidance, /Do not hand-write or edit them/);
+    assert.match(calaveraGuidance, /reports `-32000`/);
+    assert.match(calaveraGuidance, /treat the outcome as unknown instead of failed/);
+    assert.match(calaveraGuidance, /\.calavera\/state\.json/);
     assert.match(mcpGuidance, /create-project-calavera-mcp/);
     assert.match(mcpGuidance, /"command": "pnpm"/);
     assert.match(
@@ -1903,7 +1907,9 @@ test("agent bootstrap preserves existing AGENTS.md and writes fallback guidance"
     assert.equal(
       result.changes.some(
         ({ type, path, reason }) =>
-          type === "skip" && path === "AGENTS.md" && reason.includes("left unchanged"),
+          type === "update" &&
+          path === "AGENTS.md" &&
+          reason === "Added the marked Calavera section.",
       ),
       true,
     );

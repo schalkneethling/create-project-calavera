@@ -128,6 +128,7 @@ const INIT_FOOTPRINT = [
   ".agents/skills/calavera",
   ".coderabbit.yaml",
   "AGENTS.md",
+  "CALAVERA.md",
   "calavera.config.json",
 ];
 
@@ -212,7 +213,10 @@ test("an interactive run marks each item, shows notes and reports, and removes e
     await writeFile(".agents/skills/calavera/SKILL.md", "# Edited\n");
     const mcp = JSON.parse(await readFile(".mcp.json", "utf8"));
     await writeFile(".mcp.json", `${JSON.stringify({ ...mcp, other: { a: 1 } })}\n`);
-    await writeFile("AGENTS.calavera.md", `${await readFile("AGENTS.md", "utf8")}\nMy own line.\n`);
+    await writeFile(
+      "AGENTS.calavera.md",
+      `${await readFile("CALAVERA.md", "utf8")}\nMy own line.\n`,
+    );
 
     const { result, shown, asked } = await ejectInteractively([], true);
     assert.equal(asked.length, 1);
@@ -241,7 +245,7 @@ test("an interactive run marks each item, shows notes and reports, and removes e
 test("an interactive run that keeps and reports guidance shows each report", async () => {
   await inProject(async () => {
     await writeFile("AGENTS.md", "# Mine\n");
-    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm", agentsMd: "append" });
+    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm" });
     const text = await readFile("AGENTS.md", "utf8");
     await writeFile(
       "AGENTS.md",
@@ -523,6 +527,7 @@ test("footprintIn names every kind of footprint item in another directory", asyn
       ".agents/skills/calavera",
       ".coderabbit.yaml",
       "AGENTS.md",
+      "CALAVERA.md",
       "AGENTS.calavera.md",
       ".agents/calavera/mcp.md",
       ".mcp.json",
@@ -1005,7 +1010,7 @@ test("after --init and apply, an approved eject leaves no footprint and changes 
       // Every file outside the footprint, managed files and package.json included, which the
       // generated scripts and vp check read.
       const footprint =
-        /^\.\/(?:\.calavera|\.agents\/skills\/calavera|AGENTS\.md|\.coderabbit\.yaml|calavera\.config\.json|\.mcp\.json)/;
+        /^\.\/(?:\.calavera|\.agents\/skills\/calavera|AGENTS\.md|CALAVERA\.md|\.coderabbit\.yaml|calavera\.config\.json|\.mcp\.json)/;
       const outside = async () =>
         Object.fromEntries(
           Object.entries(await snapshotDirectory(".")).filter(
@@ -1195,7 +1200,7 @@ test("an MCP harness edit shows only the lines around Calavera's text, with valu
 test("an AGENTS.md with a section to remove and a bare marker prints once, with the report under it", async () => {
   await inProject(async () => {
     await writeFile("AGENTS.md", "# Mine\n");
-    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm", agentsMd: "append" });
+    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm" });
     // A hand merge above the section, which the bootstrap would not append to.
     const withSection = await readFile("AGENTS.md", "utf8");
     await writeFile(

@@ -36,22 +36,26 @@ reads that recipe and installs the base skill only when the recipe selects
 `skill-calavera`; without `--config`, it always installs the skill
 ([ADR-0026](adr/0026-bootstrap-skill-follows-the-recipe.md)). It writes MCP setup notes only when the
 user chooses skip/manual or project-local MCP config cannot be written. It does
-not scaffold app code. When `AGENTS.md` already exists, interactive runs ask
-whether to append marked Calavera guidance directly to that file or write
-`AGENTS.calavera.md` for manual merging. Scripted runs keep `AGENTS.md`
-unchanged unless `--agents-md=append` is passed.
+not scaffold app code.
 
-A guidance file that an earlier Calavera release wrote (a whole-file
-`AGENTS.md`, `AGENTS.calavera.md`, or `.agents/calavera/mcp.md`) is replaced
-with the current text, because Calavera does not record these files and can
-only tell them apart from your edits by comparing their text with the text of
-every published release, except that Windows line endings count as Unix ones.
-The version that `.agents/calavera/mcp.md` pins in its launch command may be
-any published version. Any other text is treated as your edit and kept.
+The guidance is in `CALAVERA.md`. In `AGENTS.md`, the bootstrap adds one marked
+section that points to it and leaves every other line as it was, and it creates
+`AGENTS.md` with only that section when there is none. It asks nothing about
+either file
+([ADR-0034](adr/0034-move-agent-guidance-into-calavera-md.md)).
 
-After any `AGENTS.md` question, interactive runs ask which project-local MCP
-host to configure. Choose exactly one of Claude Code, Codex, Cursor, OpenCode,
-or skip/manual. Calavera never writes global/user MCP config.
+Guidance that an earlier Calavera release wrote (a whole-file `AGENTS.md`, its
+older section, `AGENTS.calavera.md`, or `.agents/calavera/mcp.md`) is moved to
+the current shape or updated, and `AGENTS.calavera.md` is removed. Calavera does
+not record these files, so it can only tell them apart from your edits by
+comparing their text with the text of every published release, except that
+Windows line endings count as Unix ones. The version that
+`.agents/calavera/mcp.md` pins in its launch command may be any published
+version. Any other text is treated as your edit and kept.
+
+Interactive runs ask which project-local MCP host to configure. Choose exactly
+one of Claude Code, Codex, Cursor, OpenCode, or skip/manual. Calavera never
+writes global/user MCP config.
 
 Project-local config targets:
 
@@ -262,7 +266,7 @@ and cannot be skipped.
 
 `--new` ends Calavera's own flags. Every token after it goes to `vp create`
 unchanged, including a `--` that introduces template options, so Calavera flags
-such as `--yes`, `--dry-run`, `--package-manager`, `--agents-md`, and
+such as `--yes`, `--dry-run`, `--package-manager`, and
 `--mcp-harness` go before `--new`. `npm create` still needs its `--` separator
 before Calavera flags:
 
@@ -340,7 +344,7 @@ recipe given with `--config` does not select `skill-calavera`, "Changes" lists
 `.agents/skills/calavera` as skipped with the reason
 `<recipe> does not select skill-calavera.`, and the bootstrap writes no
 `.coderabbit.yaml` and no `.calavera/state.json`, so neither appears. "Notes" says where installed skills live and what you still need to do by
-hand, such as merging the fallback guidance or setting up MCP from the setup
+hand, such as removing old guidance from `AGENTS.md` or setting up MCP from the setup
 notes, each of which "Changes" lists. "Next steps" follows, and "Next prompt" comes last:
 the agent prompt alone on one line between blank lines, so you can copy all of
 it into your agent as one message.

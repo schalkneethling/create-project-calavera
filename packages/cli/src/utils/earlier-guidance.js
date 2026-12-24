@@ -29,8 +29,10 @@ import semver from "semver";
 // list of the template it matches.
 
 /**
- * @typedef {"guidance" | "mcp"} EarlierGuidanceKind `guidance` is the text of `AGENTS.md` written
- *   as a whole file and of `AGENTS.calavera.md`, which are the same text; `mcp` is the text of
+ * @typedef {"guidance" | "section" | "mcp"} EarlierGuidanceKind `guidance` is the text of
+ *   `CALAVERA.md`, and of the whole-file `AGENTS.md` and `AGENTS.calavera.md` that releases before
+ *   ADR-0034 wrote, which are the same text; `section` is the marked section of `AGENTS.md`, from
+ *   its start marker to its end marker, without the line break that follows; `mcp` is the text of
  *   `.agents/calavera/mcp.md`.
  */
 
@@ -38,8 +40,8 @@ import semver from "semver";
  * @typedef {object} EarlierTemplate
  * @property {string[]} releases The published versions that wrote this text, oldest first.
  * @property {boolean} [pinned] Whether the text pins the version of the release that wrote it.
- * @property {string[]} sha256 Digests of the normalized text: one for the guidance, and one for
- *   each package manager (npm, pnpm, Yarn, Bun, in that order) for the setup notes.
+ * @property {string[]} sha256 Digests of the normalized text: one for the guidance and for the
+ *   section, and one for each package manager (npm, pnpm, Yarn, Bun, in that order) for the setup notes.
  */
 
 const VERSION_PLACEHOLDER = "{{version}}";
@@ -86,6 +88,57 @@ const GUIDANCE = [
     // and to run `dry_run_apply` again when `apply_recipe` stops on it.
     releases: ["7.1.0", "7.2.0"],
     sha256: ["59efb4a8630fe9d2277ede3566eba3c32b198ad1abc24121024b4bc4f82d9c37"],
+  },
+];
+
+const SECTION = [
+  {
+    releases: ["2.0.2"],
+    sha256: ["d010e56ef924d7da06d12995ddd5db5e2bb741391f0f1456ea1736a3ef908489"],
+  },
+  {
+    releases: ["2.0.4"],
+    sha256: ["1f46ff459ecf3016ab0758369f848a38706368dc77477bd3d55d20ad5d2f0af8"],
+  },
+  {
+    releases: ["2.0.6"],
+    sha256: ["f46b671d511e55eeb3b2f0b903b8b9861aa30b86d287a5ce81c15d5fe1c3c221"],
+  },
+  {
+    releases: ["2.1.0"],
+    sha256: ["f11889d08a636bd7d6435d076e1bdc978000436f15f9dee05a9a6adea8d3f302"],
+  },
+  {
+    releases: [
+      "2.1.2",
+      "2.2.0",
+      "2.3.0-next.2",
+      "2.3.0-next.3",
+      "2.3.0",
+      "2.4.0-next.0",
+      "2.4.0-next.1",
+      "2.4.0",
+      "2.5.0",
+      "2.6.0",
+    ],
+    sha256: ["c5dcbbb8b0b3dc8aa2cc10632e9cc53e9d0e7b2be0e678765be8da805fab04b8"],
+  },
+  {
+    releases: ["3.0.0", "4.0.0", "4.0.1", "4.0.2", "4.1.0", "5.0.0", "5.0.1", "6.0.0"],
+    sha256: ["ef039c8080e6864cb2cb2235f7dbd1816369a998ea14328a81879bcf4bdf2705"],
+  },
+  {
+    releases: ["6.1.0", "6.2.0", "6.2.1", "7.0.0", "7.0.1"],
+    sha256: ["cccc00be01cd68441ea1f640c88e23c3e04739f735cd5f453c42e1ee7922a479"],
+  },
+  {
+    releases: ["7.1.0", "7.2.0"],
+    sha256: ["e549b546f27c3e89f3132a1f6cd89538581b0c32c1eedb467d0f98605676a626"],
+  },
+  {
+    // ADR-0034: the section only points to CALAVERA.md.
+    releases: ["8.0.0"],
+    sha256: ["2dd24197e03e8f78c35b43aae3960efc8c96cf8f2841e57a9878f12a6ab8ee83"],
   },
 ];
 
@@ -209,7 +262,7 @@ const MCP = [
 ];
 
 /** @type {Record<EarlierGuidanceKind, EarlierTemplate[]>} */
-export const EARLIER_TEMPLATES = { guidance: GUIDANCE, mcp: MCP };
+export const EARLIER_TEMPLATES = { guidance: GUIDANCE, section: SECTION, mcp: MCP };
 
 /**
  * @param {string} text

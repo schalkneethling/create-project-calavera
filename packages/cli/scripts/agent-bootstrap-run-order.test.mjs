@@ -52,15 +52,15 @@ function throughRefusal(link, through) {
 for (const dryRun of [false, true]) {
   const options = { dryRun, mcpHarness: /** @type {const} */ ("skip") };
 
-  test(`agentBootstrap ${dryRun ? "--dry-run " : ""}checks AGENTS.calavera.md when it writes AGENTS.md`, async () => {
+  test(`agentBootstrap ${dryRun ? "--dry-run " : ""}checks CALAVERA.md when it writes AGENTS.md`, async () => {
     await assertUnchanged(
       async ({ base, project }) => {
         await symlink(".coderabbit.yaml", join(project, "AGENTS.md"));
-        await symlink(join(base, "evil.md"), join(project, "AGENTS.calavera.md"));
+        await symlink(join(base, "evil.md"), join(project, "CALAVERA.md"));
       },
       (project) =>
         assert.rejects(agentBootstrap(options), {
-          message: `Calavera does not write through the symbolic link AGENTS.calavera.md, because its target ${join(project, "..", "evil.md")} does not exist and is outside the project, so writing AGENTS.calavera.md would create it there. Replace AGENTS.calavera.md with a real file, or point it at a file inside the project, then run the command again.`,
+          message: `Calavera does not write through the symbolic link CALAVERA.md, because its target ${join(project, "..", "evil.md")} does not exist and is outside the project, so writing CALAVERA.md would create it there. Replace CALAVERA.md with a real file, or point it at a file inside the project, then run the command again.`,
         }),
     );
   });
@@ -120,9 +120,8 @@ for (const dryRun of [false, true]) {
     );
   });
 
-  // The fallback is written and AGENTS.md is only read, so AGENTS.md may lead outside the
-  // project, but not to a file the run writes.
-  test(`agentBootstrap ${dryRun ? "--dry-run " : ""}refuses an AGENTS.md it only reads that links to a file it writes`, async () => {
+  // The same link to a file that exists: the run still writes it, so AGENTS.md may not lead there.
+  test(`agentBootstrap ${dryRun ? "--dry-run " : ""}refuses an AGENTS.md link to an existing .coderabbit.yaml`, async () => {
     await assertUnchanged(
       async ({ project }) => {
         await writeFile(join(project, ".coderabbit.yaml"), "reviews: {}\n");
@@ -157,11 +156,14 @@ test("agentBootstrap follows an AGENTS.md link outside the project that it only 
   try {
     await mkdir(project);
     await writeFile(join(project, "package.json"), '{ "name": "run-order-probe" }\n');
-    await writeFile(join(base, "AGENTS.md"), "# Root guidance\n");
+    await writeFile(
+      join(base, "AGENTS.md"),
+      "# Root guidance\n\n<!-- calavera-agent-bootstrap:start -->\n\nWhen you work with Calavera, read this file: @CALAVERA.md\n\n<!-- calavera-agent-bootstrap:end -->\n",
+    );
     await symlink("../AGENTS.md", join(project, "AGENTS.md"));
     process.chdir(project);
     const result = await agentBootstrap({ mcpHarness: "skip" });
-    assert.ok(result.changes.some(({ path }) => path === "AGENTS.calavera.md"));
+    assert.ok(result.changes.some(({ path }) => path === "CALAVERA.md"));
   } finally {
     process.chdir(previousCwd);
     await rm(base, { recursive: true, force: true });
