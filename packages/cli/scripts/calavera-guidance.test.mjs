@@ -670,21 +670,21 @@ process.stdin.on("end", () => process.stdout.write(text.replaceAll("\\n- ", "\\n
   );
 }
 
-/** What this release's formatter gives for the guidance, and for the section 7.1.0 appended. */
-async function formattedEarlier() {
+/** What this project's formatter gives for the guidance, as a whole file and as a section. */
+async function formattedGuidance() {
   const starred = (/** @type {string} */ text) => text.replaceAll("\n- ", "\n* ");
-  const section = earlierSections.find(({ release }) => release === "7.1.0").text;
-  return { file: starred(await currentGuidance()), section: starred(section) };
+  const { earlierSection } = await agentBootstrapTexts(loadFormatter);
+  return { file: starred(await currentGuidance()), section: starred(earlierSection) };
 }
 
 for (const [shape, path, existing] of [
   ["section", "AGENTS.md", ({ section }) => `${MINE}\n${section}`],
   ["AGENTS.calavera.md", FALLBACK, ({ file }) => file],
 ]) {
-  test(`an earlier release's ${shape} as this project's formatter wrote it moves to the new shape`, async () => {
+  test(`the guidance in ${shape} as this project's formatter wrote it moves to the new shape`, async () => {
     await inProject(async () => {
       await useFormatter();
-      await writeFile(path, existing(await formattedEarlier()));
+      await writeFile(path, existing(await formattedGuidance()));
 
       const result = await bootstrap();
 
@@ -700,10 +700,10 @@ for (const [shape, path, existing] of [
   });
 }
 
-test("eject removes an earlier release's section as this project's formatter wrote it", async () => {
+test("eject removes a guidance section as this project's formatter wrote it", async () => {
   await inProject(async () => {
     await useFormatter();
-    await writeFile("AGENTS.md", `${MINE}\n${(await formattedEarlier()).section}`);
+    await writeFile("AGENTS.md", `${MINE}\n${(await formattedGuidance()).section}`);
     const vitePlusFormatter = async () => loadProjectFormatter(process.cwd(), "managed");
     const plan = await planEject({
       dryRun: true,

@@ -113,6 +113,8 @@ A footprint item that is already gone counts as removed, which covers a base ski
 
 > **Note (2026-12-02, #613):** ADR-0024, Decision 4, adds `.calavera/apply-plan.json`, the plan a dry run wrote and no apply used, and each leftover temporary plan file that matches `.calavera/apply-plan.json.*.tmp`, to the footprint. They are removed like `.calavera/cache/`, with no edit check, so `eject` can still empty and remove `.calavera/`. A symbolic link at the plan's path is removed itself, without an interactive approval, and what it leads to stays.
 
+> **Note (2026-12-23, #1599):** ADR-0030, Decision 9, moves the plan to `.calavera/tmp/`, a folder of Calavera's own that `eject` removes, unless something that is not a plan sits at the plan's path, which keeps the folder for an interactive approval. `eject` now stages the package folders it removes there instead of in `.calavera/.staging/`, which stays in the footprint for what earlier releases left. It also removes a plan an earlier release left in `.calavera/`. The `artifact-cache` block no longer hides the plan, so `eject --yes` no longer keeps the block for something left at the plan's path.
+
 `eject` looks for each item directly, not only through the state file. The guidance and MCP entries have no record, and a project whose state file the person already deleted still holds the rest of the footprint.
 
 ### 3. What `eject` keeps
