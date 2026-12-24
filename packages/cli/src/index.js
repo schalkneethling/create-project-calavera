@@ -589,8 +589,8 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
 
 const COMPOSER_URL = "https://calavera.schalkneethling.com/";
 const STATE_FILE = ".calavera/state.json";
-/** Why apply and `clean` delete a plan file at the path an earlier release used. */
 const EJECT_HOLDER_REASON = "a package folder an interrupted eject moved out of the project";
+/** Why apply and `clean` delete a plan file at the path an earlier release used. */
 const OLD_PLAN_REASON = "a plan file an earlier release wrote, which Calavera no longer reads";
 // #1020: a manual MCP setup always writes, updates, or skips AGENT_BOOTSTRAP_MCP_FILE, so the Changes
 // group already names it. The note points there instead of naming the file a second time.
@@ -7585,7 +7585,9 @@ async function clean(options) {
   await refuseFileLinksOutsideProject([STATE_FILE]);
   /** @type {{ cancelled?: boolean }} */
   const outcome = {};
-  const result = await cleanManagedItems(options, outcome);
+  // Read before the approval, so clean deletes only the folders its prompt names.
+  let holders = await ejectHolderPaths();
+  const result = await cleanManagedItems(options, outcome, holders);
   if (outcome.cancelled) return result;
 
   // ADR-0024, Decision 4: like apply, clean reports what it cannot read or remove and still
@@ -7609,7 +7611,6 @@ async function clean(options) {
   /** @type {string | undefined} */
   let removedPlanPath;
   let oldPlans = await oldPlanPaths();
-  let holders = await ejectHolderPaths();
   if (options.dryRun) {
     if (removable) removedPlanPath = resolve(APPLY_PLAN_PATH);
   } else {
@@ -7682,12 +7683,30 @@ const NO_STATE_MESSAGE = "No Calavera state found. Nothing to clean.";
 /**
  * @param {CliOptions} options
  * @param {{ cancelled?: boolean }} outcome Set to cancelled when the person declines.
+ * @param {string[]} holders What an interrupted eject left, which clean asks about with the rest.
  * @returns {Promise<CleanResult>}
  */
-async function cleanManagedItems(options, outcome) {
+async function cleanManagedItems(options, outcome, holders) {
   const hasState = await fileExists(STATE_FILE);
+  const holderRemoval =
+    holders.length > 0 ? `what an interrupted eject left in ${holders.join(", ")}` : "";
+  const asks = !options.assumeYes && !options.dryRun;
+  /**
+   * Asks before clean removes `removals`, and records a refusal.
+   *
+   * @param {string[]} removals
+   * @returns {Promise<CleanResult | undefined>} The result of a cancelled clean.
+   */
+  const refused = async (removals) => {
+    const shouldClean = await confirm({ message: `Remove ${removals.join(" and ")}?` });
+    if (shouldClean && !isCancel(shouldClean)) return undefined;
+    outcome.cancelled = true;
+    return { command: "clean", changes: [], wiringChanges: [], message: "Clean cancelled." };
+  };
 
   if (!hasState) {
+    const cancelled = asks && holderRemoval ? await refused([holderRemoval]) : undefined;
+    if (cancelled) return cancelled;
     return {
       command: "clean",
       changes: [],
@@ -7827,6 +7846,8 @@ async function cleanManagedItems(options, outcome) {
     staleAiArtifactsSafeToRemove.length === 0 &&
     changedWiringFiles.length === 0
   ) {
+    const cancelled = asks && holderRemoval ? await refused([holderRemoval]) : undefined;
+    if (cancelled) return cancelled;
     return {
       command: "clean",
       wiringChanges: [],
@@ -7868,27 +7889,17 @@ async function cleanManagedItems(options, outcome) {
     loadFormatter,
   );
 
-  if (!options.assumeYes && !options.dryRun) {
+  if (asks) {
     const staleCount = staleFilesSafeToRemove.length + staleAiArtifactsSafeToRemove.length;
     const removals = [
       staleCount > 0 ? `${staleCount} stale Calavera-managed item(s)` : "",
       changedWiringFiles.length > 0
         ? `the wiring of artifacts the recipe no longer selects from ${changedWiringFiles.length} file(s)`
         : "",
+      holderRemoval,
     ].filter(isNotEmptyString);
-    const shouldClean = await confirm({
-      message: `Remove ${removals.join(" and ")}?`,
-    });
-
-    if (!shouldClean || isCancel(shouldClean)) {
-      outcome.cancelled = true;
-      return {
-        command: "clean",
-        changes: [],
-        wiringChanges: [],
-        message: "Clean cancelled.",
-      };
-    }
+    const cancelled = await refused(removals);
+    if (cancelled) return cancelled;
   }
 
   /** @type {Change[]} */

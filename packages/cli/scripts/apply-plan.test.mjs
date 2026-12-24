@@ -353,7 +353,7 @@ test("a symbolic link at the plan's path is replaced by the dry run, and refused
     const recipe = recipeWith([GOAL]);
     await mkdir(".calavera/tmp", { recursive: true });
     await writeFile("target.json", "the link's target\n");
-    await symlink("../target.json", APPLY_PLAN_PATH);
+    await symlink("../../target.json", APPLY_PLAN_PATH);
 
     await callMcpTool("dry_run_apply", { recipe }, registry);
 
@@ -361,12 +361,12 @@ test("a symbolic link at the plan's path is replaced by the dry run, and refused
     assert.equal(await readFile("target.json", "utf8"), "the link's target\n");
 
     await rm(APPLY_PLAN_PATH);
-    await symlink("../target.json", APPLY_PLAN_PATH);
+    await symlink("../../target.json", APPLY_PLAN_PATH);
     await assertStopsOnPlan(
       () => callMcpTool("apply_recipe", { recipe, noInstall: true }, registry),
       [/symbolic link/],
     );
-    assert.equal(await readlink(APPLY_PLAN_PATH), "../target.json", "a link stays a link");
+    assert.equal(await readlink(APPLY_PLAN_PATH), "../../target.json", "a link stays a link");
     assert.equal(await readFile("target.json", "utf8"), "the link's target\n");
   });
 });

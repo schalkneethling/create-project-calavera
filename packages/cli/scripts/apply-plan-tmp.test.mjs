@@ -149,25 +149,6 @@ for (const folder of [".calavera", TMP]) {
   });
 }
 
-test("eject --yes writes nothing through a linked .calavera/tmp and reports the package folder it kept", async () => {
-  await inProject(async () => {
-    await using outside = await mkdtempDisposable(join(tmpdir(), "calavera-plan-outside-"));
-    await apply();
-    await rm(TMP, { recursive: true, force: true });
-    await symlink(outside.path, TMP);
-    const lock = JSON.parse(await readFile(".calavera/artifacts.lock.json", "utf8"));
-    assert.ok(lock.artifacts.length > 0);
-
-    const output = await cli(["eject", "--yes"]).then(
-      ({ stdout, stderr }) => stdout + stderr,
-      (error) => `${error.stdout}${error.stderr}`,
-    );
-
-    assert.deepEqual(await readdir(outside.path), []);
-    assert.match(output, /tmp/);
-  });
-});
-
 test("apply removes .calavera/tmp/ after it removes the plan, with and without artifacts", async () => {
   await inProject(async () => {
     await dryRun();
@@ -582,6 +563,23 @@ test("a dry run stops when the folder's .gitignore does not keep the plan out of
 
       assert.equal(await exists(PLAN), false);
       assert.equal(await readFile(`${TMP}/.gitignore`, "utf8"), text);
+    });
+  }
+});
+
+test("clean without --yes asks before it deletes what an interrupted eject left", async () => {
+  for (const state of [true, false]) {
+    await inProject(async () => {
+      if (state) await apply();
+      await mkdir(`${TMP}/eject-abc123/package`, { recursive: true });
+
+      const running = execFileAsync(process.execPath, [binPath, "clean"]);
+      running.child.stdin?.end("n");
+      const { stdout } = await running;
+
+      assert.match(stdout, /eject-abc123/);
+      assert.match(stdout, /Clean cancelled\./);
+      assert.equal(await exists(`${TMP}/eject-abc123`), true);
     });
   }
 });

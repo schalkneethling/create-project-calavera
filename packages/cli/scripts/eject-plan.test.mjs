@@ -5,13 +5,16 @@
 // transaction, and the records `--yes` keeps. These tests call the planner directly; `eject-command.test.mjs` covers the command.
 import assert from "node:assert/strict";
 import {
+  chmod,
   cp,
   lstat,
   mkdir,
   mkdtemp,
   mkdtempDisposable,
   readFile,
+  readdir,
   realpath,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -1579,3 +1582,80 @@ test("eject removes nothing when a file arrives in .calavera/tmp/ after the plan
     assert.deepEqual(await snapshotDirectory(), before);
   });
 });
+
+// `.calavera` as a link to a folder inside the project, whose `tmp/` holds a person's file.
+test("eject keeps what a linked .calavera leads to under tmp/, and lists it for approval", async () => {
+  await inProject(async () => {
+    await writeFootprint();
+    await rename(".calavera", "real");
+    await symlink("real", ".calavera");
+    await write("real/tmp/notes.md", "mine\n");
+
+    const plan = await planEject({ guidance, loadFormatter, dryRun: false });
+    const { remove, leave } = selectEjectItems(plan, { assumeYes: true });
+
+    assert.equal(paths(leave).includes(".calavera/tmp"), true, paths(plan.items).join(", "));
+    await executeEject(remove);
+    assert.equal(await readFile("real/tmp/notes.md", "utf8"), "mine\n");
+  });
+});
+
+test("eject removes nothing when a plan file arrives in .calavera/tmp/ after the list was made", async () => {
+  await inProject(async () => {
+    await writeFootprint();
+    await write(".calavera/tmp/.gitignore", "*\n");
+    const plan = await planEject({ guidance, loadFormatter, dryRun: false });
+    // A dry run that stops part way while the approval prompt waits.
+    await write(".calavera/tmp/apply-plan.json.4242-deadbeef.tmp", "{");
+    const before = await snapshotDirectory();
+
+    await assert.rejects(
+      executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
+      /because \.calavera\/tmp changed since eject listed/,
+    );
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test("eject stages no package folder through a linked .calavera/tmp", async () => {
+  await inProject(async () => {
+    await writeFootprint();
+    await using outside = await mkdtempDisposable(join(tmpdir(), "calavera-eject-outside-"));
+    const plan = await planEject({ guidance, loadFormatter, dryRun: false });
+    const packageFolders = plan.items.filter(({ kind }) => kind === "package-folder");
+    assert.ok(packageFolders.length > 0);
+    await symlink(outside.path, ".calavera/tmp");
+
+    const outcome = await executeEject(packageFolders);
+
+    assert.deepEqual(await readdir(outside.path), []);
+    assert.deepEqual(
+      outcome.failed.map(({ item }) => item.path),
+      packageFolders.map(({ path }) => path),
+    );
+  });
+});
+
+test(
+  "eject reports an unreadable .calavera/tmp/ as a failure and keeps the rest of its report",
+  { skip: process.platform === "win32" || process.getuid?.() === 0 ? "needs POSIX modes" : false },
+  async () => {
+    await inProject(async () => {
+      await writeFootprint();
+      await mkdir(".calavera/tmp", { recursive: true });
+      const plan = await planEject({ guidance, loadFormatter, dryRun: false });
+      const packageFolders = plan.items.filter(({ kind }) => kind === "package-folder");
+      await chmod(".calavera/tmp", 0o000);
+      try {
+        const outcome = await executeEject(packageFolders);
+
+        assert.equal(
+          outcome.failed.some(({ item }) => item.path === ".calavera/tmp"),
+          true,
+        );
+      } finally {
+        await chmod(".calavera/tmp", 0o755);
+      }
+    });
+  },
+);

@@ -1668,23 +1668,27 @@ async function planPackageFolders(lockEntries, lockProblem) {
 /**
  * What `.calavera/tmp/` holds: the temporary plan files an interrupted dry run left (ADR-0024,
  * Decision 2), and, in `kept`, why the folder needs an interactive approval. The folder goes as a
- * whole, so it does when it holds something Calavera did not write, or cannot be read.
+ * whole, so it does when it is not a real folder reached without a link, holds something Calavera
+ * did not write, or cannot be read.
  *
- * @returns {Promise<{ listable: boolean, temporaryPlans: string[], kept?: string }>}
+ * @returns {Promise<{ listable: boolean, names: string[], temporaryPlans: string[], kept?: string }>}
  */
 async function inspectTransientFolder() {
   /** @type {string[]} */
   const temporaryPlans = [];
   if (!(await hasTransientFolder())) {
-    // A file at the folder's path is not Calavera's, and neither is anything it holds.
-    const isFile = (await present(TRANSIENT_ROOT)) && (await lstat(TRANSIENT_ROOT)).isFile();
-    const kept = isFile ? "It is a file, not the folder Calavera creates" : undefined;
-    return { listable: false, temporaryPlans, kept };
+    // What else is there, such as a file, a link, or what a linked `.calavera` leads to, is not
+    // the folder Calavera creates.
+    const kept = (await present(TRANSIENT_ROOT))
+      ? "It is not a folder of Calavera's own reached without a link"
+      : undefined;
+    return { listable: false, names: [], temporaryPlans, kept };
   }
   try {
     const holders = new Set(await ejectHolderPaths());
     const others = [];
-    for (const name of (await readdir(TRANSIENT_ROOT)).sort()) {
+    const names = (await readdir(TRANSIENT_ROOT)).sort();
+    for (const name of names) {
       const path = `${TRANSIENT_ROOT}/${name}`;
       if (path === APPLY_PLAN_PATH || holders.has(path)) continue;
       if (name === IGNORE_NAME && (await hasOwnIgnoreFile())) continue;
@@ -1694,17 +1698,24 @@ async function inspectTransientFolder() {
     const kept = others.length
       ? `It holds ${others.join(", ")}, which Calavera did not write`
       : undefined;
-    return { listable: true, temporaryPlans, kept };
+    return { listable: true, names, temporaryPlans, kept };
   } catch (error) {
     const { code } = /** @type {NodeJS.ErrnoException} */ (error);
     if (code !== "EACCES" && code !== "EPERM") throw error;
-    return { listable: false, temporaryPlans, kept: `Calavera cannot read it (${code})` };
+    return {
+      listable: false,
+      names: [],
+      temporaryPlans,
+      kept: `Calavera cannot read it (${code})`,
+    };
   }
 }
 
-// What `eject` compares for `.calavera/tmp/`: the folder, and what in it Calavera did not write.
+// What `eject` compares for `.calavera/tmp/`: the folder, the names in it, and why it needs an
+// interactive approval.
 async function transientSeen() {
-  return `${await entryIdentity(TRANSIENT_ROOT)} ${(await inspectTransientFolder()).kept ?? ""}`;
+  const { names, kept } = await inspectTransientFolder();
+  return JSON.stringify([await entryIdentity(TRANSIENT_ROOT), names, kept]);
 }
 
 /**
@@ -2294,7 +2305,23 @@ export async function executeEject(items, ejectedBlock) {
   await removeIfEmpty(PACKAGE_PATH);
   await removeIfEmpty(STAGING_ROOT);
   // Staging a package folder above creates the temporary folder again after its item removed it.
-  if (items.some(({ kind }) => kind === "package-folder")) await removeTransientFolderIfUnused();
+  if (items.some(({ kind }) => kind === "package-folder")) {
+    try {
+      await removeTransientFolderIfUnused();
+    } catch (error) {
+      // Reported with the rest, so that what was removed before it is not lost with it.
+      outcome.failed.push({
+        item: {
+          kind: "transient",
+          path: TRANSIENT_ROOT,
+          action: "delete",
+          edits: "not-checked",
+          matchesRecords: true,
+        },
+        error: error instanceof Error ? error : new Error(String(error)),
+      });
+    }
+  }
   await removeIfEmpty(CALAVERA_ROOT);
   if (outcome.removed.some(({ kind }) => kind === "mcp-notes")) {
     await removeIfEmpty(MCP_NOTES_ROOT);

@@ -29,7 +29,7 @@ Feature: The apply plan lives in Calavera's own temporary folder
 
     Scenario: eject does not stage a package folder through a linked .calavera/tmp
       Given .calavera/tmp is a symbolic link to a folder outside the project
-      When "eject --yes" removes the package folders
+      When eject removes the package folders
       Then nothing is written through the link
       And the package folders it could not remove are reported
 
@@ -81,3 +81,22 @@ Feature: The apply plan lives in Calavera's own temporary folder
       Given the state records the block with the two plan lines
       When apply runs
       Then the block holds no apply-plan line
+
+  Rule: Eject deletes only what its list showed
+
+    Scenario: Something at the folder's path is not Calavera's folder
+      Given .calavera/tmp is a file, or .calavera is a link to a folder inside the project
+      When "eject --yes" runs
+      Then what is at .calavera/tmp stays
+
+    Scenario: The folder changes while the approval prompt waits
+      Given eject has listed what it removes
+      When a file arrives in .calavera/tmp/
+      Then eject removes nothing
+
+  Rule: Clean asks before it deletes what an interrupted eject left
+
+    Scenario: The person declines
+      Given .calavera/tmp/ holds a folder an interrupted eject left
+      When "clean" runs without --yes and the person answers no
+      Then the prompt named the folder and it stays

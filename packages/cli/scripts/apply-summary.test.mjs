@@ -118,9 +118,9 @@ const dispatcherSummary =
   "The Vite+ hook dispatcher is not installed in this clone, so Git runs none of the scripts in .vite-hooks, and the .vite-hooks blocks listed above will not run. Run vp config to install it.";
 
 /**
- * The artifact cache block's lines, as the summary quotes them. ADR-0024, Decision 5 (#613): the
- * block also lists the apply plan and its temporary files, so while the block is in `.gitignore`, a
- * plan a dry run writes, or one an interrupted dry run leaves, does not show in `git status`.
+ * The artifact cache block's lines, as the summary quotes them: the cache and the transaction
+ * lock's files. The apply plan needs no line, because its folder ignores itself (ADR-0030,
+ * Decision 9).
  */
 const cacheLines =
   '".calavera/cache/", ".calavera/artifact-transaction.lock", ".calavera/artifact-transaction.lock.*.tmp", ".calavera/artifact-transaction.lock.*.takeover"';

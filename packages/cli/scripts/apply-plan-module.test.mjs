@@ -428,7 +428,7 @@ test("deleting the plan removes an unchanged link itself, keeps a changed one, a
   await inProject(async () => {
     await mkdir(".calavera/tmp", { recursive: true });
     await writeFile("target.json", "target\n");
-    await symlink("../target.json", APPLY_PLAN_PATH);
+    await symlink("../../target.json", APPLY_PLAN_PATH);
     const read = await readPlanOnDisk();
 
     assert.deepEqual(await deleteApplyPlan(read), {
@@ -439,7 +439,7 @@ test("deleting the plan removes an unchanged link itself, keeps a changed one, a
 
     // Removing the plan removed the folder it left empty.
     await mkdir(".calavera/tmp", { recursive: true });
-    await symlink("../other.json", APPLY_PLAN_PATH);
+    await symlink("../../other.json", APPLY_PLAN_PATH);
     assert.deepEqual(await deleteApplyPlan(read), { leftovers: [] }, "a changed link stays");
     await fsPromises.rm(APPLY_PLAN_PATH);
 
@@ -451,7 +451,7 @@ test("deleting the plan removes an unchanged link itself, keeps a changed one, a
     );
     assert.deepEqual(await deleteApplyPlan({ kind: "other" }), { leftovers: [] });
     await fsPromises.rm(APPLY_PLAN_PATH);
-    await symlink("../target.json", APPLY_PLAN_PATH);
+    await symlink("../../target.json", APPLY_PLAN_PATH);
     assert.deepEqual(
       await deleteApplyPlan({ kind: "file", bytes: Buffer.from("{}") }),
       { leftovers: [] },
