@@ -46,12 +46,15 @@ either file
 
 Guidance that an earlier Calavera release wrote (a whole-file `AGENTS.md`, its
 older section, `AGENTS.calavera.md`, or `.agents/calavera/mcp.md`) is moved to
-the current shape or updated, and `AGENTS.calavera.md` is removed. Calavera does
-not record these files, so it can only tell them apart from your edits by
-comparing their text with the text of every published release, except that
-Windows line endings count as Unix ones. The version that
-`.agents/calavera/mcp.md` pins in its launch command may be any published
-version. Any other text is treated as your edit and kept.
+the current shape or updated. An unedited `AGENTS.md` or section stays while
+`CALAVERA.md` does not hold the current guidance. `AGENTS.calavera.md` is
+removed, unless `CALAVERA.md` does not hold the current guidance or `AGENTS.md`,
+`CALAVERA.md`, or a `CLAUDE.md` links to it or names it. Calavera does not record
+these files, so it can only tell them apart from your edits by comparing their
+text with the text of every published release, and with today's guidance as your
+project's formatter writes it, except that Windows line endings count as Unix
+ones. The version that `.agents/calavera/mcp.md` pins in its launch command may
+be any published version. Any other text is treated as your edit and kept.
 
 Interactive runs ask which project-local MCP host to configure. Choose exactly
 one of Claude Code, Codex, Cursor, OpenCode, or skip/manual. Calavera never

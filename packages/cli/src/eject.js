@@ -6,7 +6,7 @@
 // extracted package folders, the artifact cache and the transient folders, the base Calavera
 // skill, and the `artifact-cache` block in `.gitignore`. It also plans the bootstrap's guidance,
 // which has no record and is checked against the texts Calavera writes: `AGENTS.md` written as a
-// whole file, the marked section in an existing `AGENTS.md`, `AGENTS.calavera.md`, and
+// whole file, the marked section in an existing `AGENTS.md`, `CALAVERA.md`, `AGENTS.calavera.md`, and
 // `.agents/calavera/mcp.md`. It also plans the `calavera` MCP entry in the four harness files the
 // bootstrap writes, checked against the launch command for each package manager, and a
 // `.coderabbit.yaml` that Calavera created whole, checked against the texts every release wrote.
@@ -769,16 +769,16 @@ function withoutLines(lines, startIndex, endIndex) {
  */
 function withoutGuidanceSection(found) {
   const { lines, startIndex, endIndex } = found;
-  const contents = withoutLines(lines, startIndex, endIndex);
   // ADR-0034: the bootstrap puts the section right after the last line, with no blank line before
-  // it and no line break after it, only when the file ended without a line break.
-  const addedToOpenLine =
-    endIndex === lines.length - 1 &&
-    startIndex > 0 &&
-    lines[startIndex - 1]?.replace(/\r$/, "") !== "";
-  if (!addedToOpenLine) return contents;
-  // The line break the bootstrap added is the section's own, so a lone `\r` before it stays.
-  return contents.replace(lines[startIndex]?.endsWith("\r") ? /\r\n$/ : /\n$/, "");
+  // it and no line break after it, only when the file ended without a line break. The blank line it
+  // otherwise adds ends the way the section's lines do, so any other line is the person's.
+  const eol = lines[startIndex]?.endsWith("\r") ? "\r" : "";
+  if (endIndex === lines.length - 1 && startIndex > 0 && lines[startIndex - 1] !== eol) {
+    const before = lines.slice(0, startIndex).join("\n");
+    // The `\r` of the line break the bootstrap added goes with it.
+    return eol && before.endsWith("\r") ? before.slice(0, -1) : before;
+  }
+  return withoutLines(lines, startIndex, endIndex);
 }
 
 /**
@@ -881,7 +881,7 @@ async function planAgentsGuidance(guidance, createdAgentsFile) {
   } else {
     reported.push({
       path,
-      reason: `The Calavera guidance section in ${path} differs from every section Calavera wrote, so it holds edits. eject leaves it; remove the section, both markers included, yourself if you no longer want it.`,
+      reason: `The Calavera guidance section in ${path} differs from every section Calavera wrote, so it was edited or reformatted. eject leaves it; remove the section, both markers included, yourself if you no longer want it.`,
     });
   }
   if (contents.includes(AGENT_BOOTSTRAP_MARKER)) {

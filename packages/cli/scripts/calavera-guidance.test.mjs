@@ -129,6 +129,7 @@ for (const [shape, mine] of [
   ["ends with one line break", MINE],
   ["ends with blank lines", `${MINE}\n\n`],
   ["ends with a lone carriage return", "# Mine\r"],
+  ["ends in a line that holds only a carriage return", "# Mine\n\r"],
   ["ends a line with two spaces", "# Mine\n\nA hard break  \n"],
   ["uses Windows line endings", MINE.replaceAll("\n", "\r\n")],
   ["is empty", ""],
@@ -231,8 +232,14 @@ test("an edited section stays and is reported", async () => {
     const result = await bootstrap();
     assert.equal(await read("AGENTS.md"), edited);
     assert.equal(changeFor(result, "AGENTS.md")?.type, "skip");
-    assert.match(changeFor(result, "AGENTS.md")?.reason ?? "", /edited/);
+    assert.match(changeFor(result, "AGENTS.md")?.reason ?? "", /was edited or reformatted/);
     assert.equal(await read("CALAVERA.md"), await currentGuidance());
+    const plan = await eject();
+    assert.match(
+      plan.reported.find(({ path }) => path === "AGENTS.md")?.reason ?? "",
+      /was edited or reformatted/,
+    );
+    assert.equal(await read("AGENTS.md"), edited);
   });
 });
 
@@ -704,5 +711,43 @@ test("eject removes an earlier release's section as this project's formatter wro
       loadFormatter: vitePlusFormatter,
     });
     assert.equal(plan.items.find(({ path }) => path === "AGENTS.md")?.edits, "unedited");
+  });
+});
+
+for (const [shape, held] of [
+  ["whole AGENTS.md", () => currentGuidance()],
+  ["section", async () => `${MINE}\n${earlierSections[0].text}`],
+]) {
+  test(`an unedited ${shape} stays while the person's CALAVERA.md leaves the guidance no file to move to`, async () => {
+    await inProject(async () => {
+      const agents = await held();
+      await writeFile("AGENTS.md", agents);
+      await writeFile("CALAVERA.md", "# Mine\n");
+      for (const dryRun of [true, false]) {
+        const result = await bootstrap({ dryRun });
+        assert.deepEqual(changeFor(result, "AGENTS.md"), {
+          type: "skip",
+          path: "AGENTS.md",
+          reason: "Left, until the current guidance is in a file of its own.",
+        });
+        assert.doesNotMatch(result.pointers.join("\n"), /still holds Calavera guidance/);
+      }
+      assert.equal(await read("AGENTS.md"), agents);
+      assert.equal(await read("CALAVERA.md"), "# Mine\n");
+    });
+  });
+}
+
+test("a current CALAVERA.md with Windows line endings is up to date", async () => {
+  await inProject(async () => {
+    const windows = (await currentGuidance()).replaceAll("\n", "\r\n");
+    await writeFile("CALAVERA.md", windows);
+    const result = await bootstrap();
+    assert.deepEqual(changeFor(result, "CALAVERA.md"), {
+      type: "skip",
+      path: "CALAVERA.md",
+      reason: "Already up to date.",
+    });
+    assert.equal(await read("CALAVERA.md"), windows);
   });
 });

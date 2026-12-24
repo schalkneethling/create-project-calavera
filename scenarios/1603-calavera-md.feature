@@ -42,6 +42,7 @@ Feature: Calavera writes its guidance into CALAVERA.md
         | is empty                          |
         | ends without a line break         |
         | ends with a lone carriage return  |
+        | ends in a line holding only a CR  |
 
   Rule: Unedited guidance from every earlier release moves to the new shape
 
@@ -133,4 +134,20 @@ Feature: Calavera writes its guidance into CALAVERA.md
     Given an earlier release's guidance in the shape the project's formatter gives it
     When the person runs "--init"
     Then it moves to CALAVERA.md and the section
+
+  Scenario Outline: Guidance stays while it has nowhere to move
+    Given an unedited <guidance> from an earlier release
+    And a CALAVERA.md of the person's
+    When the person runs "--init"
+    Then AGENTS.md keeps every byte and the run says why
+
+    Examples:
+      | guidance        |
+      | whole AGENTS.md |
+      | section         |
+
+  Scenario: A current CALAVERA.md with Windows line endings
+    Given the current guidance in CALAVERA.md with Windows line endings
+    When the person runs "--init"
+    Then the file keeps its bytes and is up to date
 

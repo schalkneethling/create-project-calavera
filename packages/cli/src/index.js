@@ -588,6 +588,9 @@ const STATE_FILE = ".calavera/state.json";
 // group already names it. The note points there instead of naming the file a second time.
 const AGENT_BOOTSTRAP_MANUAL_MCP_SETUP =
   "Follow the MCP setup notes listed under Changes for manual setup.";
+// ADR-0030: guidance moves into CALAVERA.md, so it is taken from where it is only once that file
+// holds it.
+const AGENT_BOOTSTRAP_NO_DESTINATION = "Left, until the current guidance is in a file of its own.";
 export const AGENT_BOOTSTRAP_SKILL_RECIPE = {
   ai: [{ type: "skill", src: "skills/calavera" }],
 };
@@ -4944,7 +4947,7 @@ async function writeBootstrapTextFile(
   if (await fileExists(targetPath)) {
     const currentContents = await readBootstrapText(targetPath);
 
-    if (currentContents === contents) {
+    if (currentContents.replaceAll("\r\n", "\n") === contents.replaceAll("\r\n", "\n")) {
       changes.push({ type: "skip", path: targetPath, reason: "Already up to date." });
       return true;
     }
@@ -5353,9 +5356,10 @@ export async function agentBootstrapTexts(loadFormatter) {
  *
  * @param {string | undefined} current The text of AGENTS.md, undefined when there is none.
  * @param {AgentBootstrapGuidanceText} guidanceText
+ * @param {boolean} guidanceWritten Whether CALAVERA.md holds the current guidance after this run.
  * @returns {AgentsSectionPlan}
  */
-function planAgentsSection(current, guidanceText) {
+function planAgentsSection(current, guidanceText, guidanceWritten) {
   const section = guidanceText.section.replaceAll("\r\n", "\n");
   if (current === undefined) return { type: "write", contents: section, created: true };
 
@@ -5376,6 +5380,7 @@ function planAgentsSection(current, guidanceText) {
       earlier ||
       current.replaceAll("\r\n", "\n") === guidanceText.file.replaceAll("\r\n", "\n")
     ) {
+      if (!guidanceWritten) return { type: "skip", reason: AGENT_BOOTSTRAP_NO_DESTINATION };
       return {
         type: "update",
         reason: earlier
@@ -5414,9 +5419,11 @@ function planAgentsSection(current, guidanceText) {
     return {
       type: "skip",
       reason:
-        "The Calavera guidance section was edited, so it was left. To get the current section, remove it, both markers included, and run --init again.",
+        "The Calavera guidance section was edited or reformatted, so it was left. To get the current section, remove it, both markers included, and run --init again.",
     };
   }
+
+  if (!guidanceWritten) return { type: "skip", reason: AGENT_BOOTSTRAP_NO_DESTINATION };
 
   const replacement = section
     .trimEnd()
@@ -5503,7 +5510,7 @@ async function removeFallbackGuidance(dryRun, guidanceWritten, guidanceText, cha
       "Left, because it was edited or is linked. Calavera no longer writes it; move what you need from it, then remove it.",
     );
   } else if (!guidanceWritten) {
-    keep("Left, until the current guidance is in a file of its own.");
+    keep(AGENT_BOOTSTRAP_NO_DESTINATION);
   } else if (await fallbackGuidanceIsPointedTo()) {
     keep("Left, because another file points to it. Change that reference, then remove it.");
   } else {
@@ -5552,7 +5559,7 @@ async function writeAgentBootstrapGuidance(dryRun, writer, changes, guidanceText
           reason:
             "The file is not UTF-8 text, so it was left. Save it as UTF-8 and run --init again.",
         }
-      : planAgentsSection(current, guidanceText);
+      : planAgentsSection(current, guidanceText, written);
   changes.push({
     type: agents.type,
     path: AGENT_BOOTSTRAP_GUIDANCE_FILE,
@@ -5563,7 +5570,10 @@ async function writeAgentBootstrapGuidance(dryRun, writer, changes, guidanceText
   }
 
   await removeFallbackGuidance(dryRun, written, guidanceText, changes);
-  const leftover = (agents.contents ?? current)?.includes(AGENT_BOOTSTRAP_MARKER);
+  // Guidance that only waits for its destination is reported above, and it is not edited.
+  const leftover =
+    agents.reason !== AGENT_BOOTSTRAP_NO_DESTINATION &&
+    (agents.contents ?? current)?.includes(AGENT_BOOTSTRAP_MARKER);
   return {
     created: agents.created,
     // Neither file is named, because the Changes group already lists both (#601).

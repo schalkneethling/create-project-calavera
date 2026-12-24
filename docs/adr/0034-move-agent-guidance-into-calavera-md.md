@@ -32,17 +32,19 @@ No punctuation follows the path. ADR-0030 sketches the sentence with a closing p
 
 `CALAVERA.md` is written when it is absent, replaced when it holds a text a Calavera release wrote, and otherwise left and reported. No prompt or option overwrites it: the person removes or renames the file and runs the command again.
 
-| `AGENTS.md` before the run                                 | What the run does                                                                  |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Absent                                                     | Creates it with only the section                                                   |
-| No section markers, and not a whole file as written        | Appends the section; every byte already there stays                                |
-| A whole file that a release wrote, unedited                | Replaces it with the section                                                       |
-| A section that a release wrote, unedited                   | Replaces that section; every byte outside it stays                                 |
-| A section that was edited                                  | Leaves the file and reports it                                                     |
-| Broken or changed section markers                          | Leaves the file and reports what to fix                                            |
-| Not UTF-8 text                                             | Leaves the file and reports it, because rewriting it would replace bytes           |
-| The same file as `CALAVERA.md`, by a symbolic or hard link | Stops before writing anything                                                      |
-| Links to a file outside the project                        | Writes nothing through it; a run that would have to write it stops, as under #1239 |
+| `AGENTS.md` before the run                                 | What the run does                                                                         |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Absent                                                     | Creates it with only the section                                                          |
+| No section markers, and not a whole file as written        | Appends the section; every byte already there stays                                       |
+| A whole file that a release wrote, unedited                | Replaces it with the section, once `CALAVERA.md` holds the guidance                       |
+| A section that a release wrote, unedited                   | Replaces that section, once `CALAVERA.md` holds the guidance; every byte outside it stays |
+| A section that was edited                                  | Leaves the file and reports it                                                            |
+| Broken or changed section markers                          | Leaves the file and reports what to fix                                                   |
+| Not UTF-8 text                                             | Leaves the file and reports it, because rewriting it would replace bytes                  |
+| The same file as `CALAVERA.md`, by a symbolic or hard link | Stops before writing anything                                                             |
+| Links to a file outside the project                        | Writes nothing through it; a run that would have to write it stops, as under #1239        |
+
+The guidance moves (ADR-0030, Decision 7), so it needs a destination. While `CALAVERA.md` does not hold the current guidance, because it is the person's own or was edited, an unedited whole file or section stays as it is and the run reports it.
 
 The section is appended after one blank line. A file without a final line break gets the section on the next line, with no blank line and no line break after it, so `eject` can tell, and give back the file byte for byte.
 

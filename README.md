@@ -904,9 +904,11 @@ Guidance that an earlier Calavera release wrote moves to this shape. An
 `AGENTS.md` that a release wrote whole becomes the section, an older section is
 replaced with the current one, and `AGENTS.calavera.md` is removed unless
 `AGENTS.md` or `CLAUDE.md` links to it or names it. An older
-`.agents/calavera/mcp.md` is updated. Calavera changes or removes such text only
-when it is exactly the text of a published release, except that Windows line
-endings count as Unix ones, and the dry run lists each change. The version that
+`.agents/calavera/mcp.md` is updated. An unedited `AGENTS.md` or section stays
+while `CALAVERA.md` does not hold the current guidance. Calavera changes or
+removes such text only when it is the text a published release wrote, or today's
+guidance as your project's formatter writes it, except that Windows line endings
+count as Unix ones, and the dry run lists each change. The version that
 `.agents/calavera/mcp.md` pins in its launch command may be any published
 version. Any other text counts as your edit, so Calavera keeps it and reports
 it. An `AGENTS.md` that you edited, or merged the old guidance into, gets the
