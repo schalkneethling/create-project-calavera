@@ -24,7 +24,7 @@ import { hashArtifactPayload } from "@schalkneethling/calavera-artifact-core/reg
 
 import { hashAiInstall } from "../src/ai/artifacts.js";
 import { APPLY_PLAN_PATH } from "../src/apply-plan.js";
-import { STEP_ORDER } from "../src/eject.js";
+import { executeEject, planEject, STEP_ORDER } from "../src/eject.js";
 import { ejectSummaryLines } from "../src/eject-summary.js";
 import { agentBootstrapTexts, ejectProject, parseArgs } from "../src/index.js";
 import { deriveProjectPhase } from "../src/project-phase.js";
@@ -287,6 +287,13 @@ for (const records of RECORDS) {
           ].sort(),
         );
         assert.equal(await exists(last), true, `${last} stays`);
+        // Only the lock depends on a package folder; any other record stays as the last record.
+        assert.match(
+          result.items.find((item) => item.path === last)?.error ?? "",
+          last === LOCK && kind === "package-folder"
+            ? /because removing the package-folder item it depends on failed/
+            : /because another item could not be removed/,
+        );
         // The failed removal stops nothing else, so every record but the kept ones is gone.
         for (const record of records) {
           assert.equal(await exists(record), pathsWith("skipped").includes(record), record);
@@ -313,13 +320,49 @@ for (const records of RECORDS) {
           kept.map(({ path, outcome }) => `${path} ${outcome}`).sort(),
           [".calavera/tmp failed", `${last} skipped`].sort(),
         );
-        assert.match(result.message, /\b2 items could not be removed/);
+        const removed = result.items.length - kept.length;
+        assert.match(
+          result.message,
+          new RegExp(`^Removed ${removed} items\\. 2 items could not be removed`),
+        );
+        const { error, ...folder } = result.items.find((i) => i.path === ".calavera/tmp") ?? {};
+        assert.match(error ?? "", /EPERM/);
+        assert.deepEqual(folder, {
+          kind: "transient",
+          path: ".calavera/tmp",
+          action: "delete",
+          edits: "not-checked",
+          matchesRecords: true,
+          outcome: "failed",
+        });
         assert.equal(await exists(last), true);
         await assertSecondRunFinishes();
       });
     });
   }
 }
+
+test("a .calavera/tmp whose two removals both fail is one failure", async (t) => {
+  await inProject(async () => {
+    await writeFootprint({ records: [STATE, LOCK, RECIPE] });
+    const plan = await planEject({
+      guidance,
+      loadFormatter: async () => ({
+        description: "no formatter",
+        format: async (/** @type {string} */ _path, /** @type {string} */ text) => text,
+      }),
+      dryRun: false,
+    });
+    const outcome = await whileRefusing(t, ".calavera/tmp", () =>
+      whileKeepingTemporaryFolder(t, () => executeEject(plan.items)),
+    );
+    assert.deepEqual(
+      outcome.failed.map(({ item }) => item.path),
+      [".calavera/tmp"],
+    );
+    assert.equal(await exists(STATE), true);
+  });
+});
 
 for (const { records, path, last } of [
   { records: [STATE, LOCK, RECIPE], path: LOCK, last: STATE },
