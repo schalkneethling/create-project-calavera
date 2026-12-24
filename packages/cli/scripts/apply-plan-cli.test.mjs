@@ -100,7 +100,7 @@ for (const [dryRunCommand, applyCommand] of [
   ["update", "update"],
   ["apply", "update"],
 ]) {
-  test(`${dryRunCommand} --dry-run writes only the plan, and ${applyCommand} installs the planned version after the tag moves and deletes the plan`, async () => {
+  test(`${dryRunCommand} --dry-run writes the plan, and ${applyCommand} installs the planned version after the tag moves and deletes the plan`, async () => {
     await inProject(async ({ root, release, cli }) => {
       const before = await snapshotDirectory(root);
 
@@ -120,7 +120,7 @@ for (const [dryRunCommand, applyCommand] of [
       );
       assert.match(
         preview.stdout,
-        /Calavera wrote only \.calavera\/apply-plan\.json, which the next apply uses to install the artifact versions shown\./,
+        /Calavera wrote only \.calavera\/tmp\/apply-plan\.json, which the next apply uses to install the artifact versions shown, and the \.gitignore that keeps its folder out of Git\./,
       );
 
       await release("0.2.0");
@@ -131,7 +131,7 @@ for (const [dryRunCommand, applyCommand] of [
       assert.equal(await exists(join(root, APPLY_PLAN_PATH)), false);
       assert.match(
         applied.stdout,
-        /Removed \.calavera\/apply-plan\.json, the plan the dry run wrote\./,
+        /Removed \.calavera\/tmp\/apply-plan\.json, the plan the dry run wrote\./,
       );
     });
   });
@@ -190,7 +190,7 @@ test("init --apply neither writes nor removes a plan, and init --apply --dry-run
 
       // A plan an earlier apply --dry-run left, which init leaves as it is.
       const earlier = '{ "left": "by an earlier dry run" }\n';
-      await mkdir(join(root, ".calavera"));
+      await mkdir(join(root, ".calavera/tmp"), { recursive: true });
       await writeFile(join(root, APPLY_PLAN_PATH), earlier);
 
       const applied = await cli([

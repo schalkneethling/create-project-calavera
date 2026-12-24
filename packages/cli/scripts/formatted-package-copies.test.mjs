@@ -442,7 +442,7 @@ test("Given a Vite+ project whose recipe plans knip.json and no .editorconfig, w
 // The fingerprint counts the planned .editorconfig, which is right only if apply leaves exactly that
 // text. When the person edited the file, apply writes it only with --reown-managed-file, through the
 // dry run that approves it.
-test("Given an edited .editorconfig, when the dry run and apply reown it, then the dry run writes only the plan, apply restores Calavera's text, and the next apply skips the copy check and changes no file", async () => {
+test("Given an edited .editorconfig, when the dry run and apply reown it, then the dry run writes the plan, apply restores Calavera's text, and the next apply skips the copy check and changes no file", async () => {
   await inProject({ settings: {} }, async (root) => {
     const withEditorConfig = { ...recipe, integrations: ["knip", "editorconfig"] };
     await applyRecipeObject(withEditorConfig, applyOptions, packedRegistry());
@@ -455,7 +455,7 @@ test("Given an edited .editorconfig, when the dry run and apply reown it, then t
     await applyRecipeObject(withEditorConfig, { ...reown, dryRun: true }, packedRegistry());
     const afterDryRun = await snapshotDirectory(root);
     for (const path of Object.keys({ ...beforeDryRun, ...afterDryRun })) {
-      if (path.endsWith(".calavera/apply-plan.json")) continue;
+      if (path.endsWith(".calavera/tmp/apply-plan.json")) continue;
       assert.equal(afterDryRun[path], beforeDryRun[path], `the dry run changed ${path}`);
     }
 
@@ -514,7 +514,7 @@ test("Given a dry run that wrote the apply plan, when the formatter's settings c
       { ...applyOptions, dryRun: true, applyPlan: true },
       packedRegistry(),
     );
-    const plan = JSON.parse(await readFile(".calavera/apply-plan.json", "utf8"));
+    const plan = JSON.parse(await readFile(".calavera/tmp/apply-plan.json", "utf8"));
     assert.equal(plan.schemaVersion, 2);
     assert.deepEqual(
       plan.packageCopies,
@@ -542,7 +542,7 @@ test("Given an approved dry run, when vp fmt would format a copy differently rig
       { ...applyOptions, dryRun: true, applyPlan: true },
       packedRegistry(),
     );
-    const plan = JSON.parse(await readFile(".calavera/apply-plan.json", "utf8"));
+    const plan = JSON.parse(await readFile(".calavera/tmp/apply-plan.json", "utf8"));
     // Once the lock holds the skill, this vp lists every Markdown file it is asked about as out of
     // shape and adds a paragraph before the end comment of each Markdown file it formats, so a
     // check of the copies right after the install would rewrite them.
@@ -645,10 +645,10 @@ test("Given an apply plan an earlier release wrote, without package copy hashes,
       { ...applyOptions, dryRun: true, applyPlan: true },
       packedRegistry(),
     );
-    const plan = JSON.parse(await readFile(".calavera/apply-plan.json", "utf8"));
+    const plan = JSON.parse(await readFile(".calavera/tmp/apply-plan.json", "utf8"));
     const { packageCopies: _copies, ...earlier } = plan;
     await writeFile(
-      ".calavera/apply-plan.json",
+      ".calavera/tmp/apply-plan.json",
       `${JSON.stringify({ ...earlier, schemaVersion: 1 }, null, 2)}\n`,
     );
     await assert.rejects(

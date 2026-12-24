@@ -34,6 +34,13 @@ Feature: eject finishes without a marker, and a partial eject can always be fini
       | a lock and a recipe             | .calavera/artifacts.lock.json |
       | a recipe                        | calavera.config.json          |
 
+  Scenario: The last record stays when only .calavera/tmp/ cannot be removed
+    Given a project with .calavera/state.json and an installed package folder
+    And .calavera/tmp/ cannot be removed after eject staged the package folder there
+    When the person runs eject and approves the list
+    Then eject lists .calavera/tmp as failed
+    And .calavera/state.json stays
+
   Scenario: The last record stays in a --yes run too
     Given a project whose footprint matches Calavera's records
     And the removal of .agents/calavera/mcp.md fails

@@ -17,6 +17,7 @@ import semver from "semver";
 
 import {
   APPLY_PLAN_PATH,
+  TRANSIENT_IGNORE_PATH,
   expectedApplyPlan,
   snapshotDirectory,
 } from "../packages/cli/scripts/project-snapshot.mjs";
@@ -955,16 +956,18 @@ async function readFileIfPresent(path) {
 }
 
 /**
- * ADR-0024: a dry run of `apply` whose recipe selects an artifact writes one file,
- * `.calavera/apply-plan.json`, and nothing else, and the plan holds what the dry run's JSON report
+ * ADR-0024 and ADR-0030, Decision 9: a dry run of `apply` whose recipe selects an artifact writes
+ * `.calavera/tmp/apply-plan.json` and the `.gitignore` of its folder, holding the single line `*`,
+ * and nothing else, and the plan holds what the dry run's JSON report
  * and the artifact lock describe: the hash of `report.recipe`, the digest of the lock, or null
  * without one, `report.autoInstalledArtifacts`, and `report.packageCopies`, the hash of each
  * package copy the dry run computed (ADR-0029, Decision 6). The report must list a copy for every
  * artifact it installs, so a dry run that dropped a copy from both its report and its plan still
  * fails. Every flow recipe selects artifacts, so a dry run that writes no plan fails too, and so does a plan that was already there, because the check
- * could not tell whether this dry run wrote it. The `.calavera/` folder may be new, because the
- * dry run creates it for the plan when it is missing; anything else in it still counts as a
- * change (#1470).
+ * could not tell whether this dry run wrote it. The `.calavera/` and `.calavera/tmp/` folders and
+ * the `.gitignore` may be new, because the dry run creates them for the plan when they are missing;
+ * a `.gitignore` that was there must not change, and anything else still counts as a change
+ * (#1470).
  *
  * @param {string} directory
  * @param {Record<string, string>} before The project's snapshot from before the dry run.
@@ -975,12 +978,17 @@ async function readFileIfPresent(path) {
 export async function assertDryRunWroteOnlyPlan(directory, before, report, command) {
   const after = await snapshotProject(directory);
   const planKey = join(directory, APPLY_PLAN_PATH);
-  const folderKey = `${join(directory, ".calavera")}/`;
+  const ignoreKey = join(directory, TRANSIENT_IGNORE_PATH);
+  const newKeys = [
+    `${join(directory, ".calavera")}/`,
+    `${join(directory, ".calavera", "tmp")}/`,
+    ignoreKey,
+  ].filter((key) => !Object.hasOwn(before, key));
   const changed = changedPaths(before, after);
   const changedList = changed.length > 0 ? listPaths(directory, changed) : "nothing";
   const fail = (/** @type {string} */ actual) =>
     new CheckFailure({
-      expected: `a dry run to change only ${APPLY_PLAN_PATH}, holding what the --json run's report lists (ADR-0024)`,
+      expected: `a dry run to change only ${APPLY_PLAN_PATH} and ${TRANSIENT_IGNORE_PATH}, the plan holding what the --json run's report lists (ADR-0024)`,
       actual,
       command,
     });
@@ -989,12 +997,15 @@ export async function assertDryRunWroteOnlyPlan(directory, before, report, comma
       `${APPLY_PLAN_PATH} existed before the dry run, so the check cannot tell whether the dry run wrote it\nchanged: ${changedList}`,
     );
   }
-  const allowed = (/** @type {string} */ path) =>
-    path === planKey || (path === folderKey && !Object.hasOwn(before, folderKey));
+  const allowed = (/** @type {string} */ path) => path === planKey || newKeys.includes(path);
   if (!changed.every(allowed)) throw fail(`changed: ${changedList}`);
   if (!Object.hasOwn(after, planKey)) throw fail(`no ${APPLY_PLAN_PATH}\nchanged: ${changedList}`);
   if (after[planKey].startsWith("link to ")) {
     throw fail(`${APPLY_PLAN_PATH} is a symbolic link, ${after[planKey]}`);
+  }
+  const ignore = await readFileIfPresent(join(directory, TRANSIENT_IGNORE_PATH));
+  if (ignore?.toString("utf8") !== "*\n") {
+    throw fail(`${TRANSIENT_IGNORE_PATH} does not hold the single line *`);
   }
   if (report.recipe === undefined) {
     throw new CheckFailure({
@@ -1390,7 +1401,7 @@ const flowChecks = [
   },
   {
     id: "apply-dry-run-output",
-    name: "apply --dry-run changes only its apply plan and prints every file, dependency, and artifact once, under headings",
+    name: "apply --dry-run changes only its plan folder and prints every file, dependency, and artifact once, under headings",
     issues: ["#617", "#331", "#613"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
@@ -1419,7 +1430,7 @@ const flowChecks = [
   },
   {
     id: "second-dry-run-no-change",
-    name: "A second apply --dry-run reports no change, changes only its apply plan, prints it under headings, and its next-step commands work",
+    name: "A second apply --dry-run reports no change, changes only its plan folder, prints it under headings, and its next-step commands work",
     issues: ["#617", "#331", "#613"],
     /** @param {RehearsalContext} context */
     run: async (context) => {

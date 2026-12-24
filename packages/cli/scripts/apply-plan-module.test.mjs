@@ -126,25 +126,25 @@ test("the lock digest is null without a lock and stops on any other read failure
 test("removing leftover temporary plan files removes only regular files that match, and reports one it cannot remove", async (t) => {
   await inProject(async () => {
     assert.deepEqual(await removeTemporaryPlanFiles(), [], "no .calavera, nothing to remove");
-    await mkdir(".calavera/apply-plan.json.folder.tmp", { recursive: true });
-    await writeFile(".calavera/apply-plan.json.1-a.tmp", "{");
-    await writeFile(".calavera/apply-plan.json.keep", "kept");
-    await symlink("apply-plan.json.keep", ".calavera/apply-plan.json.link.tmp");
+    await mkdir(".calavera/tmp/apply-plan.json.folder.tmp", { recursive: true });
+    await writeFile(".calavera/tmp/apply-plan.json.1-a.tmp", "{");
+    await writeFile(".calavera/tmp/apply-plan.json.keep", "kept");
+    await symlink("apply-plan.json.keep", ".calavera/tmp/apply-plan.json.link.tmp");
 
     assert.deepEqual(await removeTemporaryPlanFiles(), []);
-    assert.deepEqual((await fsPromises.readdir(".calavera")).sort(), [
+    assert.deepEqual((await fsPromises.readdir(".calavera/tmp")).sort(), [
       "apply-plan.json.folder.tmp",
       "apply-plan.json.keep",
       "apply-plan.json.link.tmp",
     ]);
 
-    await writeFile(".calavera/apply-plan.json.2-b.tmp", "{");
+    await writeFile(".calavera/tmp/apply-plan.json.2-b.tmp", "{");
     mockFs(t, "rm", (original, path, options) =>
       String(path).endsWith(".tmp") ? failing("EBUSY") : original(path, options),
     );
     const leftovers = await removeTemporaryPlanFiles();
     assert.equal(leftovers.length, 1);
-    assert.equal(leftovers[0].path, join(process.cwd(), ".calavera/apply-plan.json.2-b.tmp"));
+    assert.equal(leftovers[0].path, join(process.cwd(), ".calavera/tmp/apply-plan.json.2-b.tmp"));
     assert.equal(
       leftovers[0].reason,
       "Calavera could not remove a temporary file an earlier dry run left (EBUSY). Nothing uses it once apply has run, so remove it yourself.",
@@ -162,8 +162,8 @@ const plan = /** @type {const} */ ({
 
 test("a leftover whose error has no code is reported without one", async (t) => {
   await inProject(async () => {
-    await mkdir(".calavera");
-    await writeFile(".calavera/apply-plan.json.3-c.tmp", "{");
+    await mkdir(".calavera/tmp", { recursive: true });
+    await writeFile(".calavera/tmp/apply-plan.json.3-c.tmp", "{");
     mockFs(t, "rm", () => Promise.reject(new Error("no code")));
     const [leftover] = await removeTemporaryPlanFiles();
     assert.equal(
@@ -188,7 +188,7 @@ test("the plan is written through an exclusive temporary file and renamed into p
     assert.deepEqual(leftovers, []);
     assert.deepEqual(flags, ["wx"]);
     assert.deepEqual(JSON.parse(await readFile(APPLY_PLAN_PATH, "utf8")), plan);
-    assert.deepEqual(await fsPromises.readdir(".calavera"), ["apply-plan.json"]);
+    assert.deepEqual(await fsPromises.readdir(".calavera/tmp"), [".gitignore", "apply-plan.json"]);
   });
 });
 
@@ -320,7 +320,7 @@ test("reading the plan reports what is at its path without following a link, and
   });
   await inProject(async () => {
     assert.deepEqual(await readPlanOnDisk(), { kind: "missing" });
-    await mkdir(".calavera");
+    await mkdir(".calavera/tmp", { recursive: true });
     await symlink("elsewhere.json", APPLY_PLAN_PATH);
     assert.deepEqual(await readPlanOnDisk(), { kind: "link", target: "elsewhere.json" });
   });
@@ -426,9 +426,9 @@ test("apply refuses planned artifacts in another order, or none where the recipe
 
 test("deleting the plan removes an unchanged link itself, keeps a changed one, and reports one it cannot remove", async (t) => {
   await inProject(async () => {
-    await mkdir(".calavera");
+    await mkdir(".calavera/tmp", { recursive: true });
     await writeFile("target.json", "target\n");
-    await symlink("../target.json", APPLY_PLAN_PATH);
+    await symlink("../../target.json", APPLY_PLAN_PATH);
     const read = await readPlanOnDisk();
 
     assert.deepEqual(await deleteApplyPlan(read), {
@@ -437,7 +437,9 @@ test("deleting the plan removes an unchanged link itself, keeps a changed one, a
     });
     assert.equal(await readFile("target.json", "utf8"), "target\n");
 
-    await symlink("../other.json", APPLY_PLAN_PATH);
+    // Removing the plan removed the folder it left empty.
+    await mkdir(".calavera/tmp", { recursive: true });
+    await symlink("../../other.json", APPLY_PLAN_PATH);
     assert.deepEqual(await deleteApplyPlan(read), { leftovers: [] }, "a changed link stays");
     await fsPromises.rm(APPLY_PLAN_PATH);
 
@@ -449,7 +451,7 @@ test("deleting the plan removes an unchanged link itself, keeps a changed one, a
     );
     assert.deepEqual(await deleteApplyPlan({ kind: "other" }), { leftovers: [] });
     await fsPromises.rm(APPLY_PLAN_PATH);
-    await symlink("../target.json", APPLY_PLAN_PATH);
+    await symlink("../../target.json", APPLY_PLAN_PATH);
     assert.deepEqual(
       await deleteApplyPlan({ kind: "file", bytes: Buffer.from("{}") }),
       { leftovers: [] },
@@ -493,19 +495,21 @@ test("the apply summary names the plan a dry run wrote, and the plan an apply re
     const dryRun = await applyRecipeObject(recipe, { ...options, dryRun: true }, registry);
     assert.equal(
       texts(dryRun)[0],
-      "Calavera apply dry run complete. Calavera wrote only .calavera/apply-plan.json, which the next apply uses to install the artifact versions shown.",
+      "Calavera apply dry run complete. Calavera wrote only .calavera/tmp/apply-plan.json, which the next apply uses to install the artifact versions shown, and the .gitignore that keeps its folder out of Git.",
     );
 
     const applied = await applyRecipeObject(recipe, options, registry);
     assert.ok(
-      texts(applied).includes("  Removed .calavera/apply-plan.json, the plan the dry run wrote."),
+      texts(applied).includes(
+        "  Removed .calavera/tmp/apply-plan.json, the plan the dry run wrote.",
+      ),
     );
 
     await applyRecipeObject(recipe, { ...options, dryRun: true }, registry);
     const withoutArtifacts = await applyRecipeObject({ ...recipe, ai: [] }, options, registry);
     assert.ok(
       texts(withoutArtifacts).includes(
-        "  Removed .calavera/apply-plan.json, the plan an earlier dry run wrote.",
+        "  Removed .calavera/tmp/apply-plan.json, the plan an earlier dry run wrote.",
       ),
     );
     const plainDryRun = await applyRecipeObject(

@@ -6,7 +6,7 @@
 // which must pass the #918 rehearsal's listing check, as `clean`'s does (#331).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
+import fsPromises, {
   chmod,
   lstat,
   mkdir,
@@ -15,6 +15,7 @@ import {
   realpath,
   writeFile,
 } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -1730,4 +1731,59 @@ test("an edited block or a broken marker stops apply before it writes anything",
       assert.deepEqual(await snapshotDirectory("."), before);
     });
   }
+});
+
+/** @param {import("../src/index.js").EjectResult} result */
+function assertCountsWhatItLists(result) {
+  const listed = result.items.filter(
+    ({ outcome }) => outcome === "failed" || outcome === "skipped",
+  );
+  assert.match(result.message, new RegExp(`\\b${listed.length} items? could not be removed`));
+  const transient = result.items.filter(({ path }) => path === ".calavera/tmp");
+  assert.deepEqual(
+    transient.map(({ outcome }) => outcome),
+    ["failed"],
+  );
+}
+
+test("eject lists an unreadable .calavera/tmp it could not remove once", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    t.skip("needs POSIX modes");
+    return;
+  }
+  await inProject(async () => {
+    await initProject();
+    await write(".calavera/packages/skill-project-goal/0.1.0/SKILL.md", "# Goal\n");
+    await write(".calavera/tmp/notes.md", "mine\n");
+    await chmod(".calavera/tmp", 0o333);
+    try {
+      const { result } = await ejectInteractively([], true);
+
+      assertCountsWhatItLists(result);
+    } finally {
+      await chmod(".calavera/tmp", 0o755);
+    }
+  });
+});
+
+test("eject lists a .calavera/tmp it created to stage a folder and could not remove", async (t) => {
+  await inProject(async () => {
+    await initProject();
+    await write(".calavera/packages/skill-project-goal/0.1.0/SKILL.md", "# Goal\n");
+    const rmdir = fsPromises.rmdir;
+    t.mock.method(fsPromises, "rmdir", (/** @type {any[]} */ ...args) =>
+      args[0] === ".calavera/tmp"
+        ? Promise.reject(Object.assign(new Error("EPERM: not permitted"), { code: "EPERM" }))
+        : rmdir(args[0]),
+    );
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+
+    const { result } = await ejectInteractively([], true);
+
+    assertCountsWhatItLists(result);
+  });
 });

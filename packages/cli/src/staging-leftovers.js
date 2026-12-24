@@ -2,9 +2,8 @@
 // Releases before #988 restored a locked artifact package through `.calavera/.staging/<id>/` and
 // left that folder behind, where Git does not ignore it. Apply removes such a folder only when its
 // contents match the package the lock records for `<id>`, and reports every other entry of
-// `.calavera/.staging/` without removing it (#1034, owner decision of 2026-11-18). `eject` uses the
-// same folder for the package folders it removes, and removes the whole folder as transient
-// (ADR-0017, Decision 7, and Amendment 4).
+// `.calavera/.staging/` without removing it (#1034, owner decision of 2026-11-18). `eject` removes
+// the whole folder as transient (ADR-0017, Decision 7, and Amendment 4).
 import { createHash } from "node:crypto";
 import { lstat, readFile, readdir, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";

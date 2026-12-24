@@ -34,6 +34,8 @@ const RECIPE = "calavera.config.json";
 const STATE = ".calavera/state.json";
 const LOCK = ".calavera/artifacts.lock.json";
 const SKILL = ".agents/skills/calavera";
+// Where a release before #1599 wrote the apply plan.
+const EARLIER_PLAN = ".calavera/apply-plan.json";
 const PACKAGE_ID = "skill-project-goal";
 const PACKAGE_ROOT = `.calavera/packages/${PACKAGE_ID}/0.1.0`;
 const CACHE_BLOCK =
@@ -91,6 +93,8 @@ async function writeFootprint({ records, section = false }) {
   await write(".calavera/cache/npm/index", "cache\n");
   await write(".calavera/.transactions/old/file", "x\n");
   await write(APPLY_PLAN_PATH, "{}\n");
+  await write(".calavera/tmp/.gitignore", "*\n");
+  await write(EARLIER_PLAN, "{}\n");
   await write(".gitignore", `node_modules/\n${CACHE_BLOCK}`);
   await write("AGENTS.md", section ? `# Mine\n\n${guidance.section}` : guidance.file);
   await write("AGENTS.calavera.md", guidance.fallback);
@@ -184,6 +188,30 @@ async function whileRefusing(t, path, callback) {
   }
 }
 
+/**
+ * Runs `callback` while the final removal of `.calavera/tmp/` fails, which `eject` does with `rmdir`
+ * after it staged a package folder there.
+ *
+ * @template T
+ * @param {import("node:test").TestContext} t
+ * @param {() => Promise<T>} callback
+ */
+async function whileKeepingTemporaryFolder(t, callback) {
+  const original = fsPromises.rmdir;
+  const mocked = t.mock.method(fsPromises, "rmdir", (/** @type {any[]} */ ...args) =>
+    args[0] === ".calavera/tmp"
+      ? Promise.reject(Object.assign(new Error("EPERM: refused, rmdir"), { code: "EPERM" }))
+      : original(args[0]),
+  );
+  syncBuiltinESMExports();
+  try {
+    return await callback();
+  } finally {
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+  }
+}
+
 /** Runs `eject` again with nothing refused, and checks that it removes the whole footprint. */
 async function assertSecondRunFinishes() {
   const second = await ejectApproved();
@@ -195,11 +223,17 @@ async function assertSecondRunFinishes() {
   assert.equal(await phase(), "unmanaged");
 }
 
-/** @type {Record<string, { path: string, section?: boolean, dependent?: string[] }>} */
+/**
+ * A case for each kind of item, keyed by the kind. A second path of the same kind names its `kind`.
+ *
+ * @type {Record<string, { path: string, kind?: string, section?: boolean, dependent?: string[] }>}
+ */
 const KINDS = {
   cache: { path: ".calavera/cache", dependent: [".gitignore"] },
   transient: { path: ".calavera/.transactions" },
+  "temporary folder": { path: ".calavera/tmp", kind: "transient" },
   "apply-plan": { path: APPLY_PLAN_PATH },
+  "earlier apply-plan": { path: EARLIER_PLAN, kind: "apply-plan" },
   "base-skill": { path: SKILL },
   "artifact-cache-block": { path: ".gitignore" },
   "package-folder": { path: PACKAGE_ROOT, dependent: [LOCK] },
@@ -226,13 +260,14 @@ test("the cases cover every kind of item eject removes", async () => {
   // STEP_ORDER names every kind the type allows, so a new kind fails here until it has a case.
   const all = Object.keys(STEP_ORDER).sort();
   assert.deepEqual([...kinds].sort(), all);
-  assert.deepEqual([...Object.keys(KINDS), "lock", "recipe", "state"].sort(), all);
+  const cases = Object.entries(KINDS).map(([name, { kind = name }]) => kind);
+  assert.deepEqual([...new Set([...cases, "lock", "recipe", "state"])].sort(), all);
 });
 
 for (const records of RECORDS) {
   const [last = ""] = records;
-  for (const [kind, { path, section, dependent = [] }] of Object.entries(KINDS)) {
-    test(`when removing the ${kind} fails, ${last} stays as the last record, and a second eject finishes`, async (t) => {
+  for (const [name, { path, kind = name, section, dependent = [] }] of Object.entries(KINDS)) {
+    test(`when removing the ${name} fails, ${last} stays as the last record, and a second eject finishes`, async (t) => {
       await inProject(async () => {
         await writeFootprint({ records, section });
         const result = await whileRefusing(t, path, () => ejectApproved());
@@ -256,6 +291,30 @@ for (const records of RECORDS) {
         for (const record of records) {
           assert.equal(await exists(record), pathsWith("skipped").includes(record), record);
         }
+        await assertSecondRunFinishes();
+      });
+    });
+  }
+}
+
+// Staging a package folder creates `.calavera/tmp/` again after its item was removed, so its final
+// removal comes late. It still goes before the last record.
+for (const records of RECORDS) {
+  for (const listed of [true, false]) {
+    const [last = ""] = records;
+    test(`when the final removal of a .calavera/tmp the list ${listed ? "shows" : "does not show"} fails, ${last} stays, and a second eject finishes`, async (t) => {
+      await inProject(async () => {
+        await writeFootprint({ records });
+        if (!listed) await rm(".calavera/tmp", { recursive: true });
+        const result = await whileKeepingTemporaryFolder(t, () => ejectApproved());
+        assert.equal(result.status, "failed");
+        const kept = result.items.filter(({ outcome }) => outcome !== "removed");
+        assert.deepEqual(
+          kept.map(({ path, outcome }) => `${path} ${outcome}`).sort(),
+          [".calavera/tmp failed", `${last} skipped`].sort(),
+        );
+        assert.match(result.message, /\b2 items could not be removed/);
+        assert.equal(await exists(last), true);
         await assertSecondRunFinishes();
       });
     });
