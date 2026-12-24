@@ -115,6 +115,7 @@ test("Given a new Vite+ project, when Calavera applies a recipe and sets up agen
     ".mcp.json",
     ".stylelintrc.json",
     "AGENTS.md",
+    "CALAVERA.md",
     "calavera.config.json",
     "docs/repository-controls.md",
   ]) {
@@ -129,9 +130,7 @@ test("Given guidance appended to an existing AGENTS.md in a Vite+ project, then 
   await using project = await copyReleaseFixture("library");
   await writeFile(join(project.root, "AGENTS.md"), "# Project guidance\n\nKeep it small.\n");
 
-  await inDirectory(project.root, () =>
-    agentBootstrap({ ...bootstrapOptions, agentsMd: "append" }),
-  );
+  await inDirectory(project.root, () => agentBootstrap(bootstrapOptions));
 
   assert.match(await readFile(join(project.root, "AGENTS.md"), "utf8"), /^# Project guidance\n/);
   const check = vpFmt(project.root, ["--check", "AGENTS.md"]);
@@ -172,10 +171,14 @@ test("Given a Vite+ project, when vp fmt formats it after apply, then nothing ch
     );
 
     const bootstrap = await agentBootstrap({ ...bootstrapOptions, dryRun: true });
-    for (const path of ["AGENTS.md", ".mcp.json"]) {
+    for (const [path, reason] of [
+      ["AGENTS.md", "Calavera guidance section already up to date."],
+      ["CALAVERA.md", "Already up to date."],
+      [".mcp.json", "Already up to date."],
+    ]) {
       assert.deepEqual(
         bootstrap.changes.find((change) => change.path === path),
-        { type: "skip", path, reason: "Already up to date." },
+        { type: "skip", path, reason },
         path,
       );
     }

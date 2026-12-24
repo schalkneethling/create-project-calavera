@@ -30,6 +30,8 @@ const VITE_HOOK_NAMES = new Set(
  * @property {AiArtifactState[]} aiArtifacts
  * @property {WiringRecord[]} aiWiring The hook lines and settings groups apply wrote for each artifact (ADR-0015, Decision 5).
  * @property {IgnoreLines[]} gitignoreBlocks The lines apply wrote in each integration's .gitignore block, and in the block that keeps the artifact cache out of Git (ADR-0016).
+ * @property {true} [createdAgentsFile] The bootstrap created `AGENTS.md`, so `eject` removes it
+ *   once nothing but blank lines is left (ADR-0034, Decision 3).
  * @property {{ hash: string }} [createdPackageJSON] Present while an apply that created package.json with the package manager's init command has not finished its install (#1085): the hash of the package.json text Calavera last wrote. While package.json still has that text, apply formats it with the project's formatter, so a run that stopped after init leaves a file the next run formats. A file with other text is the person's, and keeps its key order. The apply that runs the install drops the record.
  * @property {Record<string, PackageScriptRecord>} [packageScripts] Who owns each package.json script under a name Calavera generates that apply has classified, and Calavera's value for it (ADR-0025, Decision 2). A state file from a release before ADR-0025 does not have it, and apply reads that absence (Decision 3).
  * @property {PackageCopiesRecord} [packageCopies] In a project Vite+ manages, what apply last checked the artifact package copies against (ADR-0029, Decision 5). Apply skips the check while the record still holds. A state file without it, such as one from a release before ADR-0029, makes apply check every copy once.
@@ -268,6 +270,9 @@ export function normalizeState(rawState) {
     ...(rawState.packageCopies === undefined
       ? {}
       : { packageCopies: normalizePackageCopies(rawState.packageCopies) }),
+    ...(rawState.createdAgentsFile === true
+      ? { createdAgentsFile: /** @type {const} */ (true) }
+      : {}),
     // Last, where `withCodeRabbitFilters` writes it, so a run that changes nothing keeps the order.
     ...(rawState.codeRabbitFilters === undefined
       ? {}
@@ -351,6 +356,24 @@ function normalizeCodeRabbitFilters(value) {
   }
 
   return { added: value.added, removed: value.removed };
+}
+
+/**
+ * The state with the record of whether the bootstrap created `AGENTS.md` set or dropped
+ * (ADR-0034, Decision 3), before `codeRabbitFilters`, where `normalizeState` puts it.
+ *
+ * @param {CalaveraState} state
+ * @param {boolean | undefined} created Undefined keeps the record as it is.
+ * @returns {CalaveraState}
+ */
+export function withCreatedAgentsFile(state, created) {
+  if (created === undefined) return state;
+  const { createdAgentsFile: _previous, codeRabbitFilters, ...rest } = state;
+  return {
+    ...rest,
+    ...(created ? { createdAgentsFile: /** @type {const} */ (true) } : {}),
+    ...(codeRabbitFilters === undefined ? {} : { codeRabbitFilters }),
+  };
 }
 
 /**

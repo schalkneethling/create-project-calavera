@@ -73,6 +73,8 @@ Of these, only the skill has a record. The guidance, the setup notes, the MCP re
 
 ### 2. What `eject` removes
 
+> **Note (2026-12-23, #1603):** The bootstrap writes its guidance into `CALAVERA.md` and adds to `AGENTS.md` only a marked section that points to it, so the footprint holds those two items. `eject` still removes the whole-file `AGENTS.md` and the `AGENTS.calavera.md` that earlier releases wrote, and their unedited sections. It removes `AGENTS.md` itself when the state records that the bootstrap created it and nothing but blank lines is left. ADR-0034, Decision 4, records the rules.
+
 Each row names the check that tells Calavera's text from an edit. An item that passes its check is unedited. An item that fails it is listed as edited and removed after approval, unless the last column says otherwise. An item whose check needs a record that is missing, such as the base skill when the state file is gone, is treated as edited, as ADR-0016 Decision 2 treats a block with no record. Package folders are the exception: the outcome their rows give holds whether or not the payload check passes, because no check covers a whole folder.
 
 | Item                                                                                                 | How `eject` tells an edit                                                                                                                                                                                                                                                                                      | When the check fails                                                                                                                                                       |

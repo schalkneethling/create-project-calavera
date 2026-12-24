@@ -890,26 +890,39 @@ the recipe, and its next steps name it: the preview and apply commands pass
 would stop. A later `apply` with a recipe that does not select the skill keeps
 the skill and its record, and says so under "Notes"; only `eject` removes it. It writes MCP setup
 notes only when the user chooses skip/manual or project-local MCP config cannot
-be written. When `AGENTS.md` already exists, interactive runs ask whether to
-append marked Calavera guidance directly to that file or leave it unchanged and
-write fallback guidance to `AGENTS.calavera.md`. Scripted runs keep the
-fallback-only behavior unless `--agents-md=append` is passed.
+be written.
 
-A guidance file that an earlier Calavera release wrote is brought up to date.
-This covers a whole-file `AGENTS.md`, `AGENTS.calavera.md`, and
-`.agents/calavera/mcp.md`. Calavera replaces the file only when its text is
-exactly the text of a published release, except that Windows line endings
-count as Unix ones, and the dry run reports it as an update. The version that
+The guidance for agents is in `CALAVERA.md`. In `AGENTS.md`, the bootstrap adds
+one marked section that points to it, `When you work with Calavera, read this
+file: @CALAVERA.md`, and changes nothing else there. It creates `AGENTS.md` with
+only that section when the project has none, and asks nothing about either file.
+A `CALAVERA.md` whose text no Calavera release wrote is left as it is, so remove
+or rename it to get the current guidance. A section you edited is left as well,
+and so is an `AGENTS.md` that is not UTF-8 text. The bootstrap stops before it
+writes anything when `AGENTS.md` and `CALAVERA.md` are the same file.
+The decision record is
+[ADR-0034](docs/adr/0034-move-agent-guidance-into-calavera-md.md).
+
+Guidance that an earlier Calavera release wrote moves to this shape. An
+`AGENTS.md` that a release wrote whole becomes the section, an older section is
+replaced with the current one, and `AGENTS.calavera.md` is removed unless
+`AGENTS.md` or `CLAUDE.md` links to it or names it. An older
+`.agents/calavera/mcp.md` is updated. An unedited `AGENTS.md` or section stays
+while `CALAVERA.md` does not hold the current guidance. Calavera changes or
+removes such text only when it is the text a published release wrote, or today's
+guidance as your project's formatter writes it, except that Windows line endings
+count as Unix ones, and the dry run lists each change. The version that
 `.agents/calavera/mcp.md` pins in its launch command may be any published
-version. A file with any other text counts as your edit, so Calavera keeps it
-and reports it, as before.
+version. Any other text counts as your edit, so Calavera keeps it and reports
+it. An `AGENTS.md` that you edited, or merged the old guidance into, gets the
+section at its end, and you can then remove the old text.
 
 ### Stop Calavera managing a project
 
 `eject` removes the files and the text Calavera keeps in a project to manage it,
 and keeps every tool it installed. It removes the state, the recipe, the
 artifact lock and package copies, the artifact cache and its `.gitignore` block,
-the apply plan a dry run left and its `.calavera/tmp/` folder, the bootstrap guidance, the MCP setup notes and the `calavera` MCP entry, a
+the apply plan a dry run left and its `.calavera/tmp/` folder, the bootstrap guidance (`CALAVERA.md` and the section in `AGENTS.md`), the MCP setup notes and the `calavera` MCP entry, a
 `.coderabbit.yaml` that Calavera created, and the base Calavera skill. It keeps
 every managed file, every `package.json` script and dependency, and every other
 AI artifact and its wiring, so `vp check` and the generated scripts still run.
@@ -956,7 +969,9 @@ any lines you added inside it. The decision record is
 Calavera, and the `create-project-calavera` development dependency with the
 command that removes it for your package manager, or `vp remove` in a project
 that Vite+ manages. It also keeps and reports guidance and MCP entries it
-cannot tell apart from your own edits, such as an edited `AGENTS.md`. In a
+cannot tell apart from your own edits, such as an edited section in
+`AGENTS.md`. It removes `AGENTS.md` itself only when the bootstrap created it
+and nothing but blank lines is left. In a
 workspace, it removes only the footprint in the current directory and names the
 other directories that hold one, so you can run `eject` there too. `eject` is a
 CLI command only, not an MCP tool, because it removes the Calavera MCP
@@ -1159,8 +1174,6 @@ approves the proposed recipe and dry-run result.
   project's recipe; quote labels with spaces, or use ids/slugs in scripts and CI
 - `--ai-artifact <id-or-label-or-source>`; use `<artifact>@<target>` for hook
   and agent targets, or omit this flag to select from the interactive option list
-- `--agents-md append|fallback` with `--init` to script how existing `AGENTS.md`
-  files are handled
 - `--mcp-harness claude-code|codex|cursor|opencode|skip` with `--init` to
   script project-local MCP auto-config
 - `--apply` with `init` to preview and then confirm applying the composed recipe;
@@ -1433,14 +1446,12 @@ name on the way is not valid UTF-8, because Calavera cannot then check where it
 leads.
 The files are `.agents/calavera/mcp.md`, `.calavera/state.json`, and the chosen
 harness's MCP config (`.mcp.json`, `.codex/config.toml`, `.cursor/mcp.json`, or
-`opencode.json`), which are always checked, and `AGENTS.md`,
-`AGENTS.calavera.md`, and `.coderabbit.yaml`, which are checked only when the
-run would change them. So an `AGENTS.md` linked to guidance outside the project
-still works when the bootstrap only reads it and writes `AGENTS.calavera.md`
-instead, unless its chain leads to or through a file that the run writes. When the run writes `AGENTS.md`, `AGENTS.calavera.md` is checked as
-well, because a file written earlier in the run could make the guidance go to
-the fallback instead. The message names the link and where it leads; replace the
-link with a real file, or point it at a file inside the project, and run the
+`opencode.json`), which are always checked, and `AGENTS.md`, `CALAVERA.md`, and
+`.coderabbit.yaml`, which are checked only when the run would change them. So an
+`AGENTS.md` linked to guidance outside the project still works when the linked
+file already holds the Calavera section, unless its chain leads to or through a
+file that the run writes. The message names the link and where it leads; replace
+the link with a real file, or point it at a file inside the project, and run the
 command again.
 
 The bootstrap's own writes change the project as the run goes: it replaces
@@ -1450,8 +1461,7 @@ writes, the bootstrap also stops before it writes anything when a symbolic link
 is inside `.agents/skills/calavera` and the run would copy the skill again,
 when a link among the files above leads to or through another file that the run
 writes, into `.agents/skills/calavera`, or to a folder that the run creates, such
-as `.agents` or `.calavera`, and when one of the files above is a folder, including
-`AGENTS.calavera.md` when the run would write only `AGENTS.md`. It also stops
+as `.agents` or `.calavera`, and when one of the files above is a folder. It also stops
 when it cannot search a folder on the way to one of those files, and names the
 file. Each write is checked again just
 before it happens, so a link that appears partway through the run cannot lead

@@ -5,6 +5,7 @@
 // src/utils/earlier-guidance.js under the release that writes it (#830).
 import packageJson from "../package.json" with { type: "json" };
 import {
+  AGENT_BOOTSTRAP_CALAVERA_FILE,
   AGENT_BOOTSTRAP_MARKER,
   AGENT_BOOTSTRAP_MCP_FILE,
   AGENT_BOOTSTRAP_SECTION_END,
@@ -64,7 +65,8 @@ MCP setup notes live in \`${AGENT_BOOTSTRAP_MCP_FILE}\`.
 `;
 }
 
-// A blank line separates each marker from the guidance, because Markdown formatters such as Oxfmt
+/** The text of `CALAVERA.md`. */
+// A blank line separates the marker from the guidance, because Markdown formatters such as Oxfmt
 // add one between an HTML comment and the heading that follows it (#669).
 export function createAgentBootstrapGuidance() {
   return `${AGENT_BOOTSTRAP_MARKER}
@@ -72,10 +74,27 @@ export function createAgentBootstrapGuidance() {
 ${createAgentBootstrapGuidanceBody()}`;
 }
 
+/**
+ * The section that releases before ADR-0034 appended to an existing `AGENTS.md`, with today's
+ * guidance. A project's formatter may have rewritten it, so the release table cannot know it.
+ */
+export function createEarlierAgentBootstrapGuidanceSection() {
+  return `${AGENT_BOOTSTRAP_SECTION_START}
+
+${createAgentBootstrapGuidanceBody()}
+${AGENT_BOOTSTRAP_SECTION_END}
+`;
+}
+
+/**
+ * The one section Calavera writes into `AGENTS.md` (ADR-0034, Decision 1). Nothing follows the
+ * path, because an agent that reads `@path` imports, such as Claude Code, takes every character up
+ * to the next white space as part of it.
+ */
 export function createAgentBootstrapGuidanceSection() {
   return `${AGENT_BOOTSTRAP_SECTION_START}
 
-${createAgentBootstrapGuidanceBody().trimEnd()}
+When you work with Calavera, read this file: @${AGENT_BOOTSTRAP_CALAVERA_FILE}
 
 ${AGENT_BOOTSTRAP_SECTION_END}
 `;

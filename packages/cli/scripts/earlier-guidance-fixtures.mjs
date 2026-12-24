@@ -10,17 +10,23 @@ import { agentBootstrap } from "../src/index.js";
 export const fixtureDirectory = fileURLToPath(
   new URL("../fixtures/agent-guidance/", import.meta.url),
 );
-/** @type {{ guidance: { id: string, releases: string[] }[], mcp: { id: string, releases: string[], pinned: boolean }[] }} */
+/** @type {{ guidance: { id: string, releases: string[] }[], section: { id: string, releases: string[] }[], mcp: { id: string, releases: string[], pinned: boolean }[] }} */
 export const epochs = JSON.parse(await readFile(join(fixtureDirectory, "epochs.json"), "utf8"));
 export const packageManagers = /** @type {const} */ (["npm", "pnpm", "yarn", "bun"]);
 
 export const MCP_FILE = ".agents/calavera/mcp.md";
+export const CALAVERA_FILE = "CALAVERA.md";
 export const FALLBACK_FILE = "AGENTS.calavera.md";
 export const EXISTING_AGENTS = "# Project guidance\n\nKeep it small.\n";
 
-/** Text of a release's `AGENTS.md`, which is also its `AGENTS.calavera.md`. */
+/** Text of a release's whole-file `AGENTS.md`, `AGENTS.calavera.md`, or `CALAVERA.md`. */
 export async function guidanceText(id) {
   return readFile(join(fixtureDirectory, "guidance", `${id}.md`), "utf8");
+}
+
+/** The section a release wrote into `AGENTS.md`, from its start marker to its end marker. */
+export async function sectionText(id) {
+  return readFile(join(fixtureDirectory, "section", `${id}.md`), "utf8");
 }
 
 /** Text of a release's `.agents/calavera/mcp.md`, written with the version `release` where it pins one. */
@@ -73,11 +79,10 @@ export async function writeFiles(directory, files) {
 export async function currentText(packageManager) {
   return inTemporaryProject(packageManager, async () => {
     await agentBootstrap({ mcpHarness: "skip", packageManager });
-    const agents = await readFile("AGENTS.md", "utf8");
-    const mcp = await readFile(MCP_FILE, "utf8");
-    await rm("AGENTS.md");
-    await writeFile("AGENTS.md", EXISTING_AGENTS);
-    await agentBootstrap({ mcpHarness: "skip", packageManager, agentsMd: "fallback" });
-    return { agents, mcp, fallback: await readFile(FALLBACK_FILE, "utf8") };
+    return {
+      guidance: await readFile(CALAVERA_FILE, "utf8"),
+      section: await readFile("AGENTS.md", "utf8"),
+      mcp: await readFile(MCP_FILE, "utf8"),
+    };
   });
 }

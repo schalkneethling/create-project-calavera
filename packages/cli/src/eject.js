@@ -6,7 +6,7 @@
 // extracted package folders, the artifact cache and the transient folders, the base Calavera
 // skill, and the `artifact-cache` block in `.gitignore`. It also plans the bootstrap's guidance,
 // which has no record and is checked against the texts Calavera writes: `AGENTS.md` written as a
-// whole file, the marked section in an existing `AGENTS.md`, `AGENTS.calavera.md`, and
+// whole file, the marked section in an existing `AGENTS.md`, `CALAVERA.md`, `AGENTS.calavera.md`, and
 // `.agents/calavera/mcp.md`. It also plans the `calavera` MCP entry in the four harness files the
 // bootstrap writes, checked against the launch command for each package manager, and a
 // `.coderabbit.yaml` that Calavera created whole, checked against the texts every release wrote.
@@ -47,11 +47,12 @@ import { artifactForId } from "@schalkneethling/calavera-artifact-core";
 import { hashArtifactPayload } from "@schalkneethling/calavera-artifact-core/registry";
 
 import {
+  AGENT_BOOTSTRAP_CALAVERA_FILE,
   AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE,
   AGENT_BOOTSTRAP_GUIDANCE_FILE,
   AGENT_BOOTSTRAP_MARKER,
   AGENT_BOOTSTRAP_MCP_FILE,
-  AGENT_BOOTSTRAP_SECTION_END,
+  AGENT_BOOTSTRAP_SECTION_BLOCK,
   AGENT_BOOTSTRAP_SECTION_START,
 } from "./agent-bootstrap-files.js";
 import {
@@ -77,6 +78,7 @@ import {
 } from "./artifact-lifecycle.js";
 import { GITIGNORE_PATH, withoutGitignoreBlock } from "./ignore-lines.js";
 import { CONFIG_FILE } from "./project-local-commands.js";
+import { isUtf8Text } from "./utils/utf8-text.js";
 import { assertWorkspacePath } from "./utils/fs.js";
 import { positionOf } from "./utils/parse-position.js";
 import { isCodeRabbitTextCalaveraWrote } from "./utils/earlier-coderabbit.js";
@@ -146,9 +148,11 @@ const CALAVERA_ENTRIES = new Set(
 const CANNOT_DETECT = "edits cannot be detected";
 
 /**
- * @typedef {"state" | "lock" | "recipe" | "cache" | "transient" | "apply-plan" | "base-skill" | "artifact-cache-block" | "package-folder" | "guidance-file" | "guidance-section" | "fallback-guidance" | "mcp-notes" | "mcp-entry" | "coderabbit-config"} EjectItemKind
- *   `guidance-file` is `AGENTS.md` written as a whole file, `guidance-section` the marked section
- *   in an existing `AGENTS.md`, `fallback-guidance` is `AGENTS.calavera.md`, `mcp-notes` is
+ * @typedef {"state" | "lock" | "recipe" | "cache" | "transient" | "apply-plan" | "base-skill" | "artifact-cache-block" | "package-folder" | "guidance-file" | "guidance-section" | "calavera-guidance" | "fallback-guidance" | "mcp-notes" | "mcp-entry" | "coderabbit-config"} EjectItemKind
+ *   `guidance-file` is `AGENTS.md` written as a whole file by an earlier release,
+ *   `guidance-section` the marked section in `AGENTS.md`, or all of an `AGENTS.md` that Calavera
+ *   created and that holds nothing else, `calavera-guidance` is `CALAVERA.md`, `fallback-guidance`
+ *   is `AGENTS.calavera.md`, `mcp-notes` is
  *   `.agents/calavera/mcp.md`, `mcp-entry` is the `calavera` entry in an MCP harness file, and
  *   `coderabbit-config` is a `.coderabbit.yaml` that Calavera created whole. `apply-plan` is the
  *   plan a dry run wrote, `.calavera/tmp/apply-plan.json`, a temporary file it left (ADR-0024), or
@@ -209,9 +213,9 @@ const CANNOT_DETECT = "edits cannot be detected";
  *
  * @typedef {object} AgentGuidanceTexts The texts the bootstrap writes now, formatted by the
  *   project's formatter, from `agentBootstrapTexts` in `index.js`.
- * @property {string} file `AGENTS.md` written as a whole file.
- * @property {string} section The marked section appended to an existing `AGENTS.md`.
- * @property {string} fallback `AGENTS.calavera.md`.
+ * @property {string} file `CALAVERA.md`.
+ * @property {string} section The marked section in `AGENTS.md`.
+ * @property {string} earlierSection The section that releases before ADR-0034 appended there.
  * @property {string[]} mcp `.agents/calavera/mcp.md`, one text for each package manager.
  * @property {{ command: string, args: string[] }[]} mcpLaunchCommands The MCP launch command for
  *   each package manager, which the `calavera` entry in each harness file is checked against.
@@ -616,7 +620,7 @@ async function planCacheBlock(state, stateProblem) {
  * covers, so it needs an interactive approval, and approval removes only the link, as for a link
  * where Calavera keeps its own files.
  *
- * @param {"guidance-file" | "fallback-guidance" | "mcp-notes" | "coderabbit-config"} kind
+ * @param {"guidance-file" | "calavera-guidance" | "fallback-guidance" | "mcp-notes" | "coderabbit-config"} kind
  * @param {string} path
  * @param {{ identity: string, text: string }} entry
  * @param {boolean} written Whether the text is one Calavera wrote.
@@ -645,7 +649,7 @@ function textFileItem(kind, path, { identity, text }, written, editedReason) {
   return written ? item : { ...item, reason: editedReason };
 }
 
-const MARKER_ONLY_REASON = `${AGENT_BOOTSTRAP_GUIDANCE_FILE} holds guidance marked ${AGENT_BOOTSTRAP_MARKER}, such as guidance merged by hand from ${AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE}. eject cannot tell where it ends, so it leaves it; remove it yourself if you no longer want it.`;
+const MARKER_ONLY_REASON = `${AGENT_BOOTSTRAP_GUIDANCE_FILE} holds guidance marked ${AGENT_BOOTSTRAP_MARKER}, such as guidance an earlier release wrote that was edited or merged by hand. eject cannot tell where it ends, so it leaves it; remove it yourself if you no longer want it.`;
 
 /**
  * Whether `path`, followed through any symbolic link, stays inside the project.
@@ -671,7 +675,7 @@ async function insideProject(path) {
 function withoutLines(lines, startIndex, endIndex) {
   const before = lines.slice(0, startIndex);
   const after = lines.slice(endIndex + 1);
-  // The bootstrap appends the text after one blank line (`upsertAgentBootstrapGuidanceSection` in
+  // The bootstrap appends the text after one blank line (`planAgentsSection` in
   // index.js, `writeCodexMcpConfig` in mcp-config.js). That line goes only when a blank line or the
   // end of the file follows the text, so what the person wrote right after it stays separate.
   const blank = (/** @type {string | undefined} */ line) => line?.replace(/\r$/, "") === "";
@@ -690,37 +694,39 @@ function withoutLines(lines, startIndex, endIndex) {
  * @param {import("./utils/marked-block.js").FoundBlock} found
  */
 function withoutGuidanceSection(found) {
-  return withoutLines(found.lines, found.startIndex, found.endIndex);
+  const { lines, startIndex, endIndex } = found;
+  // ADR-0034: the bootstrap puts the section right after the last line, with no blank line before
+  // it and no line break after it, only when the file ended without a line break. The blank line it
+  // otherwise adds ends the way the section's lines do, so any other line is the person's.
+  const eol = lines[startIndex]?.endsWith("\r") ? "\r" : "";
+  if (endIndex === lines.length - 1 && startIndex > 0 && lines[startIndex - 1] !== eol) {
+    const before = lines.slice(0, startIndex).join("\n");
+    // The `\r` of the line break the bootstrap added goes with it.
+    return eol && before.endsWith("\r") ? before.slice(0, -1) : before;
+  }
+  return withoutLines(lines, startIndex, endIndex);
 }
 
 /**
- * Plans the guidance in `AGENTS.md` (ADR-0017, Decision 2). A marked section that equals the
- * current section text is removed from the file; any other section, edited or written by an
- * earlier release, is kept and reported. Without section markers, a file that holds a text
+ * Plans the guidance in `AGENTS.md` (ADR-0017, Decision 2; ADR-0034, Decision 4). A marked section
+ * that equals the current section text, or one a release wrote, is removed from the file, and the
+ * file goes with it when Calavera created it and only blank lines are left; an edited section is
+ * kept and reported. Without section markers, a file that holds a text
  * Calavera wrote as a whole file is deleted, an edited one is kept and reported, and guidance that
  * carries only the marker elsewhere in the file, such as a hand merge, is reported. A broken or
  * changed section marker is a hard stop (Decision 7).
  *
  * @param {AgentGuidanceTexts} guidance
+ * @param {boolean} createdAgentsFile Whether the state records that Calavera created the file.
  * @returns {Promise<{ items: EjectItem[], reported: EjectReport[] }>}
  */
-async function planAgentsGuidance(guidance) {
+async function planAgentsGuidance(guidance, createdAgentsFile) {
   const path = AGENT_BOOTSTRAP_GUIDANCE_FILE;
   const entry = await readTextEntry(path);
   // `AGENTS.md` is the project's file, so anything there that is not a file holds no guidance.
   if (entry?.text === undefined) return { items: [], reported: [] };
   const { identity, text } = entry;
-  const found = findMarkedBlock(
-    path,
-    text,
-    {
-      start: AGENT_BOOTSTRAP_SECTION_START,
-      end: AGENT_BOOTSTRAP_SECTION_END,
-      names: ["calavera-agent-bootstrap:start", "calavera-agent-bootstrap:end"],
-      label: "the Calavera guidance section",
-    },
-    "eject",
-  );
+  const found = findMarkedBlock(path, text, AGENT_BOOTSTRAP_SECTION_BLOCK, "eject");
   if ("reason" in found) {
     throw new Error(`eject stopped before removing anything: ${found.reason}`);
   }
@@ -754,13 +760,37 @@ async function planAgentsGuidance(guidance) {
   const items = [];
   /** @type {EjectReport[]} */
   const reported = [];
-  const unedited = section === guidance.section.replaceAll("\r\n", "\n").trimEnd();
-  if (unedited && !(await insideProject(path))) {
+  const unedited =
+    section === guidance.section.replaceAll("\r\n", "\n").trimEnd() ||
+    section === guidance.earlierSection.replaceAll("\r\n", "\n").trimEnd() ||
+    findEarlierGuidance("section", section) !== undefined;
+  if (unedited && !isUtf8Text(await readFile(path))) {
+    // Rewriting the file would replace the bytes it cannot decode.
+    reported.push({
+      path,
+      reason: `${path} is not UTF-8 text, so eject leaves the Calavera guidance section there. Remove the section, both markers included, yourself if you no longer want it.`,
+    });
+  } else if (unedited && !(await insideProject(path))) {
     // The edit would write through a link to a file outside the project, which eject never
     // changes. The file belongs to the person, so it is kept and reported, not a hard stop.
     reported.push({
       path,
       reason: `${path} leads to a file outside the project, which eject never changes, so it leaves the Calavera guidance section there. Remove the section, both markers included, yourself if you no longer want it.`,
+    });
+  } else if (
+    unedited &&
+    createdAgentsFile &&
+    !identity.startsWith(LINK_PREFIX) &&
+    contents.trim() === ""
+  ) {
+    // Calavera created the file, and nothing but blank lines is left, so the file goes too.
+    items.push({
+      kind: "guidance-section",
+      path,
+      action: "delete",
+      edits: "unedited",
+      matchesRecords: true,
+      seen: textSeen(identity, text),
     });
   } else if (unedited) {
     items.push({
@@ -775,11 +805,9 @@ async function planAgentsGuidance(guidance) {
       seen: textSeen(identity, text),
     });
   } else {
-    // Without a table of earlier section texts, a section an earlier release wrote and one the
-    // person edited look the same, so both are kept (ADR-0017, Decision 2).
     reported.push({
       path,
-      reason: `The Calavera guidance section in ${path} differs from the section Calavera writes now, because it was edited or an earlier release wrote it. eject leaves it; remove the section, both markers included, yourself if you no longer want it.`,
+      reason: `The Calavera guidance section in ${path} differs from every section Calavera wrote, so it was edited or reformatted. eject leaves it; remove the section, both markers included, yourself if you no longer want it.`,
     });
   }
   if (contents.includes(AGENT_BOOTSTRAP_MARKER)) {
@@ -789,12 +817,12 @@ async function planAgentsGuidance(guidance) {
 }
 
 /**
- * Plans a guidance file that only Calavera writes, `AGENTS.calavera.md` or
- * `.agents/calavera/mcp.md`. Its text is checked against the current texts and the texts every
+ * Plans a guidance file that only Calavera writes: `CALAVERA.md`, `.agents/calavera/mcp.md`, or an
+ * `AGENTS.calavera.md` that an earlier release left. Its text is checked against the current texts and the texts every
  * release wrote. An edited file is listed as edited and removed after approval (ADR-0017,
  * Decision 6). Anything other than a file at its path is reported and left.
  *
- * @param {"fallback-guidance" | "mcp-notes"} kind
+ * @param {"calavera-guidance" | "fallback-guidance" | "mcp-notes"} kind
  * @param {string} path
  * @param {(text: string) => boolean} written Whether a text is one Calavera wrote.
  * @param {string} editedReason
@@ -825,16 +853,24 @@ async function planCalaveraGuidanceFile(kind, path, written, editedReason) {
  * Plans every guidance item of the footprint (ADR-0017, Decision 2).
  *
  * @param {AgentGuidanceTexts} guidance
+ * @param {boolean} createdAgentsFile Whether the state records that Calavera created `AGENTS.md`.
  * @returns {Promise<{ items: EjectItem[], reported: EjectReport[] }>}
  */
-async function planGuidance(guidance) {
+async function planGuidance(guidance, createdAgentsFile) {
+  const written = (/** @type {string} */ text) =>
+    sameText(text, guidance.file) || findEarlierGuidance("guidance", text) !== undefined;
   const parts = [
-    await planAgentsGuidance(guidance),
+    await planAgentsGuidance(guidance, createdAgentsFile),
+    await planCalaveraGuidanceFile(
+      "calavera-guidance",
+      AGENT_BOOTSTRAP_CALAVERA_FILE,
+      written,
+      `${AGENT_BOOTSTRAP_CALAVERA_FILE} differs from the guidance every Calavera release wrote, so it holds edits or is a file of your own.`,
+    ),
     await planCalaveraGuidanceFile(
       "fallback-guidance",
       AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE,
-      (text) =>
-        sameText(text, guidance.fallback) || findEarlierGuidance("guidance", text) !== undefined,
+      written,
       `${AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE} differs from the guidance every Calavera release wrote, so it holds edits.`,
     ),
     await planCalaveraGuidanceFile(
@@ -1825,7 +1861,7 @@ async function planFootprint({ config, guidance, loadFormatter }) {
   items.push(...cacheBlock.items);
   const packages = await planPackageFolders(lock?.artifacts, lockProblem);
   items.push(...packages.items);
-  const guidanceItems = await planGuidance(guidance);
+  const guidanceItems = await planGuidance(guidance, state?.createdAgentsFile === true);
   items.push(...guidanceItems.items);
   const mcpEntries = await planMcpEntries(guidance, loadFormatter);
   items.push(...mcpEntries.items);
@@ -1922,6 +1958,7 @@ export const STEP_ORDER = {
   transient: 2,
   "guidance-file": 2,
   "guidance-section": 2,
+  "calavera-guidance": 2,
   "fallback-guidance": 2,
   "mcp-notes": 2,
   "mcp-entry": 2,
@@ -2000,6 +2037,7 @@ async function currentlySeen(item) {
     case "artifact-cache-block":
     case "guidance-file":
     case "guidance-section":
+    case "calavera-guidance":
     case "fallback-guidance":
     case "mcp-notes":
     case "mcp-entry":
@@ -2235,6 +2273,7 @@ export async function footprintIn(directory) {
     TRANSACTION_PATH,
     CONFIG_FILE,
     BASE_SKILL_PATH,
+    AGENT_BOOTSTRAP_CALAVERA_FILE,
     AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE,
     AGENT_BOOTSTRAP_MCP_FILE,
   ]) {

@@ -97,7 +97,8 @@ async function writeFootprint({ records, section = false }) {
   await write(EARLIER_PLAN, "{}\n");
   await write(".gitignore", `node_modules/\n${CACHE_BLOCK}`);
   await write("AGENTS.md", section ? `# Mine\n\n${guidance.section}` : guidance.file);
-  await write("AGENTS.calavera.md", guidance.fallback);
+  await write("CALAVERA.md", guidance.file);
+  await write("AGENTS.calavera.md", guidance.file);
   await write(".agents/calavera/mcp.md", guidance.mcp[0] ?? "");
   await write(
     ".mcp.json",
@@ -239,6 +240,7 @@ const KINDS = {
   "package-folder": { path: PACKAGE_ROOT, dependent: [LOCK] },
   "guidance-file": { path: "AGENTS.md" },
   "guidance-section": { path: "AGENTS.md", section: true },
+  "calavera-guidance": { path: "CALAVERA.md" },
   "fallback-guidance": { path: "AGENTS.calavera.md" },
   "mcp-notes": { path: ".agents/calavera/mcp.md" },
   "mcp-entry": { path: ".mcp.json" },
@@ -263,6 +265,30 @@ test("the cases cover every kind of item eject removes", async () => {
   const cases = Object.entries(KINDS).map(([name, { kind = name }]) => kind);
   assert.deepEqual([...new Set([...cases, "lock", "recipe", "state"])].sort(), all);
 });
+
+// ADR-0034: only the state records that Calavera created AGENTS.md, so it has to outlive the
+// removal that uses the record.
+for (const { name, refused } of [
+  { name: "AGENTS.md", refused: "AGENTS.md" },
+  { name: "another item", refused: "CALAVERA.md" },
+]) {
+  test(`when removing ${name} fails, a second eject still leaves no empty AGENTS.md`, async (t) => {
+    await inProject(async () => {
+      await writeFootprint({ records: [STATE] });
+      await write("AGENTS.md", guidance.section);
+      const state = JSON.parse(await readFile(STATE, "utf8"));
+      await write(STATE, json({ ...state, createdAgentsFile: true }));
+
+      const first = await whileRefusing(t, refused, () => ejectApproved());
+
+      assert.equal(first.status, "failed");
+      assert.equal(await exists(STATE), true);
+      assert.equal(await exists("AGENTS.md"), refused === "AGENTS.md");
+      assert.equal((await ejectApproved()).status, "ejected");
+      assert.equal(await exists("AGENTS.md"), false);
+    });
+  });
+}
 
 for (const records of RECORDS) {
   const [last = ""] = records;
