@@ -9,6 +9,7 @@ import {
   applySummaryBody,
   completedApplyFindingLines,
 } from "./apply-summary.js";
+import { overwriteLines } from "./overwrites.js";
 import { ITEM, info, pushGroup, warn } from "./summary-lines.js";
 import { temporaryFolderLeftoverLine } from "./utils/cleanup.js";
 import { pluralizeCount, style } from "./utils/text.js";
@@ -181,6 +182,7 @@ export function initSummaryLines(result) {
       // ADR-0025, Decision 6: the apply records a kept script only when it writes, so its summary
       // names it once more, as the apply summary does.
       ...completedApplyFindingLines(applyResult),
+      ...overwriteLines(applyResult.overwrites, true),
       ...applyResult.pointers.filter((pointer) => !printed.has(pointer)).map(info),
       // #1033: apply finished, but a temporary folder it could not remove is still named.
       ...applyResult.temporaryFolderLeftovers.map((leftover) =>

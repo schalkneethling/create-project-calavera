@@ -28,6 +28,7 @@ import {
   removeTemporaryPlanFiles,
   writeApplyPlan,
 } from "../src/apply-plan.js";
+import { DEFAULT_OVERWRITE_COMMANDS } from "../src/overwrites.js";
 import { applySummaryLines } from "../src/apply-summary.js";
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
@@ -153,9 +154,11 @@ test("removing leftover temporary plan files removes only regular files that mat
 });
 
 const plan = /** @type {const} */ ({
-  schemaVersion: 2,
+  schemaVersion: 3,
   recipeHash: "sha256-recipe",
   lockHash: null,
+  force: false,
+  overwrites: [],
   artifacts: [],
   packageCopies: [],
 });
@@ -331,6 +334,8 @@ const expected = {
   lockHash: null,
   unlockedIds: ["skill-project-goal"],
   dryRunCommand: "dry_run_apply",
+  force: false,
+  commands: DEFAULT_OVERWRITE_COMMANDS,
 };
 const artifact = {
   id: "skill-project-goal",
@@ -352,9 +357,11 @@ test("apply refuses a plan that is not a plan object, lacks a field, or names an
     ["null", "does not hold a plan object"],
     ["[]", "does not hold a plan object"],
     ['"text"', "does not hold a plan object"],
-    [{ ...plan, schemaVersion: "2" }, 'has schemaVersion "2"'],
+    [{ ...plan, schemaVersion: "3" }, 'has schemaVersion "3"'],
     // ADR-0029, Decision 6: a plan an earlier release wrote has no package copy hashes.
     [{ ...plan, schemaVersion: 1 }, "has schemaVersion 1"],
+    // ADR-0031, Decision 5: version 2 has no `force` and no overwrites.
+    [{ ...plan, schemaVersion: 2 }, "has schemaVersion 2"],
     [{ ...plan, recipeHash: "" }, "does not have the fields a plan holds"],
     [{ ...plan, recipeHash: 1 }, "does not have the fields a plan holds"],
     [{ ...plan, lockHash: "" }, "does not have the fields a plan holds"],
@@ -378,7 +385,7 @@ test("apply refuses a plan that is not a plan object, lacks a field, or names an
       (/** @type {Error} */ error) => {
         assert.equal(
           error.message,
-          `${APPLY_PLAN_PATH} ${problem}${problem.startsWith("has schemaVersion") ? ", and this Calavera reads only schemaVersion 2" : ""}, so apply cannot use it, and Calavera stopped before writing anything. Run dry_run_apply again, which replaces it, and review what it shows, or delete ${APPLY_PLAN_PATH} to apply without it.`,
+          `${APPLY_PLAN_PATH} ${problem}${problem.startsWith("has schemaVersion") ? ", and this Calavera reads only schemaVersion 3" : ""}, so apply cannot use it, and Calavera stopped before writing anything. Run dry_run_apply again, which replaces it, and review what it shows, or delete ${APPLY_PLAN_PATH} to apply without it.`,
         );
         return true;
       },
@@ -420,6 +427,7 @@ test("apply refuses planned artifacts in another order, or none where the recipe
   assert.deepEqual(plannedArtifacts(file({ ...plan, artifacts: [artifact] }), expected), {
     artifacts: [{ ...artifact, package: "@schalkneethling/calavera-skill-project-goal" }],
     packageCopies: [],
+    overwrites: [],
   });
   assert.equal(plannedArtifacts({ kind: "missing" }, expected), undefined);
 });

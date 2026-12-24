@@ -135,7 +135,7 @@ test("each managed file condition has its level and remedy", () => {
     {
       level: "info",
       check: "managed-file",
-      message: `knip.json reason. To keep the edit, save a copy of the file first, migrate the edit into the project's own configuration, or deselect the integration, so that clean keeps the edited file and reports it. To discard it, restore the contents Calavera recorded, remove the file so that ${APPLY} writes it again, or pass --reown-managed-file, which accepts that apply replaces the edit with Calavera's contents.`,
+      message: `knip.json reason. To keep the edit, save a copy of the file first, migrate the edit into the project's own configuration, or deselect the integration, so that clean keeps the edited file and reports it. To discard it, restore the contents Calavera recorded, remove the file so that ${APPLY} writes it again, or run ${APPLY} --dry-run --force, which lists everything that apply --force would replace.`,
     },
   ]);
   assert.deepEqual(rest("unrecorded"), [

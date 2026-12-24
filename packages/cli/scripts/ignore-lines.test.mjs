@@ -829,12 +829,8 @@ test("the CLI dry run says an .htmlvalidateignore line order apply would change 
     const reordered = written.trimEnd().split("\n").reverse();
     await writeFile(".htmlvalidateignore", `${reordered.join("\n")}\n`);
 
-    // The person's reordering is a local edit, which apply refuses unless the file is re-owned.
-    const dryRun = await cliDryRun(
-      directory,
-      ["html-validate"],
-      ["--reown-managed-file", ".htmlvalidateignore"],
-    );
+    // The person's reordering is a local edit, which apply refuses without --force.
+    const dryRun = await cliDryRun(directory, ["html-validate"], ["--force"]);
     const quoted = (/** @type {string[]} */ lines) => lines.map((line) => `"${line}"`).join(", ");
     assert.ok(
       dryRun.includes(

@@ -75,7 +75,7 @@ test("the note keeps the person's file in every case and names the artifact only
       /** @type {string | null} */ (why),
     );
     assert.ok(!detail.includes(ID), detail);
-    assert.ok(!message.includes("--reown-managed-file"), message);
+    assert.ok(!message.includes("--force"), message);
   }
   // A recipe saved elsewhere is named in the dry-run command.
   assert.match(

@@ -235,7 +235,7 @@ async function writeStateAs410Left(extraFiles = []) {
 
 /** @param {string} script @param {string} value @param {string} calaveraValue */
 const keptLine = (script, value, calaveraValue) =>
-  `Inspection warning: package.json script ${script} is ${JSON.stringify(value)}, not Calavera's ${JSON.stringify(calaveraValue)}, so Calavera keeps it as your own script. To replace it with Calavera's value, run: npm create project-calavera apply -- --reown-package-script ${script}`;
+  `Inspection warning: package.json script ${script} is ${JSON.stringify(value)}, not Calavera's ${JSON.stringify(calaveraValue)}, so Calavera keeps it as your own script. To replace it with Calavera's value, run: \`npm create project-calavera apply -- --dry-run --force\`. It lists everything \`--force\` would replace, not only this script.`;
 
 // ADR-0025, Decision 11: the project gains the state file 4.1.0 wrote. lint:html passes the proof
 // of Decision 3, so it changes; the lint:styles scripts hold values a recipe flag gates, which no

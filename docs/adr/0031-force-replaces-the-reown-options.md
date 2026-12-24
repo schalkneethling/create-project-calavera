@@ -10,7 +10,7 @@
 
 ADR-0030 gives the direction and the reasons, and this ADR does not repeat them. It exists because the change is a removal, and because it narrows the inputs of three public tools (ADR-0018, Decision 6).
 
-The apply plan is written to `.calavera/tmp/apply-plan.json`, where #1599 moves it. That issue owns the path, the folder, and the `.gitignore` of the folder.
+The apply plan is `.calavera/tmp/apply-plan.json`, where #1599 moved it. A dry run that writes the plan also writes the `.gitignore` of that folder, so "writes only the plan" below covers both files.
 
 ## What exists today
 
@@ -176,9 +176,9 @@ A dry run deletes the plan with `deleteApplyPlan`, which removes only the bytes 
 Two parts of the code must move for that to be true:
 
 - In a folder without a `package.json`, with or without `--manifest-choice create-here`, apply creates one (`ensurePackageJSON`) and records it in the state before it checks the managed files and prepares the artifacts. The comparison moves before that write.
-- An artifact that has no lock entry is installed in a transaction (`stageArtifactInstall`), which commits before apply writes the managed files. The comparison covers every kind of item and runs before that commit. Both that install and `buildAiApplyResult` receive the approved list, so no path overwrites an artifact without it. `installUnlockedArtifacts` adds the remedy `artifacts install --dry-run` to an error raised before the commit. The stops below keep their own remedy instead, as a refused approved version does today, because that command has no `--force`.
+- An artifact that has no lock entry is installed in a transaction (`stageArtifactInstall`), which commits before apply writes the managed files. The comparison covers every kind of item and runs before that commit. Both that install and `buildAiApplyResult` receive the approved list, so no path overwrites an artifact without it. `installUnlockedArtifacts` adds the remedy `artifacts install --dry-run` to an error raised before the commit. The stops below keep their own remedy instead, as a refused approved version does today, because that command has no `--force`. The first row is the exception: the refusal without `--force` exists today, and a C8 test in ADR-0024, Decision 8, Group 4 ("an untracked file at an artifact destination stops apply and dry run without changes") requires the existing remedy, so it carries both.
 
-Apply reads each item again right before it overwrites it, and stops when it changed. This closes the time a prompt or an install leaves open.
+Apply reads each item again right before it overwrites it, and stops when it changed. This closes the time a prompt or an install leaves open. With `--force`, the same holds for the files apply merges its own lines into without listing them, `package.json`, `.gitignore`, `.env.schema`, and `.coderabbit.yaml`, because the question of Decision 7 can wait while the person edits one. For an artifact without a lock entry, the check comes right before the transaction commits.
 
 | Apply stops when                                                                                      | The remedy it names                                                                                                                                |
 | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |

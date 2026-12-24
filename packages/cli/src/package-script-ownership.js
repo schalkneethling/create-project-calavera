@@ -1,8 +1,8 @@
 // @ts-check
 // ADR-0025: who owns a package.json script under a name Calavera generates. Apply writes
 // Calavera's value only into a script that belongs to Calavera, or into a name the project does
-// not define, and keeps every value it cannot show it wrote, unless the person hands that script
-// back with `--reown-package-script` (MCP: `reownPackageScripts`). Apply classifies the scripts
+// not define, and keeps every value it cannot show it wrote, unless the person passes `--force`
+// (MCP: `force`), which replaces each one (ADR-0031). Apply classifies the scripts
 // once and hands the result to inspection, so the dry run's findings and apply's writes come from
 // one plan (Decision 6).
 import { quoteScriptValue } from "./utils/text.js";
@@ -15,12 +15,12 @@ import { quoteScriptValue } from "./utils/text.js";
  *
  * @typedef {object} ScriptClassification
  * @property {Record<string, string>} written The scripts apply writes, in plan order: Calavera's,
- *   and those the person hands back.
+ *   and those `--force` replaces.
  * @property {KeptScript[]} named The kept scripts this run names, in plan order (`keptScripts`).
  * @property {Set<string>} runsMissingLint The kept `quality` whose steps run a `lint` that the
  *   package.json this run plans no longer defines (Decision 6).
- * @property {KeptScript[]} handedBack The scripts this run would keep, which the person hands back.
- * @property {string[]} unknownHandBacks The names the person hands back that the plan does not write.
+ * @property {KeptScript[]} overwritten The scripts a run without `--force` would keep, named or
+ *   not, which `--force` replaces.
  * @property {Record<string, PackageScriptRecord>} records The entries of the names the plan writes.
  */
 
@@ -41,7 +41,7 @@ import { quoteScriptValue } from "./utils/text.js";
  * @param {Record<string, string>} input.planned The scripts the plan writes, in plan order.
  * @param {Record<string, unknown>} input.current The project's scripts before apply.
  * @param {Record<string, PackageScriptRecord>} input.records
- * @param {Set<string>} input.handBacks The names the person hands back.
+ * @param {boolean} input.force Whether the run replaces the scripts it would otherwise keep.
  * @param {(script: string, value: unknown) => boolean} input.provenEarlierValue Whether the state
  *   proves that Calavera wrote `value` under `script` (Decision 3).
  * @param {Set<string>} input.lintCommands The command each supported package manager runs `lint`
@@ -54,7 +54,7 @@ export function classifyPackageScripts({
   planned,
   current,
   records,
-  handBacks,
+  force,
   provenEarlierValue,
   lintCommands,
   planDefinesLint,
@@ -65,8 +65,7 @@ export function classifyPackageScripts({
     written: {},
     named: [],
     runsMissingLint: new Set(),
-    handedBack: [],
-    unknownHandBacks: [...handBacks].filter((script) => !Object.hasOwn(planned, script)),
+    overwritten: [],
     records: {},
   };
 
@@ -96,10 +95,10 @@ export function classifyPackageScripts({
     }
 
     const keptScript = { script, value, calaveraValue };
-    if (handBacks.has(script)) {
+    if (force) {
       classification.written[script] = calaveraValue;
       classification.records[script] = { owner: "calavera", calaveraValue };
-      classification.handedBack.push(keptScript);
+      classification.overwritten.push(keptScript);
       continue;
     }
 
@@ -158,18 +157,18 @@ export function nextPackageScriptRecords(previous, planned, projectScripts) {
 }
 
 /**
- * The finding that names a script apply keeps as the person's, with the command that hands it
- * back (ADR-0025, Decision 6).
+ * The finding that names a script apply keeps as the person's, with the dry run that shows
+ * what replaces it (ADR-0025, Decision 6, and ADR-0031, Decision 8).
  *
  * @param {KeptScript} kept
  * @param {boolean} runsMissingLint
- * @param {string} handBackCommand
+ * @param {string} forceDryRun The dry run with `--force`.
  * @returns {import("./index.js").ProjectInspectionFinding}
  */
 export function projectOwnedScriptFinding(
   { script, value, calaveraValue },
   runsMissingLint,
-  handBackCommand,
+  forceDryRun,
 ) {
   return {
     severity: "warning",
@@ -180,51 +179,6 @@ export function projectOwnedScriptFinding(
       runsMissingLint
         ? ' It runs "lint", which package.json no longer defines after this apply, so quality fails until you replace it.'
         : ""
-    } To replace it with Calavera's value, run: ${handBackCommand}`,
-  };
-}
-
-/**
- * The finding that names a script the person hands back, which apply would otherwise keep
- * (ADR-0025, Decision 5).
- *
- * @param {KeptScript} handedBack
- * @returns {import("./index.js").ProjectInspectionFinding}
- */
-export function handedBackScriptFinding({ script, value, calaveraValue }) {
-  return {
-    severity: "warning",
-    kind: "package-script-reown",
-    path: "package.json",
-    script,
-    message: `package.json script ${script} is ${quoteScriptValue(value)}, not Calavera's ${quoteScriptValue(calaveraValue)}; apply will replace it with Calavera's value, so your value is lost unless you save a copy first.`,
-  };
-}
-
-/**
- * The error for a name the person hands back that the plan does not write (ADR-0025, Decision 5).
- * A name that is the new name of a blocked rename says why, with the remedy
- * `legacy-package-script-conflict` gives.
- *
- * @param {string} script
- * @param {string[]} plannedNames
- * @param {import("./index.js").ScriptRename[]} blockedRenames
- * @returns {import("./index.js").ProjectInspectionFinding}
- */
-export function unknownHandBackFinding(script, plannedNames, blockedRenames) {
-  const blocked = blockedRenames.find(({ to }) => to === script);
-  const reason = blocked
-    ? `this recipe does not write ${script} while package.json defines "${blocked.from}" with a value Calavera wrote and "${script}" with a value of your own. Rename or remove your "${script}" and apply again to complete the rename.`
-    : `this recipe does not write it. ${
-        plannedNames.length > 0
-          ? `The scripts it writes are: ${plannedNames.join(", ")}.`
-          : "It writes no scripts."
-      }`;
-  return {
-    severity: "error",
-    kind: "package-script-reown-unknown",
-    path: "package.json",
-    script,
-    message: `Calavera cannot hand back package.json script ${quoteScriptValue(script)}, because ${reason}`,
+    } To replace it with Calavera's value, run: \`${forceDryRun}\`. It lists everything \`--force\` would replace, not only this script.`,
   };
 }

@@ -15,7 +15,7 @@ Feature: The release rehearsal checks an apply dry run against ADR-0024
     Scenario: The first dry run writes a plan for the unlocked artifacts
       When "apply --dry-run --json" and "apply --dry-run" run
       Then the only change in the project is .calavera/tmp/apply-plan.json and its folder's .gitignore
-      And the plan's schemaVersion is 1
+      And the plan's schemaVersion is 3
       And its recipeHash is the hash of the recipe the JSON report lists
       And its lockHash is null, because the project has no artifact lock yet
       And its artifacts are the report's autoInstalledArtifacts, by id, version, tag, and integrity

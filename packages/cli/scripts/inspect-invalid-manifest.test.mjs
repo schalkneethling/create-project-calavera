@@ -100,8 +100,7 @@ test("manifest-dependent findings are omitted when package.json is unparseable",
       "package-manager-mismatch",
       // ADR-0025, Decision 11: the kinds that replace existing-package-script.
       "project-owned-package-script",
-      "package-script-reown",
-      "package-script-reown-unknown",
+      "package-script-overwrite",
       "legacy-package-script",
       "legacy-package-script-conflict",
     ]) {
