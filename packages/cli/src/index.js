@@ -5361,7 +5361,10 @@ export async function agentBootstrapTexts(loadFormatter) {
  */
 function planAgentsSection(current, guidanceText, guidanceWritten) {
   const section = guidanceText.section.replaceAll("\r\n", "\n");
-  if (current === undefined) return { type: "write", contents: section, created: true };
+  if (current === undefined) {
+    // The formatter's line endings stay; a file that exists gets its own.
+    return { type: "write", contents: guidanceText.section, created: true };
+  }
 
   const found = findMarkedBlock(
     AGENT_BOOTSTRAP_GUIDANCE_FILE,
@@ -5394,11 +5397,13 @@ function planAgentsSection(current, guidanceText, guidanceWritten) {
     // final line break gets none after the section either, and no blank line, which is how `eject`
     // knows to take the line break before the section with it.
     const open = current !== "" && !current.endsWith("\n");
+    // A formatter may write no final line break, and then there is none to take off.
+    const unterminated = added.endsWith(eol) ? added.slice(0, -eol.length) : added;
     return {
       type: "update",
       reason: "Added the marked Calavera section.",
       contents: open
-        ? `${current}${eol}${added.slice(0, -eol.length)}`
+        ? `${current}${eol}${unterminated}`
         : `${current}${current === "" ? "" : eol}${added}`,
       created: false,
     };
@@ -5463,21 +5468,30 @@ async function sameFile(path, other) {
 }
 
 /**
- * Whether a file that agents read points to AGENTS.calavera.md, by a link or by its name.
+ * Says why AGENTS.calavera.md stays for the sake of another file: one links to it or names it, or
+ * one that may do so cannot be read. Only the files Calavera and Claude Code read are searched.
+ *
+ * @returns {Promise<string | undefined>}
  */
-async function fallbackGuidanceIsPointedTo() {
+async function fallbackPointerReason() {
   for (const path of [
     AGENT_BOOTSTRAP_GUIDANCE_FILE,
     AGENT_BOOTSTRAP_CALAVERA_FILE,
     "CLAUDE.md",
     ".claude/CLAUDE.md",
   ]) {
-    if (await sameFile(path, AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE)) return true;
-    // A file that cannot be read names nothing; the run reports its own files itself.
-    const text = await readFile(path, "utf8").catch(() => "");
-    if (text.includes(AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE)) return true;
+    const pointedTo =
+      "Left, because another file points to it. Change that reference, then remove it.";
+    if (await sameFile(path, AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE)) return pointedTo;
+    const text = await readFile(path, "utf8").catch((error) =>
+      // There is no file to name it. Any other failure leaves that unknown.
+      ["ENOENT", "ENOTDIR", "EISDIR"].includes(error.code) ? "" : undefined,
+    );
+    if (text === undefined)
+      return `Left, because ${path} cannot be read, so it may point to this file.`;
+    if (text.includes(AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE)) return pointedTo;
   }
-  return false;
+  return undefined;
 }
 
 /**
@@ -5500,6 +5514,8 @@ async function removeFallbackGuidance(dryRun, guidanceWritten, guidanceText, cha
   const keep = (/** @type {string} */ reason) => {
     changes.push({ type: "skip", path, reason });
   };
+  // Searched first, so the text is read just before the removal that depends on it.
+  const pointerReason = await fallbackPointerReason();
   const text = stats.isFile() ? await readBootstrapText(path) : undefined;
   if (
     text === undefined ||
@@ -5511,8 +5527,8 @@ async function removeFallbackGuidance(dryRun, guidanceWritten, guidanceText, cha
     );
   } else if (!guidanceWritten) {
     keep(AGENT_BOOTSTRAP_NO_DESTINATION);
-  } else if (await fallbackGuidanceIsPointedTo()) {
-    keep("Left, because another file points to it. Change that reference, then remove it.");
+  } else if (pointerReason !== undefined) {
+    keep(pointerReason);
   } else {
     changes.push({ type: "remove", path, reason: "Its guidance has a file of its own now." });
     if (!dryRun) await rm(path);

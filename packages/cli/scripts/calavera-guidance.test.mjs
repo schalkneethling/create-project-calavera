@@ -751,3 +751,62 @@ test("a current CALAVERA.md with Windows line endings is up to date", async () =
     assert.equal(await read("CALAVERA.md"), windows);
   });
 });
+
+/** A project whose formatter runs `script`, a Node.js program that rewrites stdin to stdout. */
+async function useProjectFormatter(script) {
+  await writeFile("package.json", '{ "devDependencies": { "vite-plus": "1.0.0" } }\n');
+  await writeVitePlusFormatter(process.cwd());
+  await writeFile(
+    "node_modules/vite-plus/bin/vp",
+    `let text = "";
+process.stdin.on("data", (chunk) => (text += chunk));
+process.stdin.on("end", () => process.stdout.write(${script}));
+`,
+  );
+}
+
+test("a new AGENTS.md keeps the line endings the project's formatter gives", async () => {
+  await inProject(async () => {
+    await useProjectFormatter('text.replaceAll("\\n", "\\r\\n")');
+    await bootstrap();
+    assert.equal(await read("AGENTS.md"), SECTION.replaceAll("\n", "\r\n"));
+  });
+});
+
+for (const [shape, mine] of [
+  ["ends with a line break", MINE],
+  ["ends without one", "# Mine"],
+  ["does not exist", undefined],
+]) {
+  test(`a formatter that writes no final line break keeps the whole end marker when AGENTS.md ${shape}`, async () => {
+    await inProject(async () => {
+      await useProjectFormatter('text.replace(/\\n+$/, "")');
+      if (mine !== undefined) await writeFile("AGENTS.md", mine);
+      await bootstrap();
+      const after = await read("AGENTS.md");
+      assert.ok(after.includes(SECTION.trimEnd()), JSON.stringify(after));
+      assert.equal(changeFor(await bootstrap(), "AGENTS.md").type, "skip");
+      await eject();
+      if (mine === undefined) await absent("AGENTS.md");
+      else assert.equal(await read("AGENTS.md"), mine);
+    });
+  });
+}
+
+test(
+  "an AGENTS.calavera.md stays while a file that may point to it cannot be read",
+  { skip: process.platform === "win32" || process.getuid?.() === 0 },
+  async () => {
+    await inProject(async () => {
+      await writeFile(FALLBACK, await currentGuidance());
+      await writeFile("CLAUDE.md", `@${FALLBACK}\n`, { mode: 0o000 });
+      const result = await bootstrap();
+      assert.deepEqual(changeFor(result, FALLBACK), {
+        type: "skip",
+        path: FALLBACK,
+        reason: "Left, because CLAUDE.md cannot be read, so it may point to this file.",
+      });
+      assert.equal(await read(FALLBACK), await currentGuidance());
+    });
+  },
+);

@@ -66,7 +66,7 @@ After registering the MCP server, reload or restart the agent session if the MCP
 
 If a Bun-based MCP launch fails before Calavera starts with `error: bun is unable to write files to tempdir: PermissionDenied`, configure the MCP host to set `TMPDIR` to an absolute writable directory for that server. If Bun's package cache is also restricted, set `BUN_INSTALL_CACHE_DIR` to an absolute writable cache directory. Keep these overrides on Bun registrations only; they are recovery settings for restricted hosts, not default Calavera MCP config.
 
-If this project was bootstrapped with `create-project-calavera --init`, also read `CALAVERA.md` for Calavera's guidance and check `.agents/calavera/mcp.md` for local setup notes.
+If this project was bootstrapped with `create-project-calavera --init`, also read `CALAVERA.md`, when the project has it, for Calavera's guidance and check `.agents/calavera/mcp.md` for local setup notes.
 
 For Claude Code, prefer a project-scoped `.mcp.json` in the project root when the team should share the Calavera server registration. Do not put the server under `.claude/settings.json`; Claude Code does not load MCP servers from that file. You can also use `claude mcp add` to register the same package-manager-specific command.
 

@@ -77,8 +77,8 @@ test("Given the list of published releases, then each one is in exactly one temp
     "a release is in two mcp templates",
   );
   assert.deepEqual([...mcpPublished].sort(), [...published].sort());
-  // 2.0.0 and 2.0.1 wrote no section, and 8.0.0 is the first release that writes the reference,
-  // while the text of CALAVERA.md is the one 7.1.0 wrote.
+  // 2.0.0 and 2.0.1 wrote no section. 8.0.0 is the first release that writes the reference, so the
+  // section table lists it before the other tables do, which list it from its version bump on.
   const sectionPublished = epochs.section.flatMap(({ releases }) => releases);
   assert.equal(
     new Set(sectionPublished).size,
@@ -86,7 +86,7 @@ test("Given the list of published releases, then each one is in exactly one temp
     "a release is in two section templates",
   );
   assert.deepEqual(
-    sectionPublished.filter((release) => release !== "8.0.0").sort(),
+    sectionPublished.filter((release) => release !== "8.0.0" || published.includes(release)).sort(),
     published.filter((release) => release !== "2.0.0" && release !== "2.0.1").sort(),
   );
   for (const release of published) {
