@@ -98,7 +98,10 @@ export async function hasOwnIgnoreFile() {
  */
 export async function requireIgnoredTransientFiles() {
   const lines = ((await readIgnoreFile()) ?? "").split("\n").map((line) => line.trimEnd());
-  const bringsBack = lines.some((line) => line.startsWith("!") && /[*?[]|apply-plan/.test(line));
+  // Git reads `\-` as `-`, so the escapes are removed before the pattern is checked.
+  const bringsBack = lines.some(
+    (line) => line.startsWith("!") && /[*?[]|apply-plan/.test(line.replaceAll("\\", "")),
+  );
   if (lines.includes("*") && !bringsBack) return;
   throw new Error(
     `${TRANSIENT_ROOT}/${IGNORE_NAME} does not keep the apply plan out of Git. Add a line with only * to it, or delete the file, and run the dry run again.`,
@@ -132,6 +135,37 @@ export async function removeTransientFolderIfUnused() {
     if (code === "ENOTEMPTY" || code === "EEXIST") await writeTransientIgnore();
     else if (code !== "ENOENT") throw error;
   }
+}
+
+/**
+ * The names of everything under `folder`, so a removal that follows an approval can tell whether
+ * something arrived in between. A link is listed, never followed, and a folder that cannot be
+ * listed is marked with the error code.
+ *
+ * @param {string} folder
+ * @returns {Promise<string[]>}
+ */
+export async function namesUnder(folder) {
+  /** @type {import("node:fs").Dirent[]} */
+  let entries;
+  try {
+    entries = await readdir(folder, { withFileTypes: true });
+  } catch (error) {
+    const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+    if (code !== "ENOENT" && code !== "EACCES" && code !== "EPERM") throw error;
+    return [code];
+  }
+  const names = await Promise.all(
+    entries.map(async (entry) =>
+      entry.isDirectory()
+        ? [
+            entry.name,
+            ...(await namesUnder(`${folder}/${entry.name}`)).map((name) => `${entry.name}/${name}`),
+          ]
+        : [entry.name],
+    ),
+  );
+  return names.flat().sort();
 }
 
 /**

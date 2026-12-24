@@ -1565,6 +1565,23 @@ test("--yes keeps a file a person has at .calavera/tmp", async () => {
   });
 });
 
+test("eject removes nothing when a file arrives under a listed eject folder", async () => {
+  await inProject(async () => {
+    await writeFootprint();
+    await mkdir(".calavera/tmp/eject-abc123/package", { recursive: true });
+    await writeFile(".calavera/tmp/.gitignore", "*\n");
+    const plan = await planEject({ guidance, loadFormatter, dryRun: false });
+    await writeFile(".calavera/tmp/eject-abc123/package/notes.md", "mine\n");
+    const before = await snapshotDirectory();
+
+    await assert.rejects(
+      executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
+      /eject stopped before removing anything, because \.calavera\/tmp changed since eject listed/,
+    );
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
 test("eject removes nothing when a file arrives in .calavera/tmp/ after the plan was made", async () => {
   await inProject(async () => {
     await writeFootprint();

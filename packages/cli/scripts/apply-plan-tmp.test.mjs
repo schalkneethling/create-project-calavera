@@ -554,7 +554,7 @@ test(
 );
 
 test("a dry run stops when the folder's .gitignore does not keep the plan out of Git", async () => {
-  for (const text of ["# mine\n", "*\n!*.json\n"]) {
+  for (const text of ["# mine\n", "*\n!*.json\n", "*\n!apply\\-plan.json\n"]) {
     await inProject(async () => {
       await mkdir(TMP, { recursive: true });
       await writeFile(`${TMP}/.gitignore`, text);
@@ -580,6 +580,22 @@ test("clean without --yes asks before it deletes what an interrupted eject left"
       assert.match(stdout, /eject-abc123/);
       assert.match(stdout, /Clean cancelled\./);
       assert.equal(await exists(`${TMP}/eject-abc123`), true);
+    });
+  }
+});
+
+test("clean keeps a folder an eject left that changed while its prompt waited", async () => {
+  for (const added of ["notes.md", "package/notes.md"]) {
+    await inProject(async () => {
+      await mkdir(`${TMP}/eject-abc123/package`, { recursive: true });
+
+      const running = execFileAsync(process.execPath, [binPath, "clean"]);
+      await new Promise((resolve) => running.child.stdout?.once("data", resolve));
+      await writeFile(`${TMP}/eject-abc123/${added}`, "mine\n");
+      running.child.stdin?.end("y");
+      await running;
+
+      assert.equal(await readFile(`${TMP}/eject-abc123/${added}`, "utf8"), "mine\n");
     });
   }
 });

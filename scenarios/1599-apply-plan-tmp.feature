@@ -91,7 +91,7 @@ Feature: The apply plan lives in Calavera's own temporary folder
 
     Scenario: The folder changes while the approval prompt waits
       Given eject has listed what it removes
-      When a file arrives in .calavera/tmp/
+      When a file arrives in .calavera/tmp/, or anywhere under a folder in it
       Then eject removes nothing
 
   Rule: Clean asks before it deletes what an interrupted eject left
@@ -100,3 +100,8 @@ Feature: The apply plan lives in Calavera's own temporary folder
       Given .calavera/tmp/ holds a folder an interrupted eject left
       When "clean" runs without --yes and the person answers no
       Then the prompt named the folder and it stays
+
+    Scenario: The folder changes while the prompt waits
+      Given clean asks about a folder an interrupted eject left
+      When a file arrives under that folder and the person answers yes
+      Then the folder stays

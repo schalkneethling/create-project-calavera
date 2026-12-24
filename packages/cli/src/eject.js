@@ -124,6 +124,7 @@ import {
   hasTransientFolder,
   makeFolder,
   removeTransientFolderIfUnused,
+  namesUnder,
   writeTransientIgnore,
 } from "./transient-folder.js";
 
@@ -1711,10 +1712,11 @@ async function inspectTransientFolder() {
   }
 }
 
-// What `eject` compares for `.calavera/tmp/`: the folder, the names in it, and why it needs an
-// interactive approval.
+// What `eject` compares for `.calavera/tmp/`: the folder, the names of everything it removes with
+// it, and why it needs an interactive approval.
 async function transientSeen() {
-  const { names, kept } = await inspectTransientFolder();
+  const { listable, kept } = await inspectTransientFolder();
+  const names = listable ? await namesUnder(TRANSIENT_ROOT) : [];
   return JSON.stringify([await entryIdentity(TRANSIENT_ROOT), names, kept]);
 }
 

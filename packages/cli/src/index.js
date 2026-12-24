@@ -73,7 +73,12 @@ import {
   recipeHash,
   writeApplyPlan,
 } from "./apply-plan.js";
-import { TRANSIENT_ROOT, hasTransientFolder, ejectHolderPaths } from "./transient-folder.js";
+import {
+  TRANSIENT_ROOT,
+  hasTransientFolder,
+  ejectHolderPaths,
+  namesUnder,
+} from "./transient-folder.js";
 import { doctorReportLines, phaseIssues } from "./doctor-report.js";
 import { unrecordedFileEntries } from "./phase-lines.js";
 import { deriveProjectPhase } from "./project-phase.js";
@@ -7585,8 +7590,15 @@ async function clean(options) {
   await refuseFileLinksOutsideProject([STATE_FILE]);
   /** @type {{ cancelled?: boolean }} */
   const outcome = {};
-  // Read before the approval, so clean deletes only the folders its prompt names.
+  // Read before the approval, so clean deletes only the folders its prompt names, as they were.
   let holders = await ejectHolderPaths();
+  const listed = new Map(
+    await Promise.all(
+      holders.map(
+        async (holder) => /** @type {const} */ ([holder, JSON.stringify(await namesUnder(holder))]),
+      ),
+    ),
+  );
   const result = await cleanManagedItems(options, outcome, holders);
   if (outcome.cancelled) return result;
 
@@ -7618,8 +7630,12 @@ async function clean(options) {
     // What an interrupted eject staged goes with the folder that holds it.
     /** @type {string[]} */
     const removedHolders = [];
+    // A folder that changed while the prompt waited is not the one that was approved.
+    const stillHolders = new Set(await ejectHolderPaths());
     for (const holder of holders) {
       try {
+        if (!stillHolders.has(holder)) continue;
+        if (JSON.stringify(await namesUnder(holder)) !== listed.get(holder)) continue;
         await rm(holder, { recursive: true, force: true });
         removedHolders.push(holder);
       } catch (error) {
