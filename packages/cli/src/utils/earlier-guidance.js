@@ -89,7 +89,7 @@ const GUIDANCE = [
   },
   {
     // ADR-0030, Decision 9 (#1599): the plan's path is `.calavera/tmp/apply-plan.json`.
-    releases: ["7.3.0"],
+    releases: ["8.0.0"],
     sha256: ["afb423d0102a014b875d00b94a08f399cef454349b3eb986da6af2595824b7fe"],
   },
 ];
@@ -213,7 +213,7 @@ const MCP = [
   },
   {
     // ADR-0030, Decision 9 (#1599): the plan's path is `.calavera/tmp/apply-plan.json`.
-    releases: ["7.3.0"],
+    releases: ["8.0.0"],
     pinned: true,
     sha256: [
       "f3e82f315cd78961bd3d1f154978988e641a6a272bf8eb834cd9fb36217556f5",

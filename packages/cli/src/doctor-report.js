@@ -1,11 +1,11 @@
 // @ts-check
-import { phaseLine, phaseNotes, unrecordedFileNote } from "./phase-lines.js";
+import { phaseLine, unrecordedFileNote } from "./phase-lines.js";
 import { CONFIG_FILE, artifactCommand, calaveraCommand } from "./project-local-commands.js";
 
 /**
  * @typedef {import("./project-phase.js").ProjectPhaseResult} ProjectPhaseResult
  *
- * @typedef {"phase" | "project" | "recipe" | "repository-root" | "managed-file" | "managed-file-check" | "artifact" | "wiring" | "marker" | "records"} DoctorCheck
+ * @typedef {"phase" | "project" | "recipe" | "repository-root" | "managed-file" | "managed-file-check" | "artifact" | "wiring" | "records"} DoctorCheck
  *   The check an issue comes from (ADR-0020, Decision 5). `managed-file` is each managed file's
  *   condition, which only doctor reports; `managed-file-check` is the formatter failures and the
  *   plan problem of the managed-file classification, which artifacts doctor reports too.
@@ -23,8 +23,8 @@ const PROBLEMS = new Set(["missing", "unreadable", "edited", "unrecorded"]);
 
 /**
  * The issues doctor reports from the phase function's result (ADR-0020, Decision 4): the phase
- * line first, then the marker notes, each managed file's condition, the managed-file check's
- * formatter failures and plan problem, and each artifact's condition at the levels #994 set.
+ * line first, then each managed file's condition, the managed-file check's formatter failures and
+ * plan problem, and each artifact's condition at the levels #994 set.
  * During a pending transaction only the phase line is reported, because the records can still
  * change (owner decision 20).
  *
@@ -45,9 +45,6 @@ export function phaseIssues(result, { recipe, config, pendingMessage, repository
     return { phaseLine: { level, message }, issues };
   }
   const apply = calaveraCommand(recipe, config, ["apply"]);
-  for (const note of phaseNotes(result)) {
-    issues.push({ level: "info", message: note, check: "marker" });
-  }
   // From the repository root a recipe saved elsewhere needs its own --config path, so the
   // command names none and the remedy says to add it.
   const rootApply = calaveraCommand(recipe, CONFIG_FILE, ["apply"]);
@@ -162,7 +159,7 @@ function artifactIssue({ id, selected, condition }, install) {
  * @type {[string, DoctorCheck[]][]}
  */
 const GROUPS = [
-  ["Project:", ["project", "repository-root", "marker"]],
+  ["Project:", ["project", "repository-root"]],
   ["Recipe:", ["recipe"]],
   ["Managed files:", ["managed-file", "managed-file-check"]],
   ["Artifacts:", ["artifact", "wiring"]],
@@ -183,7 +180,6 @@ const CHECKS = {
   "managed-file-check": { label: "the managed-file check", shared: true },
   artifact: { label: "an artifact's condition", shared: true },
   wiring: { label: "the recorded wiring", shared: false },
-  marker: { label: "the eject marker", shared: false },
   records: { label: "a record Calavera cannot read", shared: true },
 };
 

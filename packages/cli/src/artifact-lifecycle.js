@@ -43,7 +43,7 @@ import {
 import { assertFirstSelection, assertNoLegacyEntryNeedsWiring } from "./ai/recipe-items.js";
 import { GITIGNORE_PATH, planGitignoreBlocks } from "./ignore-lines.js";
 import { formatterFailure } from "./phase-managed-files.js";
-import { phaseLine, phaseNotes, unrecordedFileEntries } from "./phase-lines.js";
+import { phaseLine, unrecordedFileEntries } from "./phase-lines.js";
 import { deriveProjectPhase } from "./project-phase.js";
 import { validateRecipe } from "./recipe.js";
 import { artifactReleaseNotesUrl, isArtifactHealthy } from "./artifact-status-report.js";
@@ -435,7 +435,6 @@ async function pendingTransactionReport(config, commandName, rollbackFiles) {
     // The text output lists the files under this line, and the JSON carries rollbackFiles, so the
     // line names the files by what the rollback does with them rather than by either.
     phaseLine: { level: "error", message: phaseLineMessage },
-    phaseNotes: [],
     formatterFailures: [],
     managedFilePlanProblem: null,
     cacheBlockProblem: null,
@@ -1665,7 +1664,6 @@ async function artifactStatus(
         config: options.config,
         readOnly,
       }),
-      phaseNotes: phaseNotes(phase),
       formatterFailures: phase.formatterFailures,
       managedFilePlanProblem: phase.managedFilePlanProblem,
       cacheBlockProblem,

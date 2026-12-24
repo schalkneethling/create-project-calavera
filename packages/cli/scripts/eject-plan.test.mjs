@@ -1195,13 +1195,10 @@ test("a .gitignore that leads out of the project is never edited: its block is k
       plan.items.some(({ path }) => path === ".gitignore"),
       false,
     );
-    // One report for the artifact-cache block it keeps, and one for the ejected block it does not
-    // add (ADR-0017, Amendment 5); the summary prints both under the one path.
     assert.deepEqual(
       plan.reported.map(({ path }) => path),
-      [".gitignore", ".gitignore"],
+      [".gitignore"],
     );
-    assert.equal(plan.ejectedBlock, undefined);
     const outcome = await executeEject(selectEjectItems(plan, { assumeYes: false }).remove);
     assert.deepEqual(outcome.failed, []);
   });
@@ -1547,6 +1544,20 @@ test("a linked parent folder retargeted to an identical copy after the plan stop
       assert.deepEqual(await snapshotDirectory(), before);
     });
   }
+});
+
+test("--yes keeps the cache block while it leaves a state it cannot check", async () => {
+  await inProject(async () => {
+    // A symbolic link at the state leads to content no record covers, so --yes leaves it, and the
+    // block that state records stays with it (owner decision of 2026-11-26 on #1334).
+    await writeFootprint({ packageFolder: false });
+    await write("records/state.json", await readFile(".calavera/state.json", "utf8"));
+    await rm(".calavera/state.json");
+    await symlink("../records/state.json", ".calavera/state.json");
+    const plan = await planEject({ guidance, loadFormatter, dryRun: false });
+    const { leave } = selectEjectItems(plan, { assumeYes: true });
+    assert.deepEqual(paths(leave), [".calavera/state.json", ".gitignore", "calavera.config.json"]);
+  });
 });
 
 test("--yes keeps a file a person has at .calavera/tmp", async () => {

@@ -298,16 +298,11 @@ test("artifacts doctor fails in a phase whose line is an error, and passes in co
   });
 });
 
-test("an ejected project fails artifacts doctor, and a bootstrapped one only warns", async () => {
+test("an unmanaged project fails artifacts doctor, and a bootstrapped one only warns", async () => {
   await inProject(async () => {
-    await writeFile(
-      ".gitignore",
-      "# calavera:ejected:start\n# create-project-calavera eject removed Calavera's records from this project.\n# calavera:ejected:end\n",
-    );
-    const ejected = await run("doctor");
-    assert.equal(ejected.phase, "ejected");
-    assert.equal(ejected.ok, false);
-    await rm(".gitignore");
+    const unmanaged = await run("doctor");
+    assert.equal(unmanaged.phase, "unmanaged");
+    assert.equal(unmanaged.ok, false);
     const { code } = await runCli(process.cwd(), ["--init", "--yes", "--mcp-harness", "skip"]);
     assert.equal(code, 0);
     const bootstrapped = await run("doctor");
