@@ -402,6 +402,14 @@ test("a section without a final line break leaves every other line break in plac
   });
 });
 
+test("a Windows section after a Unix line, without a final line break, takes no character of that line", async () => {
+  await inProject(async () => {
+    const section = withSection("").trim().replaceAll("\n", "\r\n");
+    await write("AGENTS.md", `# Mine\n${section}`);
+    assert.equal(item(await plan(), "AGENTS.md").contents, "# Mine");
+  });
+});
+
 test("the section is checked against the text the project's formatter gives", async () => {
   const formatted = await agentBootstrapTexts(async () => ({
     description: "shouting",
