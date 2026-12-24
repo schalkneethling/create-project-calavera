@@ -1,6 +1,6 @@
 # ADR-0032: Remove the `ejected` Marker and Phase, and Keep the Last Record After Any Failed Removal
 
-- **Status:** Proposed (2026-12-23)
+- **Status:** Accepted (2026-12-24, Schalk Neethling, on #1601)
 - **Date:** 2026-12-23
 - **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1601
 - **Code references:** Code is cited by file and symbol, not by line number.
