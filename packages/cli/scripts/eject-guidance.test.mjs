@@ -393,6 +393,15 @@ test("a section with Windows line endings is unedited and the rest keeps its lin
   });
 });
 
+test("a section without a final line break leaves every other line break in place", async () => {
+  await inProject(async () => {
+    const before = "# My guidance\n\n- Keep tests fast.\n- Keep names clear.\n";
+    // No blank line before the section: the bootstrap ended the last line, and nothing more.
+    await write("AGENTS.md", withSection(before).replace(`${before}\n`, before).trimEnd());
+    assert.equal(item(await plan(), "AGENTS.md").contents, before.trimEnd());
+  });
+});
+
 test("the section is checked against the text the project's formatter gives", async () => {
   const formatted = await agentBootstrapTexts(async () => ({
     description: "shouting",
