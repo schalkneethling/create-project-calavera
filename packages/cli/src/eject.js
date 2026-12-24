@@ -1673,6 +1673,7 @@ async function planPackageFolders(lockEntries, lockProblem) {
  * did not write, or cannot be read.
  *
  * @returns {Promise<{ listable: boolean, names: string[], temporaryPlans: string[], kept?: string }>}
+ *   `names` holds everything under the folder, read once, before the decision it takes part in.
  */
 async function inspectTransientFolder() {
   /** @type {string[]} */
@@ -1686,10 +1687,11 @@ async function inspectTransientFolder() {
     return { listable: false, names: [], temporaryPlans, kept };
   }
   try {
+    // Listed first: what arrives after this is missing from `names`, so the run stops.
+    const names = await namesUnder(TRANSIENT_ROOT);
     const holders = new Set(await ejectHolderPaths());
     const others = [];
-    const names = (await readdir(TRANSIENT_ROOT)).sort();
-    for (const name of names) {
+    for (const name of names.filter((entry) => !entry.includes("/"))) {
       const path = `${TRANSIENT_ROOT}/${name}`;
       if (path === APPLY_PLAN_PATH || holders.has(path)) continue;
       if (name === IGNORE_NAME && (await hasOwnIgnoreFile())) continue;
@@ -1712,11 +1714,13 @@ async function inspectTransientFolder() {
   }
 }
 
-// What `eject` compares for `.calavera/tmp/`: the folder, the names of everything it removes with
-// it, and why it needs an interactive approval.
-async function transientSeen() {
-  const { listable, kept } = await inspectTransientFolder();
-  const names = listable ? await namesUnder(TRANSIENT_ROOT) : [];
+/**
+ * What `eject` compares for `.calavera/tmp/`: the folder, the names of everything it removes with
+ * it, and why it needs an interactive approval.
+ *
+ * @param {Awaited<ReturnType<typeof inspectTransientFolder>>} inspection
+ */
+async function transientSeen({ names, kept }) {
   return JSON.stringify([await entryIdentity(TRANSIENT_ROOT), names, kept]);
 }
 
@@ -1891,7 +1895,7 @@ async function planFootprint({ config, guidance, loadFormatter }) {
       : {},
   );
   const transientItem = items.find((entry) => entry.path === TRANSIENT_ROOT);
-  if (transientItem) transientItem.seen = await transientSeen();
+  if (transientItem) transientItem.seen = await transientSeen(transient);
   if (await present(config)) {
     items.push({
       kind: "recipe",
@@ -2091,7 +2095,9 @@ async function currentlySeen(item) {
       return entryIdentity(item.path);
     // ADR-0030, Decision 9: what arrives in `.calavera/tmp/` after the list is not approved.
     case "transient":
-      return item.path === TRANSIENT_ROOT ? transientSeen() : entryIdentity(item.path);
+      return item.path === TRANSIENT_ROOT
+        ? transientSeen(await inspectTransientFolder())
+        : entryIdentity(item.path);
     case "artifact-cache-block":
     case "guidance-file":
     case "guidance-section":
@@ -2311,17 +2317,22 @@ export async function executeEject(items, ejectedBlock) {
     try {
       await removeTransientFolderIfUnused();
     } catch (error) {
-      // Reported with the rest, so that what was removed before it is not lost with it.
-      outcome.failed.push({
-        item: {
-          kind: "transient",
-          path: TRANSIENT_ROOT,
-          action: "delete",
-          edits: "not-checked",
-          matchesRecords: true,
-        },
-        error: error instanceof Error ? error : new Error(String(error)),
-      });
+      // Reported with the rest, so that what was removed before it is not lost with it. The
+      // folder is one item: the plan's, moved from removed, when the run has it.
+      const item = items.find(({ path }) => path === TRANSIENT_ROOT) ?? {
+        kind: "transient",
+        path: TRANSIENT_ROOT,
+        action: "delete",
+        edits: "not-checked",
+        matchesRecords: true,
+      };
+      outcome.removed = outcome.removed.filter((removed) => removed !== item);
+      if (!outcome.failed.some((failure) => failure.item === item)) {
+        outcome.failed.push({
+          item,
+          error: error instanceof Error ? error : new Error(String(error)),
+        });
+      }
     }
   }
   await removeIfEmpty(CALAVERA_ROOT);

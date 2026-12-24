@@ -103,8 +103,9 @@ export async function requireIgnoredTransientFiles() {
     (line) => line.startsWith("!") && /[*?[]|apply-plan/.test(line.replaceAll("\\", "")),
   );
   if (lines.includes("*") && !bringsBack) return;
+  const remedy = bringsBack ? "Remove the line that starts with !" : "Add a line with only * to it";
   throw new Error(
-    `${TRANSIENT_ROOT}/${IGNORE_NAME} does not keep the apply plan out of Git. Add a line with only * to it, or delete the file, and run the dry run again.`,
+    `${TRANSIENT_ROOT}/${IGNORE_NAME} does not keep the apply plan out of Git. ${remedy}, or delete the file, and run the dry run again.`,
   );
 }
 
@@ -139,31 +140,24 @@ export async function removeTransientFolderIfUnused() {
 
 /**
  * The names of everything under `folder`, so a removal that follows an approval can tell whether
- * something arrived in between. A link is listed, never followed, and a folder that cannot be
- * listed is marked with the error code.
+ * something arrived in between. A link is listed, never followed, and a folder under it that cannot
+ * be listed is marked with the error code.
  *
  * @param {string} folder
  * @returns {Promise<string[]>}
  */
 export async function namesUnder(folder) {
-  /** @type {import("node:fs").Dirent[]} */
-  let entries;
-  try {
-    entries = await readdir(folder, { withFileTypes: true });
-  } catch (error) {
-    const { code } = /** @type {NodeJS.ErrnoException} */ (error);
-    if (code !== "ENOENT" && code !== "EACCES" && code !== "EPERM") throw error;
-    return [code];
-  }
+  const entries = await readdir(folder, { withFileTypes: true });
   const names = await Promise.all(
-    entries.map(async (entry) =>
-      entry.isDirectory()
-        ? [
-            entry.name,
-            ...(await namesUnder(`${folder}/${entry.name}`)).map((name) => `${entry.name}/${name}`),
-          ]
-        : [entry.name],
-    ),
+    entries.map(async (entry) => {
+      if (!entry.isDirectory()) return [entry.name];
+      const inside = await namesUnder(`${folder}/${entry.name}`).catch((error) => {
+        const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+        if (code !== "ENOENT" && code !== "EACCES" && code !== "EPERM") throw error;
+        return [code];
+      });
+      return [entry.name, ...inside.map((name) => `${entry.name}/${name}`)];
+    }),
   );
   return names.flat().sort();
 }

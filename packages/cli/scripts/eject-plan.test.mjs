@@ -4,7 +4,7 @@
 // `artifact-cache` block in `.gitignore`, with the write order, the recovery of a pending artifact
 // transaction, and the records `--yes` keeps. These tests call the planner directly; `eject-command.test.mjs` covers the command.
 import assert from "node:assert/strict";
-import {
+import fsPromises, {
   chmod,
   cp,
   lstat,
@@ -19,6 +19,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -1597,6 +1598,37 @@ test("eject removes nothing when a file arrives in .calavera/tmp/ after the plan
       /eject stopped before removing anything, because \.calavera\/tmp changed since eject listed/,
     );
     assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test("eject --yes keeps a file that arrives in .calavera/tmp/ while the plan is made", async (t) => {
+  await inProject(async () => {
+    await writeFootprint();
+    await write(".calavera/tmp/.gitignore", "*\n");
+    const original = fsPromises.lstat;
+    let arrived = false;
+    // The planner looks for the apply plan after it has inspected the folder.
+    t.mock.method(fsPromises, "lstat", async (/** @type {any[]} */ ...args) => {
+      if (!arrived && args[0] === ".calavera/tmp/apply-plan.json") {
+        arrived = true;
+        await writeFile(".calavera/tmp/notes.md", "mine\n");
+      }
+      return original(args[0], args[1]);
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+
+    const plan = await planEject({ guidance, loadFormatter, dryRun: false });
+    assert.equal(arrived, true);
+
+    await assert.rejects(
+      executeEject(selectEjectItems(plan, { assumeYes: true }).remove),
+      /because \.calavera\/tmp changed since eject listed/,
+    );
+    assert.equal(await readFile(".calavera/tmp/notes.md", "utf8"), "mine\n");
   });
 });
 

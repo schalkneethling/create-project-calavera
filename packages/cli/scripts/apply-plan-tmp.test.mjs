@@ -559,7 +559,15 @@ test("a dry run stops when the folder's .gitignore does not keep the plan out of
       await mkdir(TMP, { recursive: true });
       await writeFile(`${TMP}/.gitignore`, text);
 
-      await assert.rejects(dryRun(), /does not keep the apply plan out of Git/);
+      await assert.rejects(dryRun(), (error) => {
+        const { message } = /** @type {Error} */ (error);
+        assert.match(message, /does not keep the apply plan out of Git/);
+        // Adding a `*` line does not undo a `!` line, so the remedy must not say so.
+        const negated = text.includes("\n!");
+        assert.equal(message.includes("Add a line with only *"), !negated, message);
+        assert.equal(message.includes("Remove the line that starts with !"), negated, message);
+        return true;
+      });
 
       assert.equal(await exists(PLAN), false);
       assert.equal(await readFile(`${TMP}/.gitignore`, "utf8"), text);
@@ -593,8 +601,10 @@ test("clean keeps a folder an eject left that changed while its prompt waited", 
       await new Promise((resolve) => running.child.stdout?.once("data", resolve));
       await writeFile(`${TMP}/eject-abc123/${added}`, "mine\n");
       running.child.stdin?.end("y");
-      await running;
+      const { stdout } = await running;
 
+      assert.match(stdout, /eject-abc123.*changed while the prompt waited.*[Rr]un clean again/);
+      assert.doesNotMatch(stdout, /Nothing to clean/);
       assert.equal(await readFile(`${TMP}/eject-abc123/${added}`, "utf8"), "mine\n");
     });
   }

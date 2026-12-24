@@ -843,8 +843,8 @@ Remove stale managed files, and the hook blocks and Claude Code settings groups 
 artifacts the recipe no longer selects. `clean` also removes `.calavera/tmp/apply-plan.json`,
 the plan a dry run left that no apply used, with or without `.calavera/state.json`,
 reports it in `removedPlanPath`, and removes `.calavera/tmp/` when nothing else is in it.
-A package folder that an interrupted `eject` left there goes too, and is listed in `changes`. A plan an earlier release
-left at `.calavera/apply-plan.json` goes too, and is listed in `changes`. Run it with `--dry-run` first to see each removal:
+A package folder that an interrupted `eject` left there goes too, after `clean` asks (`--yes` skips the question), and
+is listed in `changes`. A plan an earlier release left at `.calavera/apply-plan.json` goes too, and is listed in `changes`. Run it with `--dry-run` first to see each removal:
 
 ```bash
 npm create project-calavera clean

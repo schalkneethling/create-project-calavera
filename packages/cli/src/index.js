@@ -7623,6 +7623,7 @@ async function clean(options) {
   /** @type {string | undefined} */
   let removedPlanPath;
   let oldPlans = await oldPlanPaths();
+  let keptChangedHolder = false;
   if (options.dryRun) {
     if (removable) removedPlanPath = resolve(APPLY_PLAN_PATH);
   } else {
@@ -7634,8 +7635,20 @@ async function clean(options) {
     const stillHolders = new Set(await ejectHolderPaths());
     for (const holder of holders) {
       try {
-        if (!stillHolders.has(holder)) continue;
-        if (JSON.stringify(await namesUnder(holder)) !== listed.get(holder)) continue;
+        const unchanged =
+          stillHolders.has(holder) &&
+          JSON.stringify(await namesUnder(holder)) === listed.get(holder);
+        if (!unchanged) {
+          if (await fileExists(holder)) {
+            keptChangedHolder = true;
+            leftovers.push({
+              path: resolve(holder),
+              reason:
+                "It changed while the prompt waited, so clean kept it. Run clean again to see whether it still lists it.",
+            });
+          }
+          continue;
+        }
         await rm(holder, { recursive: true, force: true });
         removedHolders.push(holder);
       } catch (error) {
@@ -7671,7 +7684,10 @@ async function clean(options) {
   const withLeftovers =
     leftovers.length > 0 ? { ...result, temporaryFolderLeftovers: leftovers } : result;
   if (removedPlanPath === undefined && oldPlans.length === 0 && holders.length === 0) {
-    return withLeftovers;
+    // A folder clean kept is not nothing to clean.
+    return keptChangedHolder && result.message === NO_STATE_MESSAGE
+      ? { ...withLeftovers, message: "No Calavera state found." }
+      : withLeftovers;
   }
 
   const lines = [
@@ -8167,7 +8183,14 @@ export async function ejectProject(options, runtime = {}) {
     done.set(item, describe(item, "failed", error.message));
   for (const { item, reason } of outcome.skipped) done.set(item, describe(item, "skipped", reason));
   for (const item of leave) done.set(item, describe(item, "left"));
-  const items = plan.items.flatMap((item) => done.get(item) ?? []);
+  const items = [
+    ...plan.items.flatMap((item) => done.get(item) ?? []),
+    // What the run created, such as `.calavera/tmp/` for staging, is in no plan, but a failure to
+    // remove it is listed.
+    ...outcome.failed
+      .filter(({ item }) => !plan.items.some(({ path }) => path === item.path))
+      .flatMap(({ item }) => done.get(item) ?? []),
+  ];
   const blockOutcome = outcome.ejectedBlock;
   const block =
     plan.ejectedBlock === undefined
@@ -8180,7 +8203,10 @@ export async function ejectProject(options, runtime = {}) {
             ? describeBlock(plan.ejectedBlock, "failed", ejectedBlockError(blockOutcome.error))
             : describeBlock(plan.ejectedBlock, "skipped", blockOutcome.reason);
   const finished = { ...found, ...(block === undefined ? {} : { ejectedBlock: block }) };
-  const notRemoved = outcome.failed.length + outcome.skipped.length;
+  // Counted from the list, so the message never counts what the person cannot see.
+  const notRemoved = items.filter(
+    ({ outcome }) => outcome === "failed" || outcome === "skipped",
+  ).length;
   const blockNotAdded = block?.outcome === "failed" || block?.outcome === "skipped";
   const removed = `${recovered}Removed ${pluralizeCount(outcome.removed.length, "item")}${block?.outcome === "written" ? EJECT_ADDED_BLOCK : ""}${yesSummary(leave, true)}.`;
   const approveLeft =
