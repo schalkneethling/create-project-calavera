@@ -38,8 +38,6 @@ const cacheLines = [
   ".calavera/artifact-transaction.lock",
   ".calavera/artifact-transaction.lock.*.tmp",
   ".calavera/artifact-transaction.lock.*.takeover",
-  ".calavera/apply-plan.json",
-  ".calavera/apply-plan.json.*.tmp",
 ];
 /** The block's lines as the text output quotes them. */
 const quotedCacheLines = cacheLines.map((line) => JSON.stringify(line)).join(", ");

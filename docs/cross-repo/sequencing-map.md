@@ -201,6 +201,8 @@ CQ1 was resolved by Increment 1: Calavera provides no JS or TS toolchain to any 
 
 > **Note (2026-12-02, #613, ADR-0024):** from the apply-safety release on, a dry run of a recipe that selects an artifact writes one file, `.calavera/apply-plan.json`, which records the artifact versions the next apply installs. css-evolve's recipe selects artifacts, so its first `apply --dry-run` after the upgrade writes that file and lists one change, the update of the `artifact-cache` block in `.gitignore`, which now also lists `.calavera/apply-plan.json` and `.calavera/apply-plan.json.*.tmp`. After the next apply writes that block, the criterion holds again: the plan is not a change the dry run reports, and the block keeps it out of `git status`. The handoff criterion does not change, no frozen surface changes, and no cross-repo request is needed.
 
+> **Note (2026-12-23, #1599, ADR-0030):** the plan moves to `.calavera/tmp/apply-plan.json`, in a folder that ignores itself, and its two lines leave the `artifact-cache` block. The first `apply --dry-run` after that upgrade lists the update of the block once, and the deletion of a plan left at the old path if there is one. The handoff criterion holds again after the next apply, no frozen surface changes, and no cross-repo request is needed.
+
 **Increment 3 —** planned after Increment 2 from the records of both repositories. Expected shape: css-evolve Phase 1 on its own until CSSE-015, at which point Calavera builds the Baseline engine API.
 
 ## 1. Handoffs

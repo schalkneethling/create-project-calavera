@@ -55,7 +55,7 @@ function createAgentBootstrapGuidanceBody() {
 - Compose recipes with \`compose_recipe\`, validate them with \`validate_recipe\`, and explain the selected integrations with \`explain_recipe\`.
 - Always present \`dry_run_apply\` output to the user before changing files.
 - Call \`apply_recipe\` only after the user explicitly approves the dry-run result.
-- When the recipe selects an artifact, \`dry_run_apply\` writes only \`.calavera/apply-plan.json\`, which records the artifact versions \`apply_recipe\` installs. When \`apply_recipe\` stops on that plan, because the recipe or the artifact lock changed, run \`dry_run_apply\` again and ask the user to approve the new result before retrying.
+- When the recipe selects an artifact, \`dry_run_apply\` writes only in \`.calavera/tmp/\`, where \`apply-plan.json\` records the artifact versions \`apply_recipe\` installs. When \`apply_recipe\` stops on that plan, because the recipe or the artifact lock changed, run \`dry_run_apply\` again and ask the user to approve the new result before retrying.
 - If the MCP transport closes or reports \`-32000\` during or immediately after \`apply_recipe\`, treat the outcome as unknown instead of failed. Inspect \`calavera.config.json\`, \`.calavera/state.json\`, generated files, and package metadata before retrying the apply.
 - Treat files listed by \`dry_run_apply\` as Calavera-managed outputs. Do not hand-write or edit them; let \`apply_recipe\` or \`create-project-calavera apply\` create them after approval.
 - Use AskUserTool or the agent client's equivalent when available for profile choices, conflict decisions, and apply approval.
@@ -198,7 +198,7 @@ If a Bun-based MCP launch fails before Calavera starts with
 \`error: bun is unable to write files to tempdir: PermissionDenied\`, configure
 the MCP host to give that server a writable temp directory. Set \`TMPDIR\` to an
 absolute path that exists and is writable by the MCP host process, such as an
-absolute path to a project-local \`.calavera/tmp\` directory.
+absolute path to a project-local \`.calavera/bun-tmp\` directory.
 
 If Bun can write temp files but cannot populate its package cache, also set
 \`BUN_INSTALL_CACHE_DIR\` to an absolute writable directory, such as an absolute
@@ -227,8 +227,8 @@ including the command each \`package.json\` script in \`scriptChanges\` will run
 and, for a changed or renamed script, the command it replaces, and each script in
 \`keptScripts\` that Calavera keeps as the user's own, with the command that
 hands it back, then wait for explicit approval before calling \`apply_recipe\`. When the recipe selects an
-artifact, the dry run writes only \`.calavera/apply-plan.json\`, which records the
-artifact versions \`apply_recipe\` installs. When \`apply_recipe\` stops on that
+artifact, the dry run writes only in \`.calavera/tmp/\`, where \`apply-plan.json\`
+records the artifact versions \`apply_recipe\` installs. When \`apply_recipe\` stops on that
 plan, because the recipe or the artifact lock changed, run \`dry_run_apply\` again
 and ask the user to approve the new result before retrying.
 
