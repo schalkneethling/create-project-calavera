@@ -24,7 +24,6 @@ import {
   ARTIFACT_CACHE_REASON,
   rolledBackTransactionClause,
 } from "./artifact-lifecycle.js";
-import { EJECTED_BLOCK } from "./ejected-marker.js";
 import { GITIGNORE_PATH } from "./ignore-lines.js";
 import { resolveRecipeIntegrations } from "./recipe.js";
 import { integrationDependencies } from "./stryker-options.js";
@@ -77,12 +76,12 @@ const FINDINGS_IN_APPLY_SUMMARY = new Set([
 export const APPLY_DRY_RUN_HEADLINE = "Calavera apply dry run complete. No files were changed.";
 
 /**
- * The headline of an apply dry run that wrote the apply plan, its one write (ADR-0024, Decision 7).
+ * The headline of an apply dry run that wrote the apply plan (ADR-0024, Decision 7).
  *
  * @param {string} planPath The plan's absolute path.
  */
 function planHeadline(planPath) {
-  return `Calavera apply dry run complete. Calavera wrote only ${relative(process.cwd(), planPath)}, which the next apply uses to install the artifact versions shown.`;
+  return `Calavera apply dry run complete. Calavera wrote only ${relative(process.cwd(), planPath)}, which the next apply uses to install the artifact versions shown, and the .gitignore that keeps its folder out of Git.`;
 }
 
 /**
@@ -340,6 +339,10 @@ function fileChangeLine(change, dryRun) {
     return `${tense(dryRun, "Would add", "Added")} ${noun} ${change.addedIntegrations.join(", ")} to ${path}`;
   }
   if (change.type === "update") return `${tense(dryRun, "Would update", "Updated")} ${path}`;
+  // #1599: a plan file an earlier release wrote.
+  if (change.type === "delete") {
+    return `${tense(dryRun, "Would remove", "Removed")} ${path}: ${change.reason}`;
+  }
   if (change.type !== "write") return undefined;
   if (change.ownership === "calavera") {
     return dryRun ? `Would write and own ${path}` : `Wrote ${path}, which Calavera owns`;
@@ -377,9 +380,7 @@ export function ignoreChangeLine(
     const because =
       integration === ARTIFACT_CACHE_BLOCK
         ? "the recipe selects no artifacts and .calavera/cache/ does not exist"
-        : integration === EJECTED_BLOCK
-          ? "apply manages this project again"
-          : `${integration} no longer adds lines to it`;
+        : `${integration} no longer adds lines to it`;
     return `${tense(dryRun, "Would remove", "Removed")} the ${integration} block${inPath("from")}, because ${because}: ${quoted(removedLines)}`;
   }
   const what = path === GITIGNORE_PATH ? `the ${integration} block` : `the ${integration} lines`;

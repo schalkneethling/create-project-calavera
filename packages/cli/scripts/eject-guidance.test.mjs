@@ -1,7 +1,7 @@
 // Issue #678, layer 2 of the five-layer stack the owner approved on 2026-11-18: the guidance part
-// of the `eject` footprint (ADR-0017, Decision 2). It covers `AGENTS.md` written as a whole file,
-// the marked section in an existing `AGENTS.md`, guidance with only the marker, `AGENTS.calavera.md`,
-// and `.agents/calavera/mcp.md`. These tests call the planner directly; `eject-command.test.mjs` covers the command.
+// of the `eject` footprint (ADR-0017, Decision 2; ADR-0034). It covers `CALAVERA.md`, the marked
+// section in `AGENTS.md`, the whole-file `AGENTS.md` and `AGENTS.calavera.md` that earlier releases
+// wrote, guidance with only the marker, and `.agents/calavera/mcp.md`. These tests call the planner directly; `eject-command.test.mjs` covers the command.
 import assert from "node:assert/strict";
 import {
   lstat,
@@ -149,7 +149,6 @@ test("agentBootstrapTexts formats every form of the guidance and the notes for e
   }));
   assert.ok(texts.file.startsWith(MARKER) && texts.file.includes("\n<!-- formatted -->\n"));
   assert.ok(texts.section.startsWith(START) && texts.section.includes("\n<!-- formatted -->\n"));
-  assert.ok(texts.fallback.startsWith(MARKER) && texts.fallback.includes("\n<!-- formatted -->\n"));
   assert.equal(texts.mcp.length, 4);
   for (const runner of ["npx", "pnpm dlx", "yarn dlx", "bunx"]) {
     assert.ok(
@@ -157,17 +156,17 @@ test("agentBootstrapTexts formats every form of the guidance and the notes for e
       runner,
     );
   }
-  assert.deepEqual([...new Set(paths)].sort(), [MCP_NOTES, "AGENTS.calavera.md", "AGENTS.md"]);
+  assert.deepEqual([...new Set(paths)].sort(), [MCP_NOTES, "AGENTS.md", "CALAVERA.md"]);
 });
 
 test("the guidance and notes the bootstrap writes are planned as unedited and removed", async () => {
   await inProject(async () => {
     await agentBootstrap({ json: true, assumeYes: true });
-    assert.ok((await readFile("AGENTS.md", "utf8")).startsWith(MARKER));
+    assert.ok((await readFile("CALAVERA.md", "utf8")).startsWith(MARKER));
     await readFile(MCP_NOTES, "utf8");
 
     const found = await plan();
-    for (const path of ["AGENTS.md", MCP_NOTES]) {
+    for (const path of ["AGENTS.md", "CALAVERA.md", MCP_NOTES]) {
       assert.equal(item(found, path).edits, "unedited", path);
       assert.equal(item(found, path).matchesRecords, true, path);
     }
@@ -181,11 +180,11 @@ test("the guidance and notes the bootstrap writes are planned as unedited and re
   });
 });
 
-test("the section and the fallback the bootstrap writes into an existing AGENTS.md are unedited", async () => {
+test("the section the bootstrap adds to an existing AGENTS.md and an earlier fallback are unedited", async () => {
   await inProject(async () => {
     await write("AGENTS.md", MINE);
-    await agentBootstrap({ json: true, assumeYes: true, agentsMd: "append" });
-    await write("AGENTS.calavera.md", guidance.fallback);
+    await agentBootstrap({ json: true, assumeYes: true });
+    await write("AGENTS.calavera.md", guidance.file);
 
     const found = await plan();
     const section = item(found, "AGENTS.md");
@@ -194,12 +193,14 @@ test("the section and the fallback the bootstrap writes into an existing AGENTS.
     assert.equal(section.edits, "unedited");
     assert.equal(section.matchesRecords, true);
     assert.equal(section.contents, MINE);
+    assert.equal(item(found, "CALAVERA.md").kind, "calavera-guidance");
     assert.equal(item(found, "AGENTS.calavera.md").edits, "unedited");
     assert.equal(item(found, "AGENTS.calavera.md").action, "delete");
     assert.deepEqual(found.reported, []);
 
     await executeEject(selectEjectItems(found, { assumeYes: true }).remove);
     assert.equal(await readFile("AGENTS.md", "utf8"), MINE);
+    await assert.rejects(lstat("CALAVERA.md"), { code: "ENOENT" });
     await assert.rejects(lstat("AGENTS.calavera.md"), { code: "ENOENT" });
   });
 });
@@ -238,7 +239,8 @@ test("each guidance file is checked against the text the project's formatter giv
   for (const [path, text] of [
     ["AGENTS.md", formatted.file],
     ["AGENTS.md", formatted.file.replaceAll("\n", "\r\n")],
-    ["AGENTS.calavera.md", formatted.fallback],
+    ["CALAVERA.md", formatted.file],
+    ["AGENTS.calavera.md", formatted.file],
     ...formatted.mcp.map((notes) => [MCP_NOTES, notes]),
   ]) {
     await inProject(async () => {
@@ -256,7 +258,7 @@ test("a file formatted with Windows line endings matches the same text with Unix
     format: async (_path, text) => text.replaceAll("\n- ", "\n* ").replaceAll("\n", "\r\n"),
   }));
   await inProject(async () => {
-    await write("AGENTS.calavera.md", crlf.fallback.replaceAll("\r\n", "\n"));
+    await write("AGENTS.calavera.md", crlf.file.replaceAll("\r\n", "\n"));
     assert.equal(item(await plan({ texts: crlf }), "AGENTS.calavera.md").edits, "unedited");
   });
 });
@@ -294,7 +296,7 @@ test("an edited whole-file AGENTS.md is kept and reported, even after approval",
 
 test("guidance with only the marker, such as a hand merge, is kept and reported", async () => {
   await inProject(async () => {
-    const merged = `${MINE}\n${guidance.fallback}`;
+    const merged = `${MINE}\n${guidance.file}`;
     await write("AGENTS.md", merged);
 
     const found = await plan();
@@ -315,12 +317,12 @@ test("an AGENTS.md without any Calavera marker is neither removed nor reported",
   });
 });
 
-test("an edited or older section is kept and reported", async () => {
+test("an edited section is kept and reported, the current one and an earlier release's alike", async () => {
+  const earlier = await fixture(new URL("section/7.1.0.md", FIXTURES));
   for (const text of [
-    withSection().replace("# Calavera Agent Guidance", "# Calavera Agent Guidance (mine)"),
-    // The section an earlier release wrote differs from the current one, which looks the same as
-    // an edit, so it stays too (ADR-0017, Decision 2).
-    `${MINE}\n${START}\n\n# Calavera Agent Guidance\n\n- An older rule.\n\n${END}\n`,
+    withSection().replace("When you work with Calavera", "When you work with Calavera (mine)"),
+    `${MINE}\n${earlier.replace("# Calavera Agent Guidance", "# Calavera Agent Guidance (mine)")}`,
+    `${MINE}\n${START}\n\n# Calavera Agent Guidance\n\n- A rule no release wrote.\n\n${END}\n`,
   ]) {
     await inProject(async () => {
       await write("AGENTS.md", text);
@@ -339,6 +341,7 @@ test("removing the section keeps every line around it and drops only the separat
     const section = item(await plan(), "AGENTS.md");
     assert.equal(section.contents, `${MINE}\n# Added later\n\nMore of mine.\n`);
     assert.deepEqual(section.removedLines, guidance.section.trimEnd().split("\n").slice(1, -1));
+    assert.ok(section.removedLines.join("\n").includes("@CALAVERA.md"));
     await ejectApproved();
     assert.equal(await readFile("AGENTS.md", "utf8"), `${MINE}\n# Added later\n\nMore of mine.\n`);
   });
@@ -374,6 +377,13 @@ test("a section without a final line break is removed and the text before it kee
   });
 });
 
+test("a Windows section after a blank line, without a final line break, keeps the text's own", async () => {
+  await inProject(async () => {
+    await write("AGENTS.md", withSection().trimEnd().replaceAll("\n", "\r\n"));
+    assert.equal(item(await plan(), "AGENTS.md").contents, MINE.replaceAll("\n", "\r\n"));
+  });
+});
+
 test("a section with Windows line endings is unedited and the rest keeps its line endings", async () => {
   await inProject(async () => {
     await write("AGENTS.md", withSection().replaceAll("\n", "\r\n"));
@@ -383,17 +393,35 @@ test("a section with Windows line endings is unedited and the rest keeps its lin
   });
 });
 
+test("a section without a final line break leaves every other line break in place", async () => {
+  await inProject(async () => {
+    const before = "# My guidance\n\n- Keep tests fast.\n- Keep names clear.\n";
+    // No blank line before the section: the bootstrap ended the last line, and nothing more.
+    await write("AGENTS.md", withSection(before).replace(`${before}\n`, before).trimEnd());
+    assert.equal(item(await plan(), "AGENTS.md").contents, before.trimEnd());
+  });
+});
+
+test("a Windows section after a Unix line, without a final line break, takes no character of that line", async () => {
+  await inProject(async () => {
+    const section = withSection("").trim().replaceAll("\n", "\r\n");
+    await write("AGENTS.md", `# Mine\n${section}`);
+    assert.equal(item(await plan(), "AGENTS.md").contents, "# Mine");
+  });
+});
+
 test("the section is checked against the text the project's formatter gives", async () => {
   const formatted = await agentBootstrapTexts(async () => ({
-    description: "star bullets",
-    format: async (_path, text) => text.replaceAll("\n- ", "\n* "),
+    description: "shouting",
+    // Windows line endings too, which the file does not have to share.
+    format: async (_path, text) =>
+      text.replace("When you work", "WHEN you work").replaceAll("\n", "\r\n"),
   }));
   await inProject(async () => {
-    await write("AGENTS.md", `${MINE}\n${formatted.section}`);
+    await write("AGENTS.md", `${MINE}\n${formatted.section.replaceAll("\r\n", "\n")}`);
     assert.equal(item(await plan({ texts: formatted }), "AGENTS.md").edits, "unedited");
-    // The unformatted text is not what this project's bootstrap writes.
-    assert.equal(named(await plan({ texts: formatted }), "AGENTS.md"), true);
-    await write("AGENTS.md", withSection());
+    // Text that is neither what the formatter gives nor what a release wrote is an edit.
+    await write("AGENTS.md", `${MINE}\n${formatted.section.replace("WHEN", "When ever")}`);
     assert.equal(named(await plan({ texts: formatted }), "AGENTS.md"), false);
   });
 });
@@ -422,7 +450,7 @@ test("a broken guidance marker stops eject before it writes anything", async () 
   ]) {
     await inProject(async () => {
       await write("AGENTS.md", /** @type {string} */ (text));
-      await write("AGENTS.calavera.md", guidance.fallback);
+      await write("AGENTS.calavera.md", guidance.file);
       const before = await snapshotDirectory();
       await assert.rejects(plan(), (error) => {
         assert.ok(error instanceof Error);
@@ -437,7 +465,7 @@ test("a broken guidance marker stops eject before it writes anything", async () 
 });
 
 test("AGENTS.calavera.md is unedited when it holds the current or an earlier release's guidance", async () => {
-  for (const text of [guidance.fallback, await fixture(new URL("guidance/3.0.0.md", FIXTURES))]) {
+  for (const text of [guidance.file, await fixture(new URL("guidance/3.0.0.md", FIXTURES))]) {
     await inProject(async () => {
       await write("AGENTS.calavera.md", text);
       const fallback = item(await plan(), "AGENTS.calavera.md");
@@ -450,7 +478,7 @@ test("AGENTS.calavera.md is unedited when it holds the current or an earlier rel
 
 test("an edited AGENTS.calavera.md is listed as edited and removed only after approval", async () => {
   await inProject(async () => {
-    await write("AGENTS.calavera.md", `${guidance.fallback}- Mine.\n`);
+    await write("AGENTS.calavera.md", `${guidance.file}- Mine.\n`);
     const found = await plan();
     const fallback = item(found, "AGENTS.calavera.md");
     assert.equal(fallback.edits, "edited");
@@ -499,7 +527,7 @@ test("edited MCP setup notes are listed as edited, and notes pinning an unreleas
 
 test("guidance that holds the version placeholder is edited, because no release wrote it", async () => {
   await inProject(async () => {
-    await write("AGENTS.calavera.md", `${guidance.fallback}create-project-calavera@{{version}}\n`);
+    await write("AGENTS.calavera.md", `${guidance.file}create-project-calavera@{{version}}\n`);
     assert.equal(item(await plan(), "AGENTS.calavera.md").edits, "edited");
   });
 });
@@ -518,7 +546,7 @@ test(".agents/calavera stays, and is listed, while it holds a file eject does no
 test("an empty .agents/calavera that eject did not empty is left alone", async () => {
   await inProject(async () => {
     await mkdir(".agents/calavera", { recursive: true });
-    await write("AGENTS.calavera.md", guidance.fallback);
+    await write("AGENTS.calavera.md", guidance.file);
     await ejectApproved();
     assert.ok((await lstat(".agents/calavera")).isDirectory());
   });
@@ -549,7 +577,7 @@ test("a folder in place of a Calavera guidance file is reported and left", async
 test("a guidance file that is a symbolic link needs approval, and approval removes only the link", async () => {
   for (const [path, text] of [
     ["AGENTS.md", guidance.file],
-    ["AGENTS.calavera.md", guidance.fallback],
+    ["AGENTS.calavera.md", guidance.file],
     [MCP_NOTES, guidance.mcp[0] ?? ""],
   ]) {
     await inProject(async () => {
@@ -573,7 +601,7 @@ test("a guidance file that is a symbolic link needs approval, and approval remov
 
 test("a linked guidance file with edited text is listed as edited, and its reason names both", async () => {
   await inProject(async () => {
-    await write("target/guidance.md", `${guidance.fallback}- Mine.\n`);
+    await write("target/guidance.md", `${guidance.file}- Mine.\n`);
     await symlink("target/guidance.md", "AGENTS.calavera.md");
     const link = item(await plan(), "AGENTS.calavera.md");
     assert.equal(link.edits, "edited");
@@ -596,7 +624,7 @@ test("a section in an AGENTS.md that links out of the project is reported, and t
   await writeFile(join(outside.path, "AGENTS.md"), withSection());
   await inProject(async () => {
     await symlink(join(outside.path, "AGENTS.md"), "AGENTS.md");
-    await write("AGENTS.calavera.md", guidance.fallback);
+    await write("AGENTS.calavera.md", guidance.file);
     const found = await plan();
     assert.equal(named(found, "AGENTS.md"), false);
     assert.match(report(found, "AGENTS.md").reason, /outside the project/);
@@ -638,7 +666,8 @@ test("a section in an AGENTS.md that is a link is edited through the link", asyn
 const RECHECKS = [
   { path: "AGENTS.md", text: () => guidance.file, kind: "guidance-file" },
   { path: "AGENTS.md", text: () => withSection(), kind: "guidance-section" },
-  { path: "AGENTS.calavera.md", text: () => guidance.fallback, kind: "fallback-guidance" },
+  { path: "CALAVERA.md", text: () => guidance.file, kind: "calavera-guidance" },
+  { path: "AGENTS.calavera.md", text: () => guidance.file, kind: "fallback-guidance" },
   { path: MCP_NOTES, text: () => guidance.mcp[0] ?? "", kind: "mcp-notes" },
 ];
 
@@ -718,8 +747,8 @@ test("a linked .agents/calavera retargeted to identical notes after the plan sto
 
 test("a linked guidance file retargeted to identical text after the plan stops the removal", async () => {
   await inProject(async () => {
-    await write("one/guidance.md", guidance.fallback);
-    await write("two/guidance.md", guidance.fallback);
+    await write("one/guidance.md", guidance.file);
+    await write("two/guidance.md", guidance.file);
     await symlink("one/guidance.md", "AGENTS.calavera.md");
     const found = await plan();
     await rm("AGENTS.calavera.md");
@@ -751,7 +780,7 @@ test("a linked AGENTS.md whose target holds a section is retargeted after the pl
 test("a second run after eject has nothing to do, and still reports kept guidance", async () => {
   await inProject(async () => {
     await write("AGENTS.md", `${guidance.file}- Mine.\n`);
-    await write("AGENTS.calavera.md", guidance.fallback);
+    await write("AGENTS.calavera.md", guidance.file);
     await write(MCP_NOTES, guidance.mcp[1] ?? "");
     await ejectApproved();
     const again = await plan({ dryRun: true });

@@ -6,6 +6,7 @@
 // each wiring file is one line, with each artifact's blocks and groups under it. Each kept item
 // carries its own reason and remedy, so the summary leaves out the sentence the `--json` message
 // adds about kept items. The `--json` result keeps its shape and text.
+import { APPLY_PLAN_PATH } from "./apply-plan.js";
 import { hookGroupChangeLine, settingsLayoutLine } from "./hook-group-lines.js";
 import { DETAIL, ITEM, info, pushGroup, tense, warn } from "./summary-lines.js";
 import { temporaryFolderLeftoverLine } from "./utils/cleanup.js";
@@ -44,7 +45,28 @@ export function cleanHeadline({ dryRun, removed, wiringFiles, kept }) {
  * @param {boolean} dryRun
  */
 export function cleanPlanLine(dryRun) {
-  return `${dryRun ? "Would remove" : "Removed"} .calavera/apply-plan.json, the plan an earlier dry run wrote.`;
+  return `${tense(dryRun, "Would remove", "Removed")} ${APPLY_PLAN_PATH}, the plan an earlier dry run wrote.`;
+}
+
+/**
+ * The sentence that says clean removed the plan files an earlier release left (ADR-0030,
+ * Decision 9), for the `--json` message.
+ *
+ * @param {boolean} dryRun
+ * @param {string[]} paths
+ */
+export function cleanOldPlanLine(dryRun, paths) {
+  return `${tense(dryRun, "Would remove", "Removed")} ${paths.join(" and ")}, left from the apply plan of an earlier release.`;
+}
+
+/**
+ * The sentence that says clean removed what an interrupted eject staged, for the `--json` message.
+ *
+ * @param {boolean} dryRun
+ * @param {string[]} paths
+ */
+export function cleanEjectHolderLine(dryRun, paths) {
+  return `${tense(dryRun, "Would remove", "Removed")} ${paths.join(" and ")}, left by an interrupted eject.`;
 }
 
 /**

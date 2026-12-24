@@ -309,7 +309,7 @@ test("the agent bootstrap records the filters it adds, and leaves out one the pr
     "package.json": json({ name: "coderabbit-removed-filter-bootstrap" }),
     [CONFIG]: PROJECT_CONFIG,
   });
-  const bootstrap = ["--init", "--mcp-harness", "skip", "--agents-md", "fallback"];
+  const bootstrap = ["--init", "--mcp-harness", "skip"];
   await succeed(fixture.root, bootstrap);
   assert.deepEqual((await readState(fixture.root)).codeRabbitFilters, {
     added: ADDED,

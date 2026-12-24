@@ -1,6 +1,6 @@
-// #1112 (ADR-0020, Decisions 4 and 5): the phase line each artifact command starts with, the notes
-// about the `ejected` marker, the phase report's other lines, and artifacts doctor's verdict. These
-// tests build the phase function's result by hand, so each rule of the wording has a test.
+// #1112 (ADR-0020, Decisions 4 and 5): the phase line each artifact command starts with, the phase
+// report's other lines, and artifacts doctor's verdict. These tests build the phase function's
+// result by hand, so each rule of the wording has a test.
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -9,7 +9,7 @@ import {
   formatArtifactStatus,
   formatPhaseReport,
 } from "../src/artifact-status-report.js";
-import { phaseLine, phaseNotes } from "../src/phase-lines.js";
+import { phaseLine } from "../src/phase-lines.js";
 
 const recipe = { packageManager: "pnpm" };
 const CONFIG = "config/calavera.json";
@@ -30,7 +30,6 @@ function phaseResult(fields) {
     formatterFailures: [],
     managedFilePlanProblem: null,
     wiringFindings: [],
-    marker: { status: "absent" },
     records: {
       recipe: true,
       state: true,
@@ -52,7 +51,6 @@ test("each phase has the doctors' level in artifacts doctor and is a note in art
   const levels = {
     "pending-transaction": "error",
     unmanaged: "error",
-    ejected: "error",
     bootstrapped: "warn",
     composed: "warn",
     applied: "info",
@@ -70,14 +68,6 @@ test("each phase line names its remedy with the recipe's runner and config path"
   assert.equal(
     line({ phase: "unmanaged" }).message,
     `No recipe, state, or lock exists here, so Calavera does not manage this project. Pass --config <path> when the recipe is saved elsewhere, or run ${RUN} init ${FLAGS} to start.`,
-  );
-  assert.equal(
-    line({ phase: "ejected" }).message,
-    `eject removed Calavera's records from this project, so there is nothing for a doctor to check. Remove the doctor step that still runs, or run ${RUN} init ${FLAGS} to manage the project again.`,
-  );
-  assert.equal(
-    line({ phase: "ejected", marker: { status: "edited" } }).message,
-    `${line({ phase: "ejected" }).message} The ejected block in .gitignore holds lines other than its comment, and apply and eject stop on it, so move your own lines out of the block.`,
   );
   assert.equal(
     line({ phase: "bootstrapped" }).message,
@@ -235,27 +225,6 @@ test("the read-only report says when a managed file was not checked, and only th
   assert.equal(line(notChecked, "artifacts status").message, "The phase is applied.");
 });
 
-test("the marker notes name an edited block outside ejected, and a broken or unreadable marker", () => {
-  const notes = (/** @type {Record<string, unknown>} */ fields) => phaseNotes(phaseResult(fields));
-  assert.deepEqual(notes({ marker: { status: "absent" } }), []);
-  assert.deepEqual(notes({ marker: { status: "complete" } }), []);
-  assert.deepEqual(notes({ marker: null }), []);
-  // In ejected, the phase line names the edit itself.
-  assert.deepEqual(notes({ phase: "ejected", marker: { status: "edited" } }), []);
-  assert.deepEqual(notes({ phase: "composed", marker: { status: "edited" } }), [
-    "The ejected block in .gitignore holds lines other than its comment, so the next apply stops on it. Move your own lines out of the block.",
-  ]);
-  assert.deepEqual(notes({ marker: { status: "broken" } }), [
-    "A marker of the ejected block in .gitignore was changed or is unpaired, so apply and eject stop on it. Restore the marker lines, or remove them.",
-  ]);
-  assert.deepEqual(notes({ marker: { status: "unreadable", code: "EISDIR" } }), [
-    ".gitignore cannot be read (EISDIR), so Calavera cannot tell whether eject left its marker there.",
-  ]);
-  assert.deepEqual(notes({ marker: { status: "unreadable", code: null } }), [
-    ".gitignore cannot be read (an error without a code), so Calavera cannot tell whether eject left its marker there.",
-  ]);
-});
-
 /**
  * A report with every field the phase report and the verdict read.
  *
@@ -269,7 +238,6 @@ function report(fields) {
       artifacts: [],
       phase: "applied",
       phaseLine: { level: "info", message: "The phase is applied." },
-      phaseNotes: [],
       formatterFailures: [],
       managedFilePlanProblem: null,
       cacheBlockProblem: null,
@@ -278,21 +246,18 @@ function report(fields) {
   );
 }
 
-test("the phase report prints the line, the notes, and the managed-file check at each command's level", () => {
+test("the phase report prints the line and the managed-file check at each command's level", () => {
   const fields = {
-    phaseNotes: ["note"],
     formatterFailures: [{ path: "knip.json", kind: "failed", reason: "formatter failed" }],
     managedFilePlanProblem: "plan problem",
   };
   assert.deepEqual(formatPhaseReport(report(fields)), [
     { level: "info", message: "The phase is applied." },
-    { level: "info", message: "note" },
     { level: "error", message: "formatter failed" },
     { level: "error", message: "plan problem" },
   ]);
   assert.deepEqual(formatPhaseReport(report({ ...fields, command: "artifacts status" })), [
     { level: "info", message: "The phase is applied." },
-    { level: "info", message: "note" },
     { level: "info", message: "formatter failed" },
     { level: "info", message: "plan problem" },
   ]);

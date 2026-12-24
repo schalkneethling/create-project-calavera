@@ -231,8 +231,8 @@ function pathKey(path) {
  * to or through another of `files`, to where another one of them leads, or into one of
  * `replacedFolders`, which the run removes and creates again. Every other write leaves the paths
  * that the chain passes as they were. The same applies to a link among `readFiles`, files whose
- * text decides which files the run writes, such as AGENTS.md when the guidance goes to the
- * fallback, so a write cannot change that text partway through the run either. Such a link may
+ * text decides what the run writes, such as an AGENTS.md that already holds
+ * the Calavera section, so a write cannot change that text partway through the run either. Such a link may
  * lead outside the project, because nothing is written through it.
  *
  * @param {string[]} files Project paths of the files the command writes.

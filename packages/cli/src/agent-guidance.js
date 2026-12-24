@@ -5,6 +5,7 @@
 // src/utils/earlier-guidance.js under the release that writes it (#830).
 import packageJson from "../package.json" with { type: "json" };
 import {
+  AGENT_BOOTSTRAP_CALAVERA_FILE,
   AGENT_BOOTSTRAP_MARKER,
   AGENT_BOOTSTRAP_MCP_FILE,
   AGENT_BOOTSTRAP_SECTION_END,
@@ -55,7 +56,7 @@ function createAgentBootstrapGuidanceBody() {
 - Compose recipes with \`compose_recipe\`, validate them with \`validate_recipe\`, and explain the selected integrations with \`explain_recipe\`.
 - Always present \`dry_run_apply\` output to the user before changing files.
 - Call \`apply_recipe\` only after the user explicitly approves the dry-run result.
-- When the recipe selects an artifact, \`dry_run_apply\` writes only \`.calavera/apply-plan.json\`, which records the artifact versions \`apply_recipe\` installs. When \`apply_recipe\` stops on that plan, because the recipe or the artifact lock changed, run \`dry_run_apply\` again and ask the user to approve the new result before retrying.
+- When the recipe selects an artifact, \`dry_run_apply\` writes only in \`.calavera/tmp/\`, where \`apply-plan.json\` records the artifact versions \`apply_recipe\` installs. When \`apply_recipe\` stops on that plan, because the recipe or the artifact lock changed, run \`dry_run_apply\` again and ask the user to approve the new result before retrying.
 - If the MCP transport closes or reports \`-32000\` during or immediately after \`apply_recipe\`, treat the outcome as unknown instead of failed. Inspect \`calavera.config.json\`, \`.calavera/state.json\`, generated files, and package metadata before retrying the apply.
 - Treat files listed by \`dry_run_apply\` as Calavera-managed outputs. Do not hand-write or edit them; let \`apply_recipe\` or \`create-project-calavera apply\` create them after approval.
 - Use AskUserTool or the agent client's equivalent when available for profile choices, conflict decisions, and apply approval.
@@ -64,7 +65,8 @@ MCP setup notes live in \`${AGENT_BOOTSTRAP_MCP_FILE}\`.
 `;
 }
 
-// A blank line separates each marker from the guidance, because Markdown formatters such as Oxfmt
+/** The text of `CALAVERA.md`. */
+// A blank line separates the marker from the guidance, because Markdown formatters such as Oxfmt
 // add one between an HTML comment and the heading that follows it (#669).
 export function createAgentBootstrapGuidance() {
   return `${AGENT_BOOTSTRAP_MARKER}
@@ -72,10 +74,27 @@ export function createAgentBootstrapGuidance() {
 ${createAgentBootstrapGuidanceBody()}`;
 }
 
+/**
+ * The section that releases before ADR-0034 appended to an existing `AGENTS.md`, with today's
+ * guidance. A project's formatter may have rewritten it, so the release table cannot know it.
+ */
+export function createEarlierAgentBootstrapGuidanceSection() {
+  return `${AGENT_BOOTSTRAP_SECTION_START}
+
+${createAgentBootstrapGuidanceBody()}
+${AGENT_BOOTSTRAP_SECTION_END}
+`;
+}
+
+/**
+ * The one section Calavera writes into `AGENTS.md` (ADR-0034, Decision 1). Nothing follows the
+ * path, because an agent that reads `@path` imports, such as Claude Code, takes every character up
+ * to the next white space as part of it.
+ */
 export function createAgentBootstrapGuidanceSection() {
   return `${AGENT_BOOTSTRAP_SECTION_START}
 
-${createAgentBootstrapGuidanceBody().trimEnd()}
+When you work with Calavera, read this file: @${AGENT_BOOTSTRAP_CALAVERA_FILE}
 
 ${AGENT_BOOTSTRAP_SECTION_END}
 `;
@@ -198,7 +217,7 @@ If a Bun-based MCP launch fails before Calavera starts with
 \`error: bun is unable to write files to tempdir: PermissionDenied\`, configure
 the MCP host to give that server a writable temp directory. Set \`TMPDIR\` to an
 absolute path that exists and is writable by the MCP host process, such as an
-absolute path to a project-local \`.calavera/tmp\` directory.
+absolute path to a project-local \`.calavera/bun-tmp\` directory.
 
 If Bun can write temp files but cannot populate its package cache, also set
 \`BUN_INSTALL_CACHE_DIR\` to an absolute writable directory, such as an absolute
@@ -227,8 +246,8 @@ including the command each \`package.json\` script in \`scriptChanges\` will run
 and, for a changed or renamed script, the command it replaces, and each script in
 \`keptScripts\` that Calavera keeps as the user's own, with the command that
 hands it back, then wait for explicit approval before calling \`apply_recipe\`. When the recipe selects an
-artifact, the dry run writes only \`.calavera/apply-plan.json\`, which records the
-artifact versions \`apply_recipe\` installs. When \`apply_recipe\` stops on that
+artifact, the dry run writes only in \`.calavera/tmp/\`, where \`apply-plan.json\`
+records the artifact versions \`apply_recipe\` installs. When \`apply_recipe\` stops on that
 plan, because the recipe or the artifact lock changed, run \`dry_run_apply\` again
 and ask the user to approve the new result before retrying.
 

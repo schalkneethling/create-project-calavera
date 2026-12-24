@@ -6,7 +6,7 @@
 // which must pass the #918 rehearsal's listing check, as `clean`'s does (#331).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
+import fsPromises, {
   chmod,
   lstat,
   mkdir,
@@ -15,6 +15,7 @@ import {
   realpath,
   writeFile,
 } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -128,6 +129,7 @@ const INIT_FOOTPRINT = [
   ".agents/skills/calavera",
   ".coderabbit.yaml",
   "AGENTS.md",
+  "CALAVERA.md",
   "calavera.config.json",
 ];
 
@@ -212,7 +214,10 @@ test("an interactive run marks each item, shows notes and reports, and removes e
     await writeFile(".agents/skills/calavera/SKILL.md", "# Edited\n");
     const mcp = JSON.parse(await readFile(".mcp.json", "utf8"));
     await writeFile(".mcp.json", `${JSON.stringify({ ...mcp, other: { a: 1 } })}\n`);
-    await writeFile("AGENTS.calavera.md", `${await readFile("AGENTS.md", "utf8")}\nMy own line.\n`);
+    await writeFile(
+      "AGENTS.calavera.md",
+      `${await readFile("CALAVERA.md", "utf8")}\nMy own line.\n`,
+    );
 
     const { result, shown, asked } = await ejectInteractively([], true);
     assert.equal(asked.length, 1);
@@ -241,7 +246,7 @@ test("an interactive run marks each item, shows notes and reports, and removes e
 test("an interactive run that keeps and reports guidance shows each report", async () => {
   await inProject(async () => {
     await writeFile("AGENTS.md", "# Mine\n");
-    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm", agentsMd: "append" });
+    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm" });
     const text = await readFile("AGENTS.md", "utf8");
     await writeFile(
       "AGENTS.md",
@@ -523,6 +528,7 @@ test("footprintIn names every kind of footprint item in another directory", asyn
       ".agents/skills/calavera",
       ".coderabbit.yaml",
       "AGENTS.md",
+      "CALAVERA.md",
       "AGENTS.calavera.md",
       ".agents/calavera/mcp.md",
       ".mcp.json",
@@ -709,11 +715,11 @@ test("the headline counts what a run removes and what --yes leaves", async () =>
     const count = dryRun.items.length;
     assert.equal(
       dryRun.message,
-      `Dry run complete. Nothing was changed. eject would remove ${count} items and then add the block that marks the project as ejected; --yes would leave 1 item for an interactive approval.`,
+      `Dry run complete. Nothing was changed. eject would remove ${count} items; --yes would leave 1 item for an interactive approval.`,
     );
     const { asked, result: cancelled } = await ejectInteractively([], false);
     assert.deepEqual(asked, [
-      `Remove the ${count} items listed above, including any marked edited, and add the block that marks the project as ejected?`,
+      `Remove the ${count} items listed above, including any marked edited?`,
     ]);
     assert.equal(cancelled.message, "eject cancelled. Nothing was changed.");
 
@@ -723,7 +729,7 @@ test("the headline counts what a run removes and what --yes leaves", async () =>
     const edited = await eject(["--dry-run"]);
     assert.equal(
       edited.message,
-      `Dry run complete. Nothing was changed. eject would remove ${count} items and then add the block that marks the project as ejected; --yes would leave 2 items for an interactive approval, and would keep 1 record that the items it leaves need.`,
+      `Dry run complete. Nothing was changed. eject would remove ${count} items; --yes would leave 2 items for an interactive approval, and would keep 1 record that the items it leaves need.`,
     );
     assert.match(
       human(edited),
@@ -751,13 +757,10 @@ test("a dry run with nothing --yes would leave says only what it would remove", 
     const result = await eject(["--dry-run"]);
     assert.equal(
       result.message,
-      `Dry run complete. Nothing was changed. eject would remove ${result.items.length} items and then add the block that marks the project as ejected.`,
+      `Dry run complete. Nothing was changed. eject would remove ${result.items.length} items.`,
     );
     const yes = await eject(["--yes"]);
-    assert.equal(
-      yes.message,
-      `Removed ${yes.items.length} items and added the block that marks the project as ejected.`,
-    );
+    assert.equal(yes.message, `Removed ${yes.items.length} items.`);
   });
 });
 
@@ -840,7 +843,7 @@ test("a failed removal skips the items that depend on it and counts both", async
       assert.equal(result.status, "failed");
       assert.equal(
         result.message,
-        `Removed ${removed} items. 3 items could not be removed, and eject could not add the ejected block; each one says why below. Fix the cause, then run eject again.`,
+        `Removed ${removed} items. 3 items could not be removed; each one says why below. Fix the cause, then run eject again.`,
       );
     } finally {
       await chmod(".calavera", 0o755);
@@ -989,7 +992,7 @@ test("after an approved run, the summary lists each removed item without its tex
   });
 });
 
-test("after --init and apply, an approved eject leaves no footprint and changes nothing but the ejected block", async () => {
+test("after --init and apply, an approved eject leaves no footprint and changes nothing outside it", async () => {
   await inProject(
     async (root) => {
       for (const args of [
@@ -1005,7 +1008,7 @@ test("after --init and apply, an approved eject leaves no footprint and changes 
       // Every file outside the footprint, managed files and package.json included, which the
       // generated scripts and vp check read.
       const footprint =
-        /^\.\/(?:\.calavera|\.agents\/skills\/calavera|AGENTS\.md|\.coderabbit\.yaml|calavera\.config\.json|\.mcp\.json)/;
+        /^\.\/(?:\.calavera|\.agents\/skills\/calavera|AGENTS\.md|CALAVERA\.md|\.coderabbit\.yaml|calavera\.config\.json|\.mcp\.json)/;
       const outside = async () =>
         Object.fromEntries(
           Object.entries(await snapshotDirectory(".")).filter(
@@ -1014,20 +1017,10 @@ test("after --init and apply, an approved eject leaves no footprint and changes 
         );
       const before = await outside();
       assert.ok(Object.keys(before).includes(".editorconfig"));
-      // This recipe adds no .gitignore lines, so eject creates the file for its block.
-      assert.equal(await exists(".gitignore"), false);
 
       const { result } = await ejectInteractively([], true);
       assert.equal(result.status, "ejected");
-      // ADR-0017, Amendment 5: the one change outside the footprint is the ejected block, in the
-      // .gitignore eject creates for it.
-      const { ".gitignore": _gitignore, ...rest } = await outside();
-      const { ".gitignore": _before, ...restBefore } = before;
-      assert.deepEqual(rest, restBefore);
-      assert.equal(
-        await readFile(".gitignore", "utf8"),
-        `# calavera:ejected:start\n# create-project-calavera eject removed Calavera's records from this project.\n# calavera:ejected:end\n`,
-      );
+      assert.deepEqual(await outside(), before);
       for (const path of INIT_FOOTPRINT) assert.equal(await exists(path), false, `${path} is gone`);
       assert.deepEqual(JSON.parse(await readFile(".mcp.json", "utf8")), {});
       assert.equal((await eject(["--dry-run"])).status, "nothing-to-do");
@@ -1195,7 +1188,7 @@ test("an MCP harness edit shows only the lines around Calavera's text, with valu
 test("an AGENTS.md with a section to remove and a bare marker prints once, with the report under it", async () => {
   await inProject(async () => {
     await writeFile("AGENTS.md", "# Mine\n");
-    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm", agentsMd: "append" });
+    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm" });
     // A hand merge above the section, which the bootstrap would not append to.
     const withSection = await readFile("AGENTS.md", "utf8");
     await writeFile(
@@ -1691,3 +1684,111 @@ for (const { name, secret, stops, cause, write: writeLeak } of ERROR_AND_REPORT_
     });
   });
 }
+
+test("a second --yes lists exactly what the first left, and changes nothing", async () => {
+  await inProject(async () => {
+    await initProject();
+    const first = await eject(["--yes"]);
+    const left = first.items.filter(({ outcome }) => outcome === "left");
+    assert.deepEqual(
+      left.map(({ path }) => path),
+      ["calavera.config.json"],
+    );
+    const before = await snapshotDirectory(".");
+    const second = await eject(["--yes"]);
+    assert.deepEqual(second.items, left);
+    assert.deepEqual(await snapshotDirectory("."), before);
+  });
+});
+
+// Before #1601 this C8 test (ADR-0024, Decision 8, Group 3) used the `ejected` block, which apply no
+// longer reads. The artifact-cache block guards the same property (ADR-0032).
+test("an edited block or a broken marker stops apply before it writes anything", async () => {
+  const start = "# calavera:artifact-cache:start";
+  const end = "# calavera:artifact-cache:end";
+  for (const { gitignore, problem } of [
+    {
+      gitignore: `node_modules/\n${start}\n.calavera/cache/\nmine/\n${end}\n`,
+      problem: /\.gitignore: the Calavera block for artifact-cache /,
+    },
+    {
+      gitignore: `node_modules/\n${start}\n.calavera/cache/\n`,
+      problem: /\.gitignore: [^\n]*artifact-cache/,
+    },
+  ]) {
+    await inProject(async (root) => {
+      const init = runWithoutTerminal(root, ["init", "--yes"]);
+      assert.equal(init.status, 0, init.stderr);
+      // The cache folder makes apply declare the block.
+      await write(".calavera/cache/npm/index", "x\n");
+      await writeFile(".gitignore", gitignore);
+      const before = await snapshotDirectory(".");
+      for (const args of [
+        ["apply", "--dry-run", "--no-install"],
+        ["apply", "--yes", "--no-install"],
+      ]) {
+        const run = runWithoutTerminal(root, args);
+        const output = `${run.stdout}\n${run.stderr}`;
+        assert.equal(run.status, 1, output);
+        assert.match(output, /Calavera stopped before writing anything/);
+        assert.match(output, problem);
+      }
+      assert.deepEqual(await snapshotDirectory("."), before);
+    });
+  }
+});
+
+/** @param {import("../src/index.js").EjectResult} result */
+function assertCountsWhatItLists(result) {
+  const listed = result.items.filter(
+    ({ outcome }) => outcome === "failed" || outcome === "skipped",
+  );
+  assert.match(result.message, new RegExp(`\\b${listed.length} items? could not be removed`));
+  const transient = result.items.filter(({ path }) => path === ".calavera/tmp");
+  assert.deepEqual(
+    transient.map(({ outcome }) => outcome),
+    ["failed"],
+  );
+}
+
+test("eject lists an unreadable .calavera/tmp it could not remove once", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    t.skip("needs POSIX modes");
+    return;
+  }
+  await inProject(async () => {
+    await initProject();
+    await write(".calavera/packages/skill-project-goal/0.1.0/SKILL.md", "# Goal\n");
+    await write(".calavera/tmp/notes.md", "mine\n");
+    await chmod(".calavera/tmp", 0o333);
+    try {
+      const { result } = await ejectInteractively([], true);
+
+      assertCountsWhatItLists(result);
+    } finally {
+      await chmod(".calavera/tmp", 0o755);
+    }
+  });
+});
+
+test("eject lists a .calavera/tmp it created to stage a folder and could not remove", async (t) => {
+  await inProject(async () => {
+    await initProject();
+    await write(".calavera/packages/skill-project-goal/0.1.0/SKILL.md", "# Goal\n");
+    const rmdir = fsPromises.rmdir;
+    t.mock.method(fsPromises, "rmdir", (/** @type {any[]} */ ...args) =>
+      args[0] === ".calavera/tmp"
+        ? Promise.reject(Object.assign(new Error("EPERM: not permitted"), { code: "EPERM" }))
+        : rmdir(args[0]),
+    );
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+
+    const { result } = await ejectInteractively([], true);
+
+    assertCountsWhatItLists(result);
+  });
+});

@@ -23,7 +23,6 @@ import {
   TRANSACTION_PATH,
 } from "./artifact-lifecycle.js";
 import { artifactWiringFindings, installedSkillDirectory } from "./ai/artifact-wiring.js";
-import { readEjectedMarker } from "./ejected-marker.js";
 import { classifyManagedFiles, DRIFTED_FILE_CONDITIONS } from "./phase-managed-files.js";
 import { compareUnrecordedOutputs } from "./phase-unrecorded-files.js";
 import { optionalStringArray, stateShowsEarlierApply } from "./state.js";
@@ -32,7 +31,6 @@ import { isPlainObject } from "./utils/guards.js";
 
 /**
  * @typedef {import("./artifact-lifecycle.js").ArtifactLockEntry} ArtifactLockEntry
- * @typedef {import("./ejected-marker.js").EjectedMarker} EjectedMarker
  * @typedef {import("./phase-managed-files.js").ClassifiedManagedFile} ClassifiedManagedFile
  * @typedef {import("./phase-managed-files.js").FormatterFailureFinding} FormatterFailureFinding
  *
@@ -46,7 +44,7 @@ import { isPlainObject } from "./utils/guards.js";
  * @property {string} reason Names the file, the artifact, and the kind of problem, and quotes no
  *   marker line and nothing the state records (#1112).
  *
- * @typedef {"pending-transaction" | "unmanaged" | "ejected" | "bootstrapped" | "composed" | "applied" | "drifted" | "incomplete"} ProjectPhase
+ * @typedef {"pending-transaction" | "unmanaged" | "bootstrapped" | "composed" | "applied" | "drifted" | "incomplete"} ProjectPhase
  * @typedef {"pending" | "current" | "missing" | "unreadable" | "edited" | "unrecorded"} ArtifactConditionName
  * @typedef {{ name: ArtifactConditionName, reason: string }} Condition
  *
@@ -92,7 +90,6 @@ import { isPlainObject } from "./utils/guards.js";
  * @property {string | null} managedFilePlanProblem Why the managed files could not be planned.
  * @property {PhaseWiringFinding[]} wiringFindings Empty without a recipe and while a transaction
  *   is pending.
- * @property {EjectedMarker | null} marker Null while a transaction is pending.
  * @property {ProjectRecords | null} records Null while a transaction is pending.
  * @property {string[] | null} rollbackFiles While a transaction is pending, the project paths the
  *   rollback would restore or remove, or null when the journal cannot be read. Null otherwise.
@@ -114,9 +111,8 @@ const ARTIFACT_TYPES = new Set(["skill", "hook", "agent"]);
  *
  * A recipe, state, or lock that cannot be read, parsed, or that fails its shape check stops the
  * function with the reader's error (Decision 7, with the #1213 correction to Amendment 1). Nothing
- * else does. A `.gitignore` that cannot be read makes the marker read as `unreadable`, which counts
- * as no marker, and an artifact output that cannot be hashed gives that artifact the `unreadable`
- * condition while every other artifact is still classified.
+ * else does. An artifact output that cannot be hashed gives that artifact the `unreadable` condition
+ * while every other artifact is still classified.
  *
  * The phase reads the artifacts, the managed files, and the wiring the records name; each counts
  * toward `drifted` after `apply`. With a recipe, it loads the project's formatter as apply does,
@@ -145,7 +141,6 @@ export async function deriveProjectPhase({
       formatterFailures: [],
       managedFilePlanProblem: null,
       wiringFindings: [],
-      marker: null,
       records: null,
       rollbackFiles: await pendingRollbackFiles(),
     };
@@ -157,7 +152,6 @@ export async function deriveProjectPhase({
   const stateFound = await fileExists(STATE_PATH);
   const state = await readState();
   const lock = await readLock();
-  const marker = await readEjectedMarker();
   const baseSkillRecorded = state.aiArtifacts.some(({ path }) => path === BASE_SKILL_PATH);
 
   /** @type {ProjectRecords} */
@@ -232,13 +226,12 @@ export async function deriveProjectPhase({
   const wiringDrifted = wiringFindings.some(({ selected }) => selected);
 
   return {
-    phase: phaseFromRecords(records, marker, artifacts, fileDrifted || wiringDrifted),
+    phase: phaseFromRecords(records, artifacts, fileDrifted || wiringDrifted),
     artifacts,
     managedFiles,
     formatterFailures,
     managedFilePlanProblem: planProblem,
     wiringFindings,
-    marker,
     records,
     rollbackFiles: null,
   };
@@ -345,17 +338,13 @@ function readRecipeSelections(config, recipe) {
  * The phase tree of ADR-0020, Decision 2, checked in order, stopping at the first phase that fits.
  *
  * @param {ProjectRecords} records
- * @param {EjectedMarker} marker
  * @param {ClassifiedArtifact[]} artifacts
  * @param {boolean} othersDrifted A recorded managed file or a selected artifact's wiring drifted.
  * @returns {ProjectPhase}
  */
-function phaseFromRecords(records, marker, artifacts, othersDrifted) {
+function phaseFromRecords(records, artifacts, othersDrifted) {
   if (!records.recipe) {
-    if (!records.state && records.lockEntries === 0) {
-      // Any block with paired markers is the marker, edited or not; a broken marker is none.
-      return marker.status === "complete" || marker.status === "edited" ? "ejected" : "unmanaged";
-    }
+    if (!records.state && records.lockEntries === 0) return "unmanaged";
     // The base skill is present only when the state records it, so a state file exists here.
     if (!records.profile && records.lockEntries === 0 && records.baseSkillPresent) {
       return "bootstrapped";

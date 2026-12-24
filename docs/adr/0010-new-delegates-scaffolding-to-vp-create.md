@@ -112,6 +112,8 @@ After a successful scaffold, `--new` continues in the same process into exactly 
 
 Continuing in the same process is chosen because the hand-off between the two commands is the friction #442 exists to remove, and printing a second command to run would keep it. It adds no new write path: the bootstrap is the same CLI code under the same prompts, and its existing handling of an `AGENTS.md` that is already present covers the `AGENTS.md` or `CLAUDE.md` that `vp create --agent` can write. When the bootstrap fails after a successful scaffold, the scaffold stays, and the error names the `--init` command to run in the scaffolded directory.
 
+> **Note (2026-12-23, #1603):** The bootstrap no longer chooses between forms of guidance. It writes `CALAVERA.md` and adds one marked section to `AGENTS.md` that points to it, whether the scaffold has an `AGENTS.md` or not, and it asks nothing about guidance. ADR-0034 records the rule.
+
 `--new` is a CLI option only. It adds no MCP tool, and the MCP tool list in Section 2 of the brief is unchanged, because there is no project root for a project-local MCP server to run from before the scaffold exists, and because only the CLI writes into projects.
 
 ## Amendment: `create-vite-plus` for the npm and Bun Runners

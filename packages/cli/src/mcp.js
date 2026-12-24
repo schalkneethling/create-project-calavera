@@ -87,8 +87,8 @@ const toolAnnotations = {
     idempotentHint: true,
     openWorldHint: false,
   },
-  // ADR-0024, Decision 6 (owner decision of 2026-12-01 on #613): the dry run writes one file, the
-  // apply plan, when the recipe selects an artifact, and replaces it, so it is not read-only and
+  // ADR-0024, Decision 6 (owner decision of 2026-12-01 on #613): the dry run writes the apply
+  // plan, and its folder's .gitignore, when the recipe selects an artifact, and replaces the plan, so it is not read-only and
   // not idempotent, but it destroys nothing. It resolves unlocked artifacts from the registry.
   dryRun: {
     readOnlyHint: false,
@@ -224,7 +224,7 @@ const toolConfigs = {
           .string()
           .optional()
           .describe(
-            "The absolute path of .calavera/apply-plan.json, the one file the dry run wrote, which records the artifact versions apply_recipe installs; present only when the recipe selects an artifact.",
+            "The absolute path of .calavera/tmp/apply-plan.json, the plan the dry run wrote, which records the artifact versions apply_recipe installs; present only when the recipe selects an artifact.",
           ),
       }),
     }),
@@ -439,7 +439,7 @@ async function dryRunApplyTool(args, artifactServices) {
     approvalBoundary:
       result.planPath === undefined
         ? "Review this dry-run result with the user before calling apply_recipe. No files were changed."
-        : `Review this dry-run result with the user before calling apply_recipe. The dry run wrote only ${result.planPath}, which records the artifact versions it resolved. apply_recipe installs exactly the artifact versions the last dry run recorded, which are this result's unless a later dry run replaced the plan, or stops and asks for a new dry run when the recipe or the artifact lock changed since then.`,
+        : `Review this dry-run result with the user before calling apply_recipe. The dry run wrote only ${result.planPath}, which records the artifact versions it resolved, and the .gitignore that keeps its folder out of Git. apply_recipe installs exactly the artifact versions the last dry run recorded, which are this result's unless a later dry run replaced the plan, or stops and asks for a new dry run when the recipe or the artifact lock changed since then.`,
     result,
   };
 }

@@ -18,7 +18,7 @@ Feature: Add integrations to a project that already uses Calavera
     Scenario: The apply plan covers the added ids
       Given the recipe selects an AI artifact
       When "apply --tool knip --dry-run" runs
-      Then the only file written is .calavera/apply-plan.json
+      Then the only files written are .calavera/tmp/apply-plan.json and its folder's .gitignore
       And its recipeHash is the hash of the recipe with knip added
       When "apply" runs without --tool, or with another --tool list
       Then apply stops, names different --tool flags among the possible causes, and names the dry run with this run's flags

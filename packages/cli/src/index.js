@@ -63,7 +63,8 @@ import {
 import {
   APPLY_PLAN_PATH,
   deleteApplyPlan,
-  isTemporaryPlanName,
+  oldPlanPaths,
+  removeOldPlanFiles,
   lockHash,
   APPLY_PLAN_SCHEMA_VERSION,
   plannedArtifacts,
@@ -72,6 +73,12 @@ import {
   recipeHash,
   writeApplyPlan,
 } from "./apply-plan.js";
+import {
+  TRANSIENT_ROOT,
+  hasTransientFolder,
+  ejectHolderPaths,
+  namesUnder,
+} from "./transient-folder.js";
 import { doctorReportLines, phaseIssues } from "./doctor-report.js";
 import { unrecordedFileEntries } from "./phase-lines.js";
 import { deriveProjectPhase } from "./project-phase.js";
@@ -82,7 +89,13 @@ import {
   ignoreChangeLine,
   VP_RUNNER_NOTE_PREFIX,
 } from "./apply-summary.js";
-import { cleanHeadline, cleanPlanLine, cleanSummaryLines } from "./clean-summary.js";
+import {
+  cleanHeadline,
+  cleanEjectHolderLine,
+  cleanOldPlanLine,
+  cleanPlanLine,
+  cleanSummaryLines,
+} from "./clean-summary.js";
 import {
   assertEjectConfig,
   executeEject,
@@ -106,17 +119,18 @@ import {
   formatTemporaryFolderLeftovers,
 } from "./artifact-status-report.js";
 import {
+  AGENT_BOOTSTRAP_CALAVERA_FILE,
   AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE,
   AGENT_BOOTSTRAP_GUIDANCE_FILE,
   AGENT_BOOTSTRAP_MARKER,
   AGENT_BOOTSTRAP_MCP_FILE,
-  AGENT_BOOTSTRAP_SECTION_END,
-  AGENT_BOOTSTRAP_SECTION_START,
+  AGENT_BOOTSTRAP_SECTION_BLOCK,
 } from "./agent-bootstrap-files.js";
 import {
   AGENT_BOOTSTRAP_NEXT_PROMPT,
   createAgentBootstrapGuidance,
   createAgentBootstrapGuidanceSection,
+  createEarlierAgentBootstrapGuidanceSection,
   createAgentBootstrapMcpInstructions,
 } from "./agent-guidance.js";
 import {
@@ -143,7 +157,6 @@ import {
   wiringFilesThatMention,
   writeArtifactWiring,
 } from "./ai/artifact-wiring.js";
-import { EJECTED_BLOCK, EJECTED_LINES } from "./ejected-marker.js";
 import {
   declaredIgnoreLines,
   GITIGNORE_PATH,
@@ -230,8 +243,11 @@ import {
   optionalStringArray,
   stateShowsEarlierApply,
   withCodeRabbitFilters,
+  withCreatedAgentsFile,
   withPackageCopies,
 } from "./state.js";
+import { findMarkedBlock } from "./utils/marked-block.js";
+import { isUtf8Text } from "./utils/utf8-text.js";
 import { planStagingLeftovers, removeStagingLeftovers } from "./staging-leftovers.js";
 import {
   classifyPackageScripts,
@@ -332,9 +348,8 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {ArtifactLockEntry[]} [approvedArtifacts] Artifacts a dry run reported it would lock; apply installs them at exactly those versions, and refuses one the registry serves with another integrity (#1364).
  * @property {PackageCopyWrite[]} [approvedPackageCopies] The package copies a dry run reported it would write, as `init --apply` passes them in memory instead of through a plan (ADR-0024, Decision 2); apply stops before writing anything when a copy it would write has another hash (ADR-0029, Decision 6).
  * @property {string} [approvalDryRun] The dry-run command that a refusal of an approved artifact version, or of the apply plan, tells the person to run again.
- * @property {boolean} [applyPlan] Turns the apply plan on (ADR-0024): a dry run of a recipe that selects an artifact writes `.calavera/apply-plan.json`, and an apply reads, checks, installs from, and deletes it. Only `apply`, `update`, `dry_run_apply`, and `apply_recipe` pass it, and the apply-at-ancestor branch passes it on.
+ * @property {boolean} [applyPlan] Turns the apply plan on (ADR-0024): a dry run of a recipe that selects an artifact writes `.calavera/tmp/apply-plan.json`, and an apply reads, checks, installs from, and deletes it. Only `apply`, `update`, `dry_run_apply`, and `apply_recipe` pass it, and the apply-at-ancestor branch passes it on.
  * @property {PackageManager} [packageManager]
- * @property {"append" | "fallback"} [agentsMd]
  * @property {McpHarness} [mcpHarness]
  * @property {string} [profile]
  * @property {string[]} integrations
@@ -561,16 +576,8 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  *   What `eject` reports in `package.json` and never changes (ADR-0017, Decision 4).
  * @property {{ directory: string, paths: string[] }[]} elsewhere A footprint in another directory
  *   of the workspace, relative to this one, which `eject` names and does not remove (Decision 8).
- * @property {EjectedBlockResult} [ejectedBlock] The block that marks the project as ejected,
- *   when this run plans it (ADR-0017, Amendment 5).
  * @property {RolledBackTransaction} [rolledBackTransaction] Present when eject first rolled back an
  *   artifact transaction that an interrupted command left (#612), as apply reports it.
- *
- * @typedef {Pick<import("./eject.js").EjectedBlockPlan, "path" | "type" | "lines"> & { outcome: "planned" | "written" | "left" | "skipped" | "failed", error?: string }} EjectedBlockResult
- *   The `ejected` block and what this run did with it: `planned` before the removal, `written`,
- *   `left` when `--yes` left items for an interactive approval, `skipped` when a removal before it
- *   failed, and `failed` with the cause. `error` says why it was skipped or failed. The file's text
- *   and the check value stay internal.
  *
  * @typedef {object} EjectRuntime
  * @property {boolean} [interactive] Whether eject can ask for approval; `canPrompt` by default.
@@ -581,10 +588,16 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
 
 const COMPOSER_URL = "https://calavera.schalkneethling.com/";
 const STATE_FILE = ".calavera/state.json";
+const EJECT_HOLDER_REASON = "a package folder an interrupted eject moved out of the project";
+/** Why apply and `clean` delete a plan file at the path an earlier release used. */
+const OLD_PLAN_REASON = "a plan file an earlier release wrote, which Calavera no longer reads";
 // #1020: a manual MCP setup always writes, updates, or skips AGENT_BOOTSTRAP_MCP_FILE, so the Changes
 // group already names it. The note points there instead of naming the file a second time.
 const AGENT_BOOTSTRAP_MANUAL_MCP_SETUP =
   "Follow the MCP setup notes listed under Changes for manual setup.";
+// ADR-0030: guidance moves into CALAVERA.md, so it is taken from where it is only once that file
+// holds it.
+const AGENT_BOOTSTRAP_NO_DESTINATION = "Left, until the current guidance is in a file of its own.";
 export const AGENT_BOOTSTRAP_SKILL_RECIPE = {
   ai: [{ type: "skill", src: "skills/calavera" }],
 };
@@ -1477,7 +1490,6 @@ const cliParseOptions = {
   help: { type: "boolean", short: "h" },
   init: { type: "boolean" },
   json: { type: "boolean" },
-  "agents-md": { type: "string" },
   "mcp-harness": { type: "string" },
   "no-install": { type: "boolean" },
   yes: { type: "boolean" },
@@ -1625,7 +1637,6 @@ export function parseArgs(rawArgs) {
   });
   const profile = optionalStringValue(values.profile);
   const packageManager = optionalStringValue(values["package-manager"]);
-  const agentsMd = optionalStringValue(values["agents-md"]);
   const mcpHarness = optionalStringValue(values["mcp-harness"]);
   const artifactTag = optionalStringValue(values.tag) ?? "latest";
   assertKnownValue("tag", artifactTag, ["latest", "next"]);
@@ -1684,11 +1695,6 @@ export function parseArgs(rawArgs) {
 
   if (packageManager !== undefined) {
     parsed.packageManager = assertSupportedPackageManager(packageManager);
-  }
-
-  if (agentsMd !== undefined) {
-    assertKnownValue("agents-md", agentsMd, ["append", "fallback"]);
-    parsed.agentsMd = /** @type {"append" | "fallback"} */ (agentsMd);
   }
 
   if (mcpHarness !== undefined) {
@@ -3703,7 +3709,7 @@ async function planAndApplyRecipe(
   // well, before apply reads the state through it or writes anything. It comes after the manifest
   // choice, because apply-at-ancestor runs this function again in the ancestor's directory, and
   // before the artifact transaction lock below, which lies in `.calavera` too (#611).
-  await refuseLinkedArtifactFolders([dirname(STATE_FILE)]);
+  await refuseLinkedCalaveraFolders();
   // #1434 (follows from #1239 and #1193): apply writes the state file through a link there, so a
   // link that leads outside the project stops every run, a dry run as well, with the bootstrap's
   // check and message. A link whose target stays inside the project is followed.
@@ -3722,7 +3728,7 @@ async function planAndApplyRecipe(
   // so another Calavera command can neither roll back nor interleave with its artifact step. The
   // lock is taken here, after the manifest choice, because apply-at-ancestor applies, and takes
   // the lock, in another directory. A dry run writes no artifact, lock, or state, so it does not
-  // take the lock. Its one write, the apply plan (ADR-0024), is renamed into place in one step, and
+  // take the lock. What it writes, the apply plan (ADR-0024), is renamed into place in one step, and
   // an apply that runs meanwhile deletes the plan only while it holds the bytes the apply read.
   return applyOptions.dryRun ? applyHere() : withArtifactTransactionLock(applyHere);
 }
@@ -3945,9 +3951,9 @@ async function applyRecipeHere(
   // #838: the state apply writes last is formatted too, so a project whose formatter cannot load
   // stops here, with nothing written, even when no other file needs the formatter.
   await loadFormatter();
-  // ADR-0016: the integrations' .gitignore blocks, the block that keeps the artifact cache out
-  // of Git (#841), and the removal of the `ejected` block are planned before anything is
-  // written, so an edited block stops the dry run and apply alike. The person's lines are never rewritten.
+  // ADR-0016: the integrations' .gitignore blocks, and the block that keeps the artifact cache out
+  // of Git (#841), are planned before anything is written, so an edited block stops the dry run and
+  // apply alike. The person's lines are never rewritten.
   const gitignorePlan = planGitignoreBlocks({
     contents: (await fileExists(GITIGNORE_PATH))
       ? await readFile(GITIGNORE_PATH, "utf8")
@@ -3957,9 +3963,6 @@ async function applyRecipeHere(
       ...(await artifactCacheIgnoreLines(recipe)),
     ],
     records: previousState.gitignoreBlocks,
-    // ADR-0017, Amendment 5: a project apply writes into is managed again, so the block `eject`
-    // left goes, and an edited one stops apply here, before anything is written.
-    remove: [{ integration: EJECTED_BLOCK, lines: EJECTED_LINES }],
   });
   const ignoreChanges = [
     ...gitignorePlan.changes,
@@ -4187,6 +4190,12 @@ async function applyRecipeHere(
   // A temporary folder the plan could not remove is reported with the others (#1033).
   leftoverFailures.push(...stagingPlan.cleanupFailures);
   let stagingLeftovers = stagingPlan.items;
+  // ADR-0030, Decision 9: a plan an earlier release left is never read, only deleted, and the dry
+  // run lists what apply deletes.
+  let oldPlans = {
+    removed: await oldPlanPaths(),
+    leftovers: /** @type {TemporaryFolderLeftover[]} */ ([]),
+  };
   // #838: the state is formatted after the last planning step and before apply writes any project
   // file or artifact output. Two writes come earlier: the auto-install transaction, which formats
   // and commits its own records atomically, and, when init has just created package.json, the
@@ -4480,6 +4489,7 @@ async function applyRecipeHere(
     await writeFile(STATE_FILE, finalStateText);
     // Independent of every other write: a folder apply cannot remove is reported, not an error.
     stagingLeftovers = await removeStagingLeftovers(stagingPlan);
+    oldPlans = await removeOldPlanFiles(oldPlans.removed);
   }
 
   if (runPlan?.spawn && !applyOptions.dryRun) {
@@ -4598,7 +4608,16 @@ async function applyRecipeHere(
     integrations: integrations.map((integration) => integration.id),
     projectInspection,
     vitePlus: vitePlusReport(projectInspection.vitePlus),
-    changes: [...changes, ...aiChanges],
+    changes: [
+      ...changes,
+      ...aiChanges,
+      ...oldPlans.removed.map((path) => ({
+        type: "delete",
+        path,
+        ownership: /** @type {const} */ ("calavera"),
+        reason: OLD_PLAN_REASON,
+      })),
+    ],
     scriptChanges,
     keptScripts: classification.named,
     pointers: [
@@ -4622,7 +4641,11 @@ async function applyRecipeHere(
     stagingLeftovers,
     packageCopies: artifactPlan.copies.writes,
     uncheckedPackageFiles: artifactPlan.copies.unchecked,
-    temporaryFolderLeftovers: [...leftoverFolders, ...(planReport.leftovers ?? [])],
+    temporaryFolderLeftovers: [
+      ...leftoverFolders,
+      ...oldPlans.leftovers,
+      ...(planReport.leftovers ?? []),
+    ],
     recipe,
     ...(manifestDecision ? { manifestDecision } : {}),
     ...(planReport.planPath === undefined ? {} : { planPath: planReport.planPath }),
@@ -4948,7 +4971,7 @@ async function writeBootstrapTextFile(
   if (await fileExists(targetPath)) {
     const currentContents = await readBootstrapText(targetPath);
 
-    if (currentContents === contents) {
+    if (currentContents.replaceAll("\r\n", "\n") === contents.replaceAll("\r\n", "\n")) {
       changes.push({ type: "skip", path: targetPath, reason: "Already up to date." });
       return true;
     }
@@ -5018,42 +5041,6 @@ async function assertBootstrapDirectoryAvailable(path) {
 }
 
 /**
- * Whether an existing AGENTS.md holds no Calavera guidance, so the bootstrap must choose between
- * appending a marked section and writing the fallback file.
- *
- * @param {string} contents
- */
-function agentGuidanceNeedsMode(contents) {
-  return (
-    !contents.includes(AGENT_BOOTSTRAP_SECTION_START) && !contents.includes(AGENT_BOOTSTRAP_MARKER)
-  );
-}
-
-/**
- * Resolved before the bootstrap writes anything, because a cancel at the prompt ends the run
- * (#1039). The person is asked only when AGENTS.md exists and holds no Calavera guidance.
- *
- * @param {CliOptions} options
- * @param {AskForAgentBootstrap} ask
- * @returns {Promise<"append" | "fallback">}
- */
-async function resolveAgentBootstrapGuidanceMode(options, ask) {
-  if (options.agentsMd) {
-    return options.agentsMd;
-  }
-
-  if (
-    !canPrompt(options) ||
-    !(await fileExists(AGENT_BOOTSTRAP_GUIDANCE_FILE)) ||
-    !agentGuidanceNeedsMode(await readBootstrapText(AGENT_BOOTSTRAP_GUIDANCE_FILE))
-  ) {
-    return "fallback";
-  }
-
-  return ask.guidanceMode();
-}
-
-/**
  * @param {CliOptions} options
  * @param {AskForAgentBootstrap} ask
  * @returns {Promise<McpHarness>}
@@ -5072,38 +5059,16 @@ async function resolveAgentBootstrapMcpHarness(options, ask) {
 
 /**
  * @typedef {object} AskForAgentBootstrap
- * @property {() => Promise<"append" | "fallback">} guidanceMode How to add guidance to an AGENTS.md that holds none from Calavera.
  * @property {() => Promise<McpHarness>} mcpHarness The agent harness whose project MCP config `agent-init` writes, or `skip`.
  */
 
 /**
- * The terminal prompts of `agent-init`. A cancel ends the run through `exitIfCancel`, so
- * `agentBootstrap` asks both before it writes anything (#1039).
+ * The terminal prompt of `agent-init`. A cancel ends the run through `exitIfCancel`, so
+ * `agentBootstrap` asks before it writes anything (#1039).
  *
  * @type {AskForAgentBootstrap}
  */
 const askForAgentBootstrap = {
-  async guidanceMode() {
-    const selected = await select({
-      message: `${AGENT_BOOTSTRAP_GUIDANCE_FILE} already exists. How should Calavera add guidance?`,
-      options: [
-        {
-          value: "append",
-          label: "Append guidance",
-          hint: "Add marked Calavera guidance directly to AGENTS.md",
-        },
-        {
-          value: "fallback",
-          label: "Fallback only",
-          hint: `Leave AGENTS.md unchanged and write ${AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE}`,
-        },
-      ],
-    });
-
-    exitIfCancel(selected);
-
-    return selected === "append" ? "append" : "fallback";
-  },
   async mcpHarness() {
     const selected = await select({
       message: "Configure the Calavera MCP server for which agent harness?",
@@ -5187,18 +5152,16 @@ async function refuseLinkedAgentBootstrapMcpConfig(harness) {
  * but the bootstrap's own writes change the project as the run goes. The skill copy replaces
  * `.agents/skills/calavera`, which turns a folder link inside it into a real folder, and
  * `.coderabbit.yaml`, written before the guidance, can make a dangling AGENTS.md link lead to a
- * file, so the guidance then goes to the fallback. So that a dry run reports what the run writes,
+ * file, so the run would add to it rather than create it. So that a dry run reports what the run writes,
  * and a refusal still comes before anything is written, this refuses, before the first write:
  *
  * - a symbolic link inside a skill folder that the copy replaces;
  * - a link among the files the run writes whose chain leads to or through another file the run
  *   writes, to where another one of them leads, or into a replaced skill folder;
- * - both guidance files whenever the run writes AGENTS.md, because a write before the guidance
- *   could make AGENTS.md exist, and the guidance would then go to the fallback.
  *
  * A guidance file that the run only reads, such as AGENTS.md linked to a monorepo's root guidance
- * while the guidance goes to the fallback, may still lead outside the project, but not to or
- * through a path the run writes, because its text decides where the guidance goes.
+ * that already holds the section, may still lead outside the project, but not to or through a path
+ * the run writes, because its text decides what the run writes.
  * `containedProjectWriter` checks each write again as it happens.
  *
  * @param {Change[]} changes The plan of the skill copy and `.coderabbit.yaml`.
@@ -5211,9 +5174,8 @@ async function refuseAgentBootstrapRunOrderLinks(changes, guidancePlan, mcpHarne
     .map(({ path }) => path);
   for (const folder of replacedFolders) await refuseLinksInsideReplacedFolder(folder);
 
-  const guidanceFiles = [AGENT_BOOTSTRAP_GUIDANCE_FILE, AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE];
-  const planned = writtenPaths(guidancePlan, guidanceFiles);
-  const guidance = planned.includes(AGENT_BOOTSTRAP_GUIDANCE_FILE) ? guidanceFiles : planned;
+  const guidanceFiles = [AGENT_BOOTSTRAP_GUIDANCE_FILE, AGENT_BOOTSTRAP_CALAVERA_FILE];
+  const guidance = writtenPaths(guidancePlan, guidanceFiles);
   await refuseFileLinksOutsideProject(
     [
       AGENT_BOOTSTRAP_MCP_FILE,
@@ -5339,40 +5301,13 @@ async function writeAgentBootstrapMcpConfig(
 }
 
 /**
- * @param {string} contents
- * @param {string} section
- * @returns {{ contents: string, changed: boolean }}
- */
-function upsertAgentBootstrapGuidanceSection(contents, section) {
-  const startIndex = contents.indexOf(AGENT_BOOTSTRAP_SECTION_START);
-  const endIndex = contents.indexOf(AGENT_BOOTSTRAP_SECTION_END);
-
-  if (startIndex === -1 || endIndex === -1 || endIndex < startIndex) {
-    return {
-      contents: `${contents.trimEnd()}\n\n${section}`,
-      changed: true,
-    };
-  }
-
-  const replaceEndIndex = endIndex + AGENT_BOOTSTRAP_SECTION_END.length;
-  const nextContents = `${contents.slice(0, startIndex)}${section.trimEnd()}${contents.slice(
-    replaceEndIndex,
-  )}`;
-
-  return {
-    contents: nextContents,
-    changed: nextContents !== contents,
-  };
-}
-
-/**
- * @typedef {{ file: string, section: string, fallback: string }} AgentBootstrapGuidanceText The
- *   guidance as a whole AGENTS.md, as the marked section Calavera adds to an existing AGENTS.md,
- *   and as the fallback file, each formatted by the project's formatter.
+ * @typedef {{ file: string, section: string, earlierSection: string }} AgentBootstrapGuidanceText
+ *   The text of CALAVERA.md, of the marked section in AGENTS.md, and of the section that releases
+ *   before ADR-0034 appended there, each formatted by the project's formatter.
  */
 
 /**
- * Formats every form of the agent guidance before anything is written, so a project whose
+ * Formats the forms of the agent guidance before anything is written, so a project whose
  * formatter cannot run stops with nothing written (#669). The section is formatted on its own,
  * because the rest of an existing AGENTS.md belongs to the person who wrote it.
  *
@@ -5380,9 +5315,9 @@ function upsertAgentBootstrapGuidanceSection(contents, section) {
  * @returns {Promise<AgentBootstrapGuidanceText>}
  */
 async function formatAgentBootstrapGuidance(loadFormatter) {
-  const [file, section, fallback] = await Promise.all([
+  const [file, section, earlierSection] = await Promise.all([
     formatGeneratedText(
-      AGENT_BOOTSTRAP_GUIDANCE_FILE,
+      AGENT_BOOTSTRAP_CALAVERA_FILE,
       createAgentBootstrapGuidance(),
       loadFormatter,
     ),
@@ -5392,12 +5327,12 @@ async function formatAgentBootstrapGuidance(loadFormatter) {
       loadFormatter,
     ),
     formatGeneratedText(
-      AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE,
-      createAgentBootstrapGuidance(),
+      AGENT_BOOTSTRAP_GUIDANCE_FILE,
+      createEarlierAgentBootstrapGuidanceSection(),
       loadFormatter,
     ),
   ]);
-  return { file, section, fallback };
+  return { file, section, earlierSection };
 }
 
 /**
@@ -5431,145 +5366,264 @@ export async function agentBootstrapTexts(loadFormatter) {
 }
 
 /**
- * @param {string} currentGuidance
- * @param {boolean} dryRun
- * @param {ProjectWriter} writer Writes the files when `dryRun` is false.
- * @param {Change[]} changes
- * @param {"append" | "fallback"} mode How to add guidance when AGENTS.md holds none from Calavera.
- * @param {AgentBootstrapGuidanceText} guidanceText
- * @returns {Promise<boolean>} Whether AGENTS.calavera.md holds the current guidance, which then
- *   waits for a manual merge into AGENTS.md.
+ * @typedef {object} AgentsSectionPlan What the bootstrap does with AGENTS.md.
+ * @property {"write" | "update" | "skip"} type
+ * @property {string} [reason]
+ * @property {string} [contents] The file's new text, unless the run leaves it.
+ * @property {boolean} [created] True when AGENTS.md is Calavera's own from now on, false when the
+ *   run adds to a file that was there, and undefined when the run changes neither.
  */
-async function handleExistingAgentBootstrapGuidance(
-  currentGuidance,
-  dryRun,
-  writer,
-  changes,
-  mode,
-  guidanceText,
-) {
-  const guidanceSection = guidanceText.section;
 
-  if (currentGuidance.includes(AGENT_BOOTSTRAP_SECTION_START)) {
-    const nextGuidance = upsertAgentBootstrapGuidanceSection(currentGuidance, guidanceSection);
-
-    changes.push({
-      type: nextGuidance.changed ? "update" : "skip",
-      path: AGENT_BOOTSTRAP_GUIDANCE_FILE,
-      reason: nextGuidance.changed
-        ? "Calavera guidance section will be updated."
-        : "Calavera guidance section already up to date.",
-    });
-
-    if (!dryRun && nextGuidance.changed) {
-      await writer.writeFile(AGENT_BOOTSTRAP_GUIDANCE_FILE, nextGuidance.contents);
-    }
-    return false;
+/**
+ * Plans the one marked section that points to CALAVERA.md (ADR-0034, Decision 2). Every byte of
+ * AGENTS.md outside a text that a release wrote stays.
+ *
+ * @param {string | undefined} current The text of AGENTS.md, undefined when there is none.
+ * @param {AgentBootstrapGuidanceText} guidanceText
+ * @param {boolean} guidanceWritten Whether CALAVERA.md holds the current guidance after this run.
+ * @returns {AgentsSectionPlan}
+ */
+function planAgentsSection(current, guidanceText, guidanceWritten) {
+  const section = guidanceText.section.replaceAll("\r\n", "\n");
+  if (current === undefined) {
+    // The formatter's line endings stay; a file that exists gets its own.
+    return { type: "write", contents: guidanceText.section, created: true };
   }
 
-  if (currentGuidance.includes(AGENT_BOOTSTRAP_MARKER)) {
-    // A whole-file AGENTS.md has the marker without the section markers. It is replaced only when
-    // it holds the text an earlier release wrote; any other text is a local edit (#830).
-    const earlier = findEarlierGuidance("guidance", currentGuidance);
+  const found = findMarkedBlock(
+    AGENT_BOOTSTRAP_GUIDANCE_FILE,
+    current,
+    AGENT_BOOTSTRAP_SECTION_BLOCK,
+    "--init",
+  );
+  if ("reason" in found) return { type: "skip", reason: found.reason };
 
-    if (!earlier) {
-      changes.push({
-        type: "skip",
-        path: AGENT_BOOTSTRAP_GUIDANCE_FILE,
-        reason: "Calavera guidance already present.",
-      });
-      return false;
+  if (found.startIndex === -1) {
+    const eol = `${found.cr}\n`;
+    const added = section.replaceAll("\n", eol);
+    // A whole file that an earlier release wrote, which nobody edited, is Calavera's own.
+    const earlier = findEarlierGuidance("guidance", current);
+    if (
+      earlier ||
+      current.replaceAll("\r\n", "\n") === guidanceText.file.replaceAll("\r\n", "\n")
+    ) {
+      if (!guidanceWritten) return { type: "skip", reason: AGENT_BOOTSTRAP_NO_DESTINATION };
+      return {
+        type: "update",
+        reason: earlier
+          ? earlierGuidanceUpdateReason(earlier)
+          : "Replaced the guidance with the marked Calavera section.",
+        contents: added,
+        created: true,
+      };
     }
-
-    changes.push({
+    // One blank line goes before the section, which `eject` removes with it. A file without a
+    // final line break gets none after the section either, and no blank line, which is how `eject`
+    // knows to take the line break before the section with it.
+    const open = current !== "" && !current.endsWith("\n");
+    // A formatter may write no final line break, and then there is none to take off.
+    const unterminated = added.endsWith(eol) ? added.slice(0, -eol.length) : added;
+    return {
       type: "update",
-      path: AGENT_BOOTSTRAP_GUIDANCE_FILE,
-      reason: earlierGuidanceUpdateReason(earlier),
-    });
-
-    if (!dryRun) {
-      await writer.writeFile(AGENT_BOOTSTRAP_GUIDANCE_FILE, guidanceText.file);
-    }
-    return false;
+      reason: "Added the marked Calavera section.",
+      contents: open
+        ? `${current}${eol}${unterminated}`
+        : `${current}${current === "" ? "" : eol}${added}`,
+      created: false,
+    };
   }
 
-  if (mode === "append") {
-    const nextGuidance = upsertAgentBootstrapGuidanceSection(currentGuidance, guidanceSection);
-
-    changes.push({
-      type: "update",
-      path: AGENT_BOOTSTRAP_GUIDANCE_FILE,
-      reason: "Append marked Calavera guidance section.",
-    });
-
-    if (!dryRun) {
-      await writer.writeFile(AGENT_BOOTSTRAP_GUIDANCE_FILE, nextGuidance.contents);
-    }
-    return false;
+  const { lines, startIndex, endIndex } = found;
+  const held = lines
+    .slice(startIndex, endIndex + 1)
+    .map((line) => line.replace(/\r$/, ""))
+    .join("\n");
+  if (held === section.trimEnd()) {
+    return { type: "skip", reason: "Calavera guidance section already up to date." };
   }
 
-  changes.push({
-    type: "skip",
-    path: AGENT_BOOTSTRAP_GUIDANCE_FILE,
-    reason: `Existing AGENTS.md left unchanged; Calavera guidance ${dryRun ? "would be" : "was"} written separately.`,
-  });
+  const earlier = findEarlierGuidance("section", held);
+  const formatted = held === guidanceText.earlierSection.replaceAll("\r\n", "\n").trimEnd();
+  if (!earlier && !formatted) {
+    return {
+      type: "skip",
+      reason:
+        "The Calavera guidance section was edited or reformatted, so it was left. To get the current section, remove it, both markers included, and run --init again.",
+    };
+  }
 
-  // False only when the fallback holds a local edit that was kept; an up-to-date fallback is
-  // still current guidance that waits to be merged.
-  return writeBootstrapTextFile(
-    AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE,
-    guidanceText.fallback,
-    dryRun,
-    writer,
-    changes,
-    "Existing fallback Calavera guidance differs and was left unchanged.",
-    "guidance",
+  if (!guidanceWritten) return { type: "skip", reason: AGENT_BOOTSTRAP_NO_DESTINATION };
+
+  // The section keeps its own line endings, which may differ from the rest of the file. `eject`
+  // reads them to tell the line break the bootstrap added from a carriage return the person wrote.
+  const sectionCr = lines[startIndex]?.endsWith("\r") ? "\r" : "";
+  const replacement = section
+    .trimEnd()
+    .split("\n")
+    .map((line) => `${line}${sectionCr}`);
+  // The end marker keeps its own line ending, or none at the end of the file.
+  replacement[replacement.length - 1] = `${replacement.at(-1)?.replace(/\r$/, "")}${
+    lines[endIndex]?.endsWith("\r") ? "\r" : ""
+  }`;
+  return {
+    type: "update",
+    reason: earlier
+      ? earlierGuidanceUpdateReason(earlier)
+      : "Replaced an earlier Calavera section with the current one.",
+    contents: [...lines.slice(0, startIndex), ...replacement, ...lines.slice(endIndex + 1)].join(
+      "\n",
+    ),
+  };
+}
+
+/**
+ * Whether two paths lead to one file, through a symbolic link or a hard link.
+ *
+ * @param {string} path
+ * @param {string} other
+ */
+async function sameFile(path, other) {
+  const [first, second] = await Promise.all(
+    [path, other].map((each) => stat(each, { bigint: true }).catch(() => undefined)),
+  );
+  return (
+    first !== undefined &&
+    second !== undefined &&
+    first.dev === second.dev &&
+    first.ino === second.ino
   );
 }
 
 /**
- * @param {CliOptions} options
- * @param {ProjectWriter} writer Writes the files unless `options.dryRun` is set.
- * @param {"append" | "fallback"} mode How to add guidance when AGENTS.md holds none from Calavera.
+ * Says why AGENTS.calavera.md stays for the sake of another file: one links to it or names it, or
+ * one that may do so cannot be read. Only the files Calavera and Claude Code read are searched.
+ *
+ * @returns {Promise<string | undefined>}
+ */
+async function fallbackPointerReason() {
+  for (const path of [
+    AGENT_BOOTSTRAP_GUIDANCE_FILE,
+    AGENT_BOOTSTRAP_CALAVERA_FILE,
+    "CLAUDE.md",
+    ".claude/CLAUDE.md",
+  ]) {
+    const pointedTo =
+      "Left, because another file points to it. Change that reference, then remove it.";
+    if (await sameFile(path, AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE)) return pointedTo;
+    const text = await readFile(path, "utf8").catch((error) =>
+      // There is no file to name it. Any other failure leaves that unknown.
+      ["ENOENT", "ENOTDIR", "EISDIR"].includes(error.code) ? "" : undefined,
+    );
+    if (text === undefined)
+      return `Left, because ${path} cannot be read, so it may point to this file.`;
+    if (text.includes(AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE)) return pointedTo;
+  }
+  return undefined;
+}
+
+/**
+ * Removes the AGENTS.calavera.md that an earlier release wrote, once CALAVERA.md holds the
+ * guidance. One that was edited, is a link, or that another file points to stays.
+ *
+ * @param {boolean} dryRun
+ * @param {boolean} guidanceWritten Whether CALAVERA.md holds the current guidance after the run.
+ * @param {AgentBootstrapGuidanceText} guidanceText
+ * @param {Change[]} changes
+ */
+async function removeFallbackGuidance(dryRun, guidanceWritten, guidanceText, changes) {
+  const path = AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE;
+  const stats = await lstat(path).catch((error) => {
+    if (error.code === "ENOENT") return undefined;
+    throw new Error(`Cannot check ${path}.`, { cause: error });
+  });
+  if (stats === undefined) return;
+
+  const keep = (/** @type {string} */ reason) => {
+    changes.push({ type: "skip", path, reason });
+  };
+  // Searched first, so the text is read just before the removal that depends on it.
+  const pointerReason = await fallbackPointerReason();
+  const text = stats.isFile() ? await readBootstrapText(path) : undefined;
+  if (
+    text === undefined ||
+    (findEarlierGuidance("guidance", text) === undefined &&
+      text.replaceAll("\r\n", "\n") !== guidanceText.file.replaceAll("\r\n", "\n"))
+  ) {
+    keep(
+      "Left, because it was edited or is linked. Calavera no longer writes it; move what you need from it, then remove it.",
+    );
+  } else if (!guidanceWritten) {
+    keep(AGENT_BOOTSTRAP_NO_DESTINATION);
+  } else if (pointerReason !== undefined) {
+    keep(pointerReason);
+  } else {
+    changes.push({ type: "remove", path, reason: "Its guidance has a file of its own now." });
+    if (!dryRun) await rm(path);
+  }
+}
+
+/**
+ * Writes CALAVERA.md before the reference to it, then clears what an earlier release left.
+ *
+ * @param {boolean} dryRun
+ * @param {ProjectWriter} writer Writes the files when `dryRun` is false.
  * @param {Change[]} changes
  * @param {AgentBootstrapGuidanceText} guidanceText
- * @returns {Promise<boolean>} Whether AGENTS.calavera.md holds the current guidance, which then
- *   waits for a manual merge into AGENTS.md.
+ * @returns {Promise<{ created: boolean | undefined, note: string | undefined }>}
  */
-async function writeAgentBootstrapGuidance(options, writer, mode, changes, guidanceText) {
-  const guidance = guidanceText.file;
-
-  if (!(await fileExists(AGENT_BOOTSTRAP_GUIDANCE_FILE))) {
-    await writeBootstrapTextFile(
-      AGENT_BOOTSTRAP_GUIDANCE_FILE,
-      guidance,
-      options.dryRun,
-      writer,
-      changes,
-      "Existing agent guidance differs and was left unchanged.",
+async function writeAgentBootstrapGuidance(dryRun, writer, changes, guidanceText) {
+  if (await sameFile(AGENT_BOOTSTRAP_GUIDANCE_FILE, AGENT_BOOTSTRAP_CALAVERA_FILE)) {
+    throw new Error(
+      `${AGENT_BOOTSTRAP_GUIDANCE_FILE} and ${AGENT_BOOTSTRAP_CALAVERA_FILE} are the same file, so the reference would overwrite the guidance it points to. Make them two separate files, then run the command again.`,
     );
-    return false;
   }
-
-  const currentGuidance = await readBootstrapText(AGENT_BOOTSTRAP_GUIDANCE_FILE);
-
-  if (currentGuidance === guidance) {
-    changes.push({
-      type: "skip",
-      path: AGENT_BOOTSTRAP_GUIDANCE_FILE,
-      reason: "Already up to date.",
-    });
-    return false;
-  }
-
-  return handleExistingAgentBootstrapGuidance(
-    currentGuidance,
-    options.dryRun,
+  const written = await writeBootstrapTextFile(
+    AGENT_BOOTSTRAP_CALAVERA_FILE,
+    guidanceText.file,
+    dryRun,
     writer,
     changes,
-    mode,
-    guidanceText,
+    "The file differs from the guidance Calavera writes and was left unchanged. Remove or rename it and run --init again to get the current guidance.",
+    "guidance",
   );
+
+  const bytes = (await fileExists(AGENT_BOOTSTRAP_GUIDANCE_FILE))
+    ? await readFile(AGENT_BOOTSTRAP_GUIDANCE_FILE).catch(() => undefined)
+    : undefined;
+  // A read that fails is reported by `readBootstrapText`, which names the file.
+  const current = (await fileExists(AGENT_BOOTSTRAP_GUIDANCE_FILE))
+    ? await readBootstrapText(AGENT_BOOTSTRAP_GUIDANCE_FILE)
+    : undefined;
+  // Rewriting text that is not UTF-8 would replace the bytes it cannot decode.
+  const agents =
+    bytes !== undefined && !isUtf8Text(bytes)
+      ? {
+          type: /** @type {const} */ ("skip"),
+          reason:
+            "The file is not UTF-8 text, so it was left. Save it as UTF-8 and run --init again.",
+        }
+      : planAgentsSection(current, guidanceText, written);
+  changes.push({
+    type: agents.type,
+    path: AGENT_BOOTSTRAP_GUIDANCE_FILE,
+    ...(agents.reason === undefined ? {} : { reason: agents.reason }),
+  });
+  if (!dryRun && agents.contents !== undefined) {
+    await writer.writeFile(AGENT_BOOTSTRAP_GUIDANCE_FILE, agents.contents);
+  }
+
+  await removeFallbackGuidance(dryRun, written, guidanceText, changes);
+  // Guidance that only waits for its destination is reported above, and it is not edited.
+  const leftover =
+    agents.reason !== AGENT_BOOTSTRAP_NO_DESTINATION &&
+    (agents.contents ?? current)?.includes(AGENT_BOOTSTRAP_MARKER);
+  return {
+    created: agents.created,
+    // Neither file is named, because the Changes group already lists both (#601).
+    note: leftover
+      ? "The file with the section still holds Calavera guidance that was edited or merged by hand. Calavera keeps its guidance in a file of its own now, so you can remove the old text."
+      : undefined,
+  };
 }
 
 /**
@@ -5611,7 +5665,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // real folders, so a symbolic link on the path of any of them stops every run, a dry run as well,
   // before anything is written. They are the base skill's folder, which the copy writes into; the
   // folder of the manual MCP setup notes, which every harness falls back to when its MCP config
-  // cannot be written; and the folder of the state file. AGENTS.md, its fallback, and
+  // cannot be written; and the folder of the state file. AGENTS.md, CALAVERA.md, and
   // .coderabbit.yaml are in the project folder itself. The folder of the MCP config is checked
   // below, with the config itself, when --mcp-harness names the harness, and again once a prompt
   // has picked it (#1238). The base skill's folders are checked whatever the recipe selects
@@ -5676,21 +5730,8 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
       reason: `${bootstrapRecipe?.name} does not select ${BOOTSTRAP_SKILL_ID}.`,
     });
   }
-  // #838: formatted in the dry run as well, and before agent-init writes any file, so a project
-  // whose formatter cannot format the state is left unchanged. ADR-0026, Decision 5: without the
-  // skill there is nothing to record, so the bootstrap leaves the state as it is and creates none.
-  const stateText = installsSkill
-    ? await formatStateText(
-        withCodeRabbitFilters(
-          mergeAiArtifactsIntoState(previousState, aiResult.artifacts),
-          aiResult.codeRabbitFilters,
-        ),
-        loadFormatter,
-      )
-    : undefined;
-  // #1039: both prompts come before the first write, because a cancel at either one ends the run
-  // through exitIfCancel's process.exit(0), and a file written before it would stay unrecorded.
-  const guidanceMode = await resolveAgentBootstrapGuidanceMode(bootstrapOptions, ask);
+  // #1039: the prompt comes before the first write, because a cancel ends the run through
+  // exitIfCancel's process.exit(0), and a file written before it would stay unrecorded.
   const mcpHarness = await resolveAgentBootstrapMcpHarness(bootstrapOptions, ask);
   // #1238, #1239: a harness picked at the prompt is known only now, so its MCP config and the
   // config's folder are checked here, still before the first write. For a harness named by
@@ -5699,32 +5740,49 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // Review of #1432: every write of this run goes through `writer`, which checks its target again
   // just before it writes, so no order of the run's own writes can lead one out of the project.
   const writer = containedProjectWriter();
-  // #1239: the guidance mode decides whether AGENTS.md or its fallback is written, so the guidance
-  // is planned here, without writing, and the files it would write are checked before the first
-  // write. A person at a terminal may therefore be asked the guidance mode for a run that is then
-  // refused, because the answer decides whether the run writes through the link.
+  // #1239: the guidance files the run writes depend on their text, so the guidance is planned here,
+  // without writing, and those files are checked before the first write.
   /** @type {Change[]} */
   const guidancePlan = [];
-  await writeAgentBootstrapGuidance(
-    { ...bootstrapOptions, dryRun: true },
-    writer,
-    guidanceMode,
-    guidancePlan,
-    guidanceText,
-  );
+  const { created } = await writeAgentBootstrapGuidance(true, writer, guidancePlan, guidanceText);
   await refuseAgentBootstrapRunOrderLinks(changes, guidancePlan, mcpHarness);
+
+  // #838: formatted in the dry run as well, and before agent-init writes any file, so a project
+  // whose formatter cannot format the state is left unchanged. ADR-0026, Decision 5: without the
+  // skill there is nothing to record, so the bootstrap leaves the state as it is and creates none.
+  const stateText = installsSkill
+    ? await formatStateText(
+        withCodeRabbitFilters(
+          withCreatedAgentsFile(
+            mergeAiArtifactsIntoState(previousState, aiResult.artifacts),
+            created,
+          ),
+          aiResult.codeRabbitFilters,
+        ),
+        loadFormatter,
+      )
+    : undefined;
 
   if (!bootstrapOptions.dryRun) {
     await buildAiApplyResult(skillRecipe, { dryRun: false, writer }, previousState, skillSources);
   }
 
-  const fallbackGuidanceAwaitsMerge = await writeAgentBootstrapGuidance(
-    bootstrapOptions,
+  const { note: guidanceNote } = await writeAgentBootstrapGuidance(
+    bootstrapOptions.dryRun,
     writer,
-    guidanceMode,
     changes,
     guidanceText,
   );
+  // #957: the state file is listed like the skill files: once when the bootstrap writes or changes
+  // it, and not at all when it already holds this text. A change in layout alone is an update too.
+  const currentStateText = (await fileExists(STATE_FILE))
+    ? await readBootstrapText(STATE_FILE)
+    : undefined;
+  // Written right after the guidance, so a later step that fails does not lose the record of
+  // whether this run created AGENTS.md (ADR-0034, Decision 3).
+  if (!bootstrapOptions.dryRun && stateText !== undefined) {
+    await writer.writeFile(STATE_FILE, stateText);
+  }
   const mcp = await writeAgentBootstrapMcpConfig(
     mcpHarness,
     launchCommand,
@@ -5746,11 +5804,6 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
     );
   }
 
-  // #957: the state file is listed like the skill files: once when the bootstrap writes or changes
-  // it, and not at all when it already holds this text. A change in layout alone is an update too.
-  const currentStateText = (await fileExists(STATE_FILE))
-    ? await readBootstrapText(STATE_FILE)
-    : undefined;
   if (stateText === undefined) {
     // No state to write (ADR-0026, Decision 5).
   } else if (currentStateText === undefined) {
@@ -5764,13 +5817,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   }
 
   // #601: the pointers carry only what the list of changes does not already say, so the summary
-  // names each file once. A file that was written, updated, or skipped is in `changes`. The merge
-  // note follows fallbackGuidanceAwaitsMerge, not the change type, because an up-to-date fallback
-  // is also reported as a skip; only a fallback kept as a local edit gets no note.
-
-  if (!bootstrapOptions.dryRun && stateText !== undefined) {
-    await writer.writeFile(STATE_FILE, stateText);
-  }
+  // names each file once. A file that was written, updated, or skipped is in `changes`.
 
   return {
     command: "agent-init",
@@ -5778,13 +5825,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
     changes,
     pointers: [
       ...aiResult.pointers,
-      ...(fallbackGuidanceAwaitsMerge
-        ? [
-            // #1020: the fallback is always written, updated, or skipped under Changes when it
-            // awaits a merge, so the note points there instead of naming it a second time.
-            `Merge the fallback guidance listed under Changes into ${AGENT_BOOTSTRAP_GUIDANCE_FILE} by hand.`,
-          ]
-        : []),
+      ...(guidanceNote ? [guidanceNote] : []),
       // Only a manual MCP setup carries a reason.
       ...(mcp.reason ? [mcp.reason] : []),
     ],
@@ -7525,9 +7566,22 @@ export function planCleanManagedFiles(
 }
 
 /**
+ * Refuses a symbolic link at `.calavera`, where the state is written, or at `.calavera/tmp`, where
+ * the apply plan is (#1258, #1599). A file where `.calavera` belongs holds no folder to check.
+ */
+async function refuseLinkedCalaveraFolders() {
+  const root = dirname(STATE_FILE);
+  await refuseLinkedArtifactFolders([root]);
+  const stats = await stat(root).catch(() => undefined);
+  if (stats?.isDirectory()) await refuseLinkedArtifactFolders([TRANSIENT_ROOT]);
+}
+
+/**
  * Cleans the stale managed items, and then removes the apply plan an earlier dry run left, with
  * leftover temporary plan files, whatever the plan holds and whether or not the state exists
- * (ADR-0024, Decision 4). A cancelled clean keeps the plan, and `clean --dry-run` only reports it.
+ * (ADR-0024, Decision 4). It also removes a plan an earlier release left, which it lists in
+ * `changes`, and `.calavera/tmp/` when nothing else is in it (ADR-0030, Decision 9). A cancelled
+ * clean keeps the plan, and `clean --dry-run` only reports it.
  *
  * @param {CliOptions} options
  * @returns {Promise<CleanResult>}
@@ -7535,13 +7589,22 @@ export function planCleanManagedFiles(
 async function clean(options) {
   // #1258: clean rewrites the state file, so a linked `.calavera` stops every run, a dry run as
   // well, before clean reads the state through the link or removes the plan there.
-  await refuseLinkedArtifactFolders([dirname(STATE_FILE)]);
+  await refuseLinkedCalaveraFolders();
   // #1434: clean rewrites the state file through a link there, so a link that leads outside the
   // project stops every run before clean reads the state through it, as apply's check does.
   await refuseFileLinksOutsideProject([STATE_FILE]);
   /** @type {{ cancelled?: boolean }} */
   const outcome = {};
-  const result = await cleanManagedItems(options, outcome);
+  // Read before the approval, so clean deletes only the folders its prompt names, as they were.
+  let holders = await ejectHolderPaths();
+  const listed = new Map(
+    await Promise.all(
+      holders.map(
+        async (holder) => /** @type {const} */ ([holder, JSON.stringify(await namesUnder(holder))]),
+      ),
+    ),
+  );
+  const result = await cleanManagedItems(options, outcome, holders);
   if (outcome.cancelled) return result;
 
   // ADR-0024, Decision 4: like apply, clean reports what it cannot read or remove and still
@@ -7564,16 +7627,48 @@ async function clean(options) {
   const removable = onDisk.kind === "file" || onDisk.kind === "link";
   /** @type {string | undefined} */
   let removedPlanPath;
+  let oldPlans = await oldPlanPaths();
+  let keptChangedHolder = false;
   if (options.dryRun) {
     if (removable) removedPlanPath = resolve(APPLY_PLAN_PATH);
   } else {
-    const hadTemporaryFiles = await hasTemporaryPlanFiles();
+    const hadTransientFolder = await hasTransientFolder();
+    // What an interrupted eject staged goes with the folder that holds it.
+    /** @type {string[]} */
+    const removedHolders = [];
+    // A folder that changed while the prompt waited is not the one that was approved.
+    const stillHolders = new Set(await ejectHolderPaths());
+    for (const holder of holders) {
+      try {
+        const unchanged =
+          stillHolders.has(holder) &&
+          JSON.stringify(await namesUnder(holder)) === listed.get(holder);
+        if (!unchanged) {
+          if (await fileExists(holder)) {
+            keptChangedHolder = true;
+            leftovers.push({
+              path: resolve(holder),
+              reason:
+                "It changed while the prompt waited, so clean kept it. Run clean again to see whether it still lists it.",
+            });
+          }
+          continue;
+        }
+        await rm(holder, { recursive: true, force: true });
+        removedHolders.push(holder);
+      } catch (error) {
+        leftovers.push(planLeftover(resolve(holder), "what an eject staged", error));
+      }
+    }
+    holders = removedHolders;
     const removal = await deleteApplyPlan(onDisk);
-    leftovers = [...leftovers, ...removal.leftovers];
     removedPlanPath = removal.removedPath;
+    const oldRemoval = await removeOldPlanFiles(oldPlans);
+    oldPlans = oldRemoval.removed;
+    leftovers = [...leftovers, ...removal.leftovers, ...oldRemoval.leftovers];
     // A first dry run can have created `.calavera/` only to hold the plan (#606). rmdir removes
     // only an empty folder, so nothing else is ever removed.
-    if (removedPlanPath !== undefined || hadTemporaryFiles) {
+    if (removedPlanPath !== undefined || hadTransientFolder || oldPlans.length > 0) {
       try {
         await rmdir(dirname(STATE_FILE));
       } catch (error) {
@@ -7593,26 +7688,31 @@ async function clean(options) {
   }
   const withLeftovers =
     leftovers.length > 0 ? { ...result, temporaryFolderLeftovers: leftovers } : result;
-  if (removedPlanPath === undefined) return withLeftovers;
+  if (removedPlanPath === undefined && oldPlans.length === 0 && holders.length === 0) {
+    // A folder clean kept is not nothing to clean.
+    return keptChangedHolder && result.message === NO_STATE_MESSAGE
+      ? { ...withLeftovers, message: "No Calavera state found." }
+      : withLeftovers;
+  }
 
-  const line = cleanPlanLine(options.dryRun);
+  const lines = [
+    ...(removedPlanPath === undefined ? [] : [cleanPlanLine(options.dryRun)]),
+    ...(oldPlans.length === 0 ? [] : [cleanOldPlanLine(options.dryRun, oldPlans)]),
+    ...(holders.length === 0 ? [] : [cleanEjectHolderLine(options.dryRun, holders)]),
+  ];
   return {
     ...withLeftovers,
-    removedPlanPath,
-    message:
-      result.message === NO_STATE_MESSAGE
-        ? `No Calavera state found. ${line}`
-        : `${result.message} ${line}`,
+    changes: [
+      ...withLeftovers.changes,
+      ...oldPlans.map((path) => ({ type: "delete", path, reason: OLD_PLAN_REASON })),
+      ...holders.map((path) => ({ type: "delete", path, reason: EJECT_HOLDER_REASON })),
+    ],
+    ...(removedPlanPath === undefined ? {} : { removedPlanPath }),
+    message: [
+      result.message === NO_STATE_MESSAGE ? "No Calavera state found." : result.message,
+      ...lines,
+    ].join(" "),
   };
-}
-
-/** Whether `.calavera/` holds a file whose name matches the temporary plan file pattern. */
-async function hasTemporaryPlanFiles() {
-  try {
-    return (await readdir(dirname(STATE_FILE))).some(isTemporaryPlanName);
-  } catch {
-    return false;
-  }
 }
 
 const NO_STATE_MESSAGE = "No Calavera state found. Nothing to clean.";
@@ -7620,12 +7720,30 @@ const NO_STATE_MESSAGE = "No Calavera state found. Nothing to clean.";
 /**
  * @param {CliOptions} options
  * @param {{ cancelled?: boolean }} outcome Set to cancelled when the person declines.
+ * @param {string[]} holders What an interrupted eject left, which clean asks about with the rest.
  * @returns {Promise<CleanResult>}
  */
-async function cleanManagedItems(options, outcome) {
+async function cleanManagedItems(options, outcome, holders) {
   const hasState = await fileExists(STATE_FILE);
+  const holderRemoval =
+    holders.length > 0 ? `what an interrupted eject left in ${holders.join(", ")}` : "";
+  const asks = !options.assumeYes && !options.dryRun;
+  /**
+   * Asks before clean removes `removals`, and records a refusal.
+   *
+   * @param {string[]} removals
+   * @returns {Promise<CleanResult | undefined>} The result of a cancelled clean.
+   */
+  const refused = async (removals) => {
+    const shouldClean = await confirm({ message: `Remove ${removals.join(" and ")}?` });
+    if (shouldClean && !isCancel(shouldClean)) return undefined;
+    outcome.cancelled = true;
+    return { command: "clean", changes: [], wiringChanges: [], message: "Clean cancelled." };
+  };
 
   if (!hasState) {
+    const cancelled = asks && holderRemoval ? await refused([holderRemoval]) : undefined;
+    if (cancelled) return cancelled;
     return {
       command: "clean",
       changes: [],
@@ -7765,6 +7883,8 @@ async function cleanManagedItems(options, outcome) {
     staleAiArtifactsSafeToRemove.length === 0 &&
     changedWiringFiles.length === 0
   ) {
+    const cancelled = asks && holderRemoval ? await refused([holderRemoval]) : undefined;
+    if (cancelled) return cancelled;
     return {
       command: "clean",
       wiringChanges: [],
@@ -7806,27 +7926,17 @@ async function cleanManagedItems(options, outcome) {
     loadFormatter,
   );
 
-  if (!options.assumeYes && !options.dryRun) {
+  if (asks) {
     const staleCount = staleFilesSafeToRemove.length + staleAiArtifactsSafeToRemove.length;
     const removals = [
       staleCount > 0 ? `${staleCount} stale Calavera-managed item(s)` : "",
       changedWiringFiles.length > 0
         ? `the wiring of artifacts the recipe no longer selects from ${changedWiringFiles.length} file(s)`
         : "",
+      holderRemoval,
     ].filter(isNotEmptyString);
-    const shouldClean = await confirm({
-      message: `Remove ${removals.join(" and ")}?`,
-    });
-
-    if (!shouldClean || isCancel(shouldClean)) {
-      outcome.cancelled = true;
-      return {
-        command: "clean",
-        changes: [],
-        wiringChanges: [],
-        message: "Clean cancelled.",
-      };
-    }
+    const cancelled = await refused(removals);
+    if (cancelled) return cancelled;
   }
 
   /** @type {Change[]} */
@@ -7901,13 +8011,6 @@ function ejectRolledBackPrefix(rolledBack) {
 }
 
 /**
- * What the headline adds when a run plans the `ejected` block (ADR-0017, Amendment 5). It does not
- * name `.gitignore`, because the list below names it once, under its heading.
- */
-const EJECT_ADDS_BLOCK = " and then add the block that marks the project as ejected";
-const EJECT_ADDED_BLOCK = " and added the block that marks the project as ejected";
-
-/**
  * `eject` (#678, ADR-0017): removes Calavera's footprint from the current directory and keeps the
  * tooling it installed. The planner and the removal are in `eject.js`; this function chooses how
  * the person approves the list. A dry run lists and changes nothing. An interactive run shows the
@@ -7930,7 +8033,7 @@ export async function ejectProject(options, runtime = {}) {
   const pendingTransaction = await fileExists(EJECT_TRANSACTION_PATH);
   /** @type {RolledBackTransaction | undefined} What the rollback changed, once planEject ran it. */
   let rolledBack;
-  /** @param {EjectResult["status"]} status @param {string} message @param {EjectResultItem[]} items @param {Pick<EjectResult, "reported" | "kept" | "ejectedBlock">} [found] */
+  /** @param {EjectResult["status"]} status @param {string} message @param {EjectResultItem[]} items @param {Pick<EjectResult, "reported" | "kept">} [found] */
   const result = async (status, message, items, found = { reported: [], kept: [] }) => ({
     command: /** @type {const} */ ("eject"),
     dryRun: options.dryRun,
@@ -7963,29 +8066,7 @@ export async function ejectProject(options, runtime = {}) {
     loadFormatter,
   });
   rolledBack = plan.rolledBackTransaction;
-  /**
-   * The `ejected` block as the result shows it.
-   *
-   * @param {import("./eject.js").EjectedBlockPlan} block
-   * @param {EjectedBlockResult["outcome"]} outcome
-   * @param {string} [error]
-   * @returns {EjectedBlockResult}
-   */
-  const describeBlock = ({ path, type, lines }, outcome, error) => ({
-    path,
-    type,
-    lines,
-    outcome,
-    ...(error === undefined ? {} : { error }),
-  });
-  const found = {
-    reported: plan.reported,
-    kept: plan.kept,
-    ...(plan.ejectedBlock === undefined
-      ? {}
-      : { ejectedBlock: describeBlock(plan.ejectedBlock, "planned") }),
-  };
-  const addsBlock = plan.ejectedBlock === undefined ? "" : EJECT_ADDS_BLOCK;
+  const found = { reported: plan.reported, kept: plan.kept };
   // What --yes would do, so the list the person sees says it: the items it leaves for an
   // approval, and the records it keeps while one of those items needs them (Decision 5).
   const yesLeaves = new Set(selectEjectItems(plan, { assumeYes: true }).leave);
@@ -8014,7 +8095,7 @@ export async function ejectProject(options, runtime = {}) {
     };
   };
   const planned = plan.items.map((item) => describe(item, "planned"));
-  const listed = `eject would remove ${pluralizeCount(plan.items.length, "item")}${addsBlock}${yesSummary(
+  const listed = `eject would remove ${pluralizeCount(plan.items.length, "item")}${yesSummary(
     plan.items.filter((item) => yesLeaves.has(item)),
     false,
   )}.`;
@@ -8053,7 +8134,7 @@ export async function ejectProject(options, runtime = {}) {
         return answer === true && !isCancel(answer);
       });
     const approved = await ask(
-      `Remove the ${pluralizeCount(plan.items.length, "item")} listed above, including any marked edited${plan.ejectedBlock === undefined ? "" : EJECT_ADDS_BLOCK.replace(" and then", ", and")}?`,
+      `Remove the ${pluralizeCount(plan.items.length, "item")} listed above, including any marked edited?`,
     );
     if (!approved) {
       return result(
@@ -8067,10 +8148,8 @@ export async function ejectProject(options, runtime = {}) {
     }
   }
 
-  const { remove, leave, ejectedBlock } = selectEjectItems(plan, {
-    assumeYes: options.assumeYes,
-  });
-  const outcome = await executeEject(remove, ejectedBlock);
+  const { remove, leave } = selectEjectItems(plan, { assumeYes: options.assumeYes });
+  const outcome = await executeEject(remove);
   /** @type {Map<import("./eject.js").EjectItem, EjectResultItem>} */
   const done = new Map();
   for (const item of outcome.removed) done.set(item, describe(item, "removed"));
@@ -8078,53 +8157,30 @@ export async function ejectProject(options, runtime = {}) {
     done.set(item, describe(item, "failed", error.message));
   for (const { item, reason } of outcome.skipped) done.set(item, describe(item, "skipped", reason));
   for (const item of leave) done.set(item, describe(item, "left"));
-  const items = plan.items.flatMap((item) => done.get(item) ?? []);
-  const blockOutcome = outcome.ejectedBlock;
-  const block =
-    plan.ejectedBlock === undefined
-      ? undefined
-      : blockOutcome === undefined
-        ? describeBlock(plan.ejectedBlock, "left")
-        : blockOutcome === "written"
-          ? describeBlock(plan.ejectedBlock, "written")
-          : "error" in blockOutcome
-            ? describeBlock(plan.ejectedBlock, "failed", ejectedBlockError(blockOutcome.error))
-            : describeBlock(plan.ejectedBlock, "skipped", blockOutcome.reason);
-  const finished = { ...found, ...(block === undefined ? {} : { ejectedBlock: block }) };
-  const notRemoved = outcome.failed.length + outcome.skipped.length;
-  const blockNotAdded = block?.outcome === "failed" || block?.outcome === "skipped";
-  const removed = `${recovered}Removed ${pluralizeCount(outcome.removed.length, "item")}${block?.outcome === "written" ? EJECT_ADDED_BLOCK : ""}${yesSummary(leave, true)}.`;
+  const items = [
+    ...plan.items.flatMap((item) => done.get(item) ?? []),
+    // What the run created, such as `.calavera/tmp/` for staging, is in no plan, but a failure to
+    // remove it is listed.
+    ...outcome.failed
+      .filter(({ item }) => !plan.items.some(({ path }) => path === item.path))
+      .flatMap(({ item }) => done.get(item) ?? []),
+  ];
+  // Counted from the list, so the message never counts what the person cannot see.
+  const notRemoved = items.filter(
+    ({ outcome }) => outcome === "failed" || outcome === "skipped",
+  ).length;
+  const removed = `${recovered}Removed ${pluralizeCount(outcome.removed.length, "item")}${yesSummary(leave, true)}.`;
   const approveLeft =
     leave.length > 0 ? " Run eject in a terminal to review and approve what is left." : "";
-  if (notRemoved > 0 || blockNotAdded) {
-    const problems = [
-      notRemoved > 0 ? `${pluralizeCount(notRemoved, "item")} could not be removed` : "",
-      blockNotAdded ? "eject could not add the ejected block" : "",
-    ]
-      .filter(isNotEmptyString)
-      .join(", and ");
+  if (notRemoved > 0) {
     return result(
       "failed",
-      `${removed} ${problems}; each one says why below. Fix the cause, then run eject again.${approveLeft}`,
+      `${removed} ${pluralizeCount(notRemoved, "item")} could not be removed; each one says why below. Fix the cause, then run eject again.${approveLeft}`,
       items,
-      finished,
+      found,
     );
   }
-  return result("ejected", `${removed}${approveLeft}`, items, finished);
-}
-
-/**
- * Why the `ejected` block could not be written, in words. A file system error is named by its
- * system call and code, because its message repeats the path the block's entry already names;
- * any other error, such as a `.gitignore` that changed since the list, keeps its own words.
- *
- * @param {Error} error
- */
-function ejectedBlockError(error) {
-  const { code, syscall } = /** @type {NodeJS.ErrnoException} */ (error);
-  return typeof code === "string"
-    ? `the file system refused it (${syscall ?? "unknown call"}, ${code}).`
-    : error.message;
+  return result("ejected", `${removed}${approveLeft}`, items, found);
 }
 
 /**
@@ -8402,7 +8458,7 @@ Options:
   --new [args]         Scaffold a new project with vp create, then run --init there
                        Every token after --new goes to vp create unchanged
   --dry-run            Preview writes. For apply and update, a recipe that selects
-                       an artifact writes only .calavera/apply-plan.json, which the
+                       an artifact writes only in .calavera/tmp/, the plan the
                        next apply uses; any other dry run changes no files
   --apply              Preview and optionally apply after composing a recipe
   --config <path>      Recipe path, defaults to calavera.config.json
@@ -8418,7 +8474,6 @@ Options:
   --tag <channel>      Artifact release channel: latest (default) or next
   --all                Update every selected artifact
   --check-updates      Allow artifacts status to query the registry
-  --agents-md <mode>   append or fallback when AGENTS.md already exists
   --mcp-harness <host> claude-code, codex, cursor, opencode, or skip
   --json               Print JSON output
   --yes                Use defaults and skip prompts; with eject, remove only the
@@ -8732,6 +8787,8 @@ function formatAgentBootstrapChangeLine(change, dryRun) {
       const reason = change.reason === undefined ? "" : `: ${change.reason}`;
       return `${dryRun ? "Would update" : "Updated"} ${change.path}${reason}`;
     }
+    case "remove":
+      return `${dryRun ? "Would remove" : "Removed"} ${change.path}: ${change.reason}`;
     case "skip":
       return dryRun
         ? `Would skip ${change.path}: ${change.reason}`

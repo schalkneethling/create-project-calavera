@@ -24,7 +24,6 @@ function phase(fields) {
     formatterFailures: [],
     managedFilePlanProblem: null,
     wiringFindings: [],
-    marker: { status: "absent" },
     records: {
       recipe: true,
       state: true,
@@ -83,7 +82,6 @@ test("a pending transaction reports the remedy as its phase line and nothing els
       phase: "pending-transaction",
       managedFiles: [file("knip.json", "missing")],
       artifacts: [artifact(true, "missing")],
-      marker: { status: "edited" },
     }),
     { recipe, config: "calavera.config.json", pendingMessage: "Save your edits, then run status." },
   );
@@ -164,7 +162,7 @@ test("formatter failures and the plan problem are errors on the managed-file che
   );
 });
 
-test("each artifact condition has the level #994 set, and the marker notes come first", () => {
+test("each artifact condition has the level #994 set", () => {
   const rest = (/** @type {boolean | null} */ selected, /** @type {string} */ name) =>
     issues({ artifacts: [artifact(selected, name)] }).slice(1);
   for (const name of ["missing", "unreadable", "edited", "unrecorded"]) {
@@ -194,12 +192,6 @@ test("each artifact condition has the level #994 set, and the marker notes come 
   // As artifacts doctor does (owner decision 6), a deselected entry without a problem is silent.
   assert.deepEqual(rest(false, "pending"), []);
   for (const selected of [true, false, null]) assert.deepEqual(rest(selected, "current"), []);
-  assert.deepEqual(
-    issues({ phase: "composed", marker: { status: "broken" } })
-      .slice(1)
-      .map(({ check, level }) => [check, level]),
-    [["marker", "info"]],
-  );
 });
 
 /**
@@ -224,14 +216,12 @@ test("the text output groups each check under its heading, in a fixed order", ()
       { level: "warning", check: "recipe", message: "r" },
       { level: "warning", check: "project", message: "p" },
       { level: "warning", check: "repository-root", message: "root" },
-      { level: "info", check: "marker", message: "mark" },
     ]),
     [
       { level: "info", message: "The phase is drifted." },
       { level: "info", message: "Project:" },
       { level: "warn", message: "  p" },
       { level: "warn", message: "  root" },
-      { level: "info", message: "  mark" },
       { level: "info", message: "Recipe:" },
       { level: "warn", message: "  r" },
       { level: "info", message: "Managed files:" },
@@ -330,12 +320,11 @@ test("the verdict counts the errors and names the checks artifacts doctor does n
       { level: "error", check: "wiring", message: "w" },
       { level: "error", check: "repository-root", message: "x" },
       { level: "error", check: "project", message: "p" },
-      { level: "error", check: "marker", message: "k" },
     ]),
     {
       level: "error",
       message:
-        "Calavera doctor found 5 errors: the recipe, the recorded wiring, the repository-root refusals, the project, and the eject marker. artifacts doctor does not report the recipe, the recorded wiring, the repository-root refusals, the project, or the eject marker.",
+        "Calavera doctor found 4 errors: the recipe, the recorded wiring, the repository-root refusals, and the project. artifacts doctor does not report the recipe, the recorded wiring, the repository-root refusals, or the project.",
     },
   );
   assert.deepEqual(

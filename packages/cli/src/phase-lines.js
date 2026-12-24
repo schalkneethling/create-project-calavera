@@ -1,5 +1,4 @@
 // @ts-check
-import { GITIGNORE_PATH } from "./ignore-lines.js";
 import { LOCK_PATH, PACKAGE_PATH, STATE_PATH } from "./artifact-lifecycle.js";
 import { BASE_SKILL_PATH } from "./ai/artifacts.js";
 import { calaveraCommand } from "./project-local-commands.js";
@@ -19,7 +18,6 @@ import { calaveraCommand } from "./project-local-commands.js";
 const DOCTOR_LEVELS = {
   "pending-transaction": "error",
   unmanaged: "error",
-  ejected: "error",
   bootstrapped: "warn",
   composed: "warn",
   applied: "info",
@@ -58,12 +56,6 @@ export function phaseLine(
     "pending-transaction": () => "An artifact operation stopped before its rollback ran.",
     unmanaged: () =>
       `No recipe, state, or lock exists here, so Calavera does not manage this project. ${capitalize(elsewhere)}, or run ${run("init")} to start.`,
-    ejected: () =>
-      `eject removed Calavera's records from this project, so there is nothing for a doctor to check. Remove the doctor step that still runs, or run ${run("init")} to manage the project again.${
-        result.marker?.status === "edited"
-          ? ` The ejected block in ${GITIGNORE_PATH} holds lines other than its comment, and apply and eject stop on it, so move your own lines out of the block.`
-          : ""
-      }`,
     bootstrapped: () =>
       `The project is bootstrapped and has no recipe yet, so run ${run("init")}, or ${elsewhere}. If an eject stopped partway, run ${run("eject")} again.`,
     composed: () => `The recipe in ${config} is not applied yet, so run ${run("apply")}.`,
@@ -76,36 +68,6 @@ export function phaseLine(
       ? " This read-only report does not run the project's formatter, so run doctor for the condition of the managed files that need it."
       : "";
   return { level, message: `${messages[result.phase]()}${notChecked}` };
-}
-
-/**
- * The notes about the `ejected` marker in a phase where records exist and the marker is otherwise
- * ignored (ADR-0020, Decision 2, owner decision 25): an edited block, or a broken or unreadable
- * marker, which `apply` and `eject` stop on. In `ejected`, the phase line names an edited block
- * itself.
- *
- * @param {ProjectPhaseResult} result
- * @returns {string[]}
- */
-export function phaseNotes(result) {
-  const marker = result.marker;
-  if (!marker || marker.status === "absent" || marker.status === "complete") return [];
-  if (marker.status === "edited") {
-    return result.phase === "ejected"
-      ? []
-      : [
-          `The ejected block in ${GITIGNORE_PATH} holds lines other than its comment, so the next apply stops on it. Move your own lines out of the block.`,
-        ];
-  }
-  if (marker.status === "broken") {
-    return [
-      `A marker of the ejected block in ${GITIGNORE_PATH} was changed or is unpaired, so apply and eject stop on it. Restore the marker lines, or remove them.`,
-    ];
-  }
-  const code = "code" in marker ? marker.code : null;
-  return [
-    `${GITIGNORE_PATH} cannot be read (${code ?? "an error without a code"}), so Calavera cannot tell whether eject left its marker there.`,
-  ];
 }
 
 /**

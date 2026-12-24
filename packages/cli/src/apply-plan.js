@@ -1,43 +1,38 @@
 // @ts-check
 // ADR-0024 (#613): when the recipe selects an artifact, a dry run of `apply` or `update`, and the
-// MCP tool `dry_run_apply`, write one file, the apply plan, and the apply that follows reads it,
+// MCP tool `dry_run_apply`, write the apply plan in `.calavera/tmp/`, a folder that ignores itself
+// (ADR-0030, Decision 9), and the apply that follows reads it,
 // installs exactly the versions it records, and deletes it after its artifact transaction commits.
 // This module owns the file: its contents, how it is written, read, checked, and removed.
 import { createHash, randomBytes } from "node:crypto";
-import {
-  lstat,
-  mkdir,
-  readFile,
-  readdir,
-  readlink,
-  rename,
-  rm,
-  rmdir,
-  writeFile,
-} from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { lstat, readFile, readdir, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 
 import { artifactForId } from "@schalkneethling/calavera-artifact-core";
 
+import {
+  TRANSIENT_ROOT,
+  makeFolder,
+  removeTransientFolderIfUnused,
+  requireIgnoredTransientFiles,
+  writeTransientIgnore,
+} from "./transient-folder.js";
 import { formatGeneratedText } from "./utils/generated-text.js";
 
-/** The plan a dry run writes for the apply that follows it (ADR-0024, Decision 1). */
-export const APPLY_PLAN_PATH = ".calavera/apply-plan.json";
-
-const PLAN_FOLDER = dirname(APPLY_PLAN_PATH);
+const CALAVERA_ROOT = ".calavera";
 const PLAN_NAME = "apply-plan.json";
+
+/**
+ * The plan a dry run writes for the apply that follows it (ADR-0024, Decision 1), in Calavera's
+ * own temporary folder (ADR-0030, Decision 9).
+ */
+export const APPLY_PLAN_PATH = `${TRANSIENT_ROOT}/${PLAN_NAME}`;
 /**
  * The plan's schema version. Version 2 added `packageCopies` (ADR-0029, Decision 6), so a plan an
  * earlier release wrote, which does not record the copies, is refused with the remedy to run the
  * dry run again.
  */
 export const APPLY_PLAN_SCHEMA_VERSION = 2;
-
-/**
- * The `.gitignore` pattern of the temporary files a dry run writes the plan through, which an
- * interrupted dry run can leave behind (ADR-0024, Decisions 2 and 5).
- */
-export const APPLY_PLAN_TEMPORARY_PATTERN = `${APPLY_PLAN_PATH}.*.tmp`;
 
 /**
  * @typedef {{ id: string, version: string, tag: string, integrity: string }} PlannedArtifact
@@ -51,7 +46,7 @@ export const APPLY_PLAN_TEMPORARY_PATTERN = `${APPLY_PLAN_PATH}.*.tmp`;
  */
 
 /**
- * Whether `name`, a file name in `.calavera/`, matches `apply-plan.json.*.tmp`, as Git reads that
+ * Whether `name`, a file name, matches `apply-plan.json.*.tmp`, as Git reads that
  * pattern: the `*` stands for any text, an empty one included.
  *
  * @param {string} name
@@ -126,7 +121,66 @@ function reasonOf(error) {
 }
 
 /**
- * Removes every regular file in `.calavera/` whose name matches `apply-plan.json.*.tmp`, which an
+ * The paths of the plan an earlier release wrote to `.calavera/`, and of its temporary files. No
+ * code reads them; apply, `clean`, and `eject` delete them (ADR-0030, Decision 9). A file or a link
+ * at the plan's old path counts, and only regular files among the temporary ones. A linked
+ * `.calavera` is not looked into.
+ *
+ * @returns {Promise<string[]>}
+ */
+export async function oldPlanPaths() {
+  /** @type {string[]} */
+  const paths = [];
+  try {
+    if (!(await lstat(CALAVERA_ROOT)).isDirectory()) return paths;
+    for (const name of await namesInCalaveraRoot()) {
+      if (name !== PLAN_NAME && !isTemporaryPlanName(name)) continue;
+      const path = `${CALAVERA_ROOT}/${name}`;
+      const stats = await lstat(path);
+      if (stats.isFile() || (name === PLAN_NAME && stats.isSymbolicLink())) paths.push(path);
+    }
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") throw error;
+  }
+  return paths;
+}
+
+// A `.calavera/` that can be entered but not listed still lets the plan's own name be looked up.
+async function namesInCalaveraRoot() {
+  try {
+    return (await readdir(CALAVERA_ROOT)).sort();
+  } catch (error) {
+    const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+    if (code === "EACCES" || code === "EPERM") return [PLAN_NAME];
+    throw error;
+  }
+}
+
+/**
+ * Deletes `paths`, from `oldPlanPaths`, each on its own, and returns the ones it could not delete
+ * as leftovers.
+ *
+ * @param {string[]} paths
+ * @returns {Promise<{ removed: string[], leftovers: Leftover[] }>}
+ */
+export async function removeOldPlanFiles(paths) {
+  /** @type {string[]} */
+  const removed = [];
+  /** @type {Leftover[]} */
+  const leftovers = [];
+  for (const path of paths) {
+    try {
+      await rm(path, { force: true });
+      removed.push(path);
+    } catch (error) {
+      leftovers.push(planLeftover(resolve(path), "a plan file an earlier release wrote", error));
+    }
+  }
+  return { removed, leftovers };
+}
+
+/**
+ * Removes every regular file in `.calavera/tmp/` whose name matches `apply-plan.json.*.tmp`, which an
  * interrupted dry run can leave. It never follows a link and leaves anything else, and each file it
  * cannot remove is returned as a leftover with the remedy.
  *
@@ -135,14 +189,14 @@ function reasonOf(error) {
 export async function removeTemporaryPlanFiles() {
   let names;
   try {
-    names = await readdir(PLAN_FOLDER);
+    names = await readdir(TRANSIENT_ROOT);
   } catch {
     return [];
   }
   /** @type {Leftover[]} */
   const leftovers = [];
   for (const name of names.filter(isTemporaryPlanName)) {
-    const path = join(PLAN_FOLDER, name);
+    const path = join(TRANSIENT_ROOT, name);
     try {
       if (!(await lstat(path)).isFile()) continue;
       await rm(path, { force: true });
@@ -170,13 +224,13 @@ export function planLeftover(path, what, error) {
 }
 
 /**
- * Writes `plan` to `.calavera/apply-plan.json`, formatted with the project's formatter, through a
+ * Writes `plan` to `.calavera/tmp/apply-plan.json`, formatted with the project's formatter, through a
  * temporary file created with the exclusive flag and renamed into place, so an interrupted write
  * never leaves a partial plan and a link at the plan's path is replaced, never followed. Removes
- * leftover temporary plan files first, and creates `.calavera/` when it is missing. When the plan
- * cannot be written, the error names the path and the cause, an earlier plan stays, and the
- * function removes its own temporary file and the `.calavera/` folder it created when that folder
- * is empty (Decision 2).
+ * leftover temporary plan files first, and creates `.calavera/tmp/`, with the `.gitignore` that
+ * keeps it out of Git, when it is missing. When the plan cannot be written, the error names the path
+ * and the cause, an earlier plan stays, and the function removes its own temporary file and each
+ * folder it created when nothing else is in it (Decision 2).
  *
  * @param {ApplyPlan} plan
  * @param {() => Promise<import("./utils/project-formatter.js").ProjectFormatter>} loadFormatter
@@ -200,46 +254,68 @@ export async function writeApplyPlan(plan, loadFormatter) {
   } catch (error) {
     throw failure(error);
   }
+  let createdParent = false;
   let createdFolder = false;
   const temporary = join(
-    PLAN_FOLDER,
+    TRANSIENT_ROOT,
     `${PLAN_NAME}.${process.pid}-${randomBytes(4).toString("hex")}.tmp`,
   );
   try {
-    try {
-      await mkdir(PLAN_FOLDER);
-      createdFolder = true;
-    } catch (error) {
-      if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EEXIST") throw error;
-    }
-    const leftovers = await removeTemporaryPlanFiles();
-    await writeFile(temporary, text, { flag: "wx" });
-    await rename(temporary, APPLY_PLAN_PATH);
+    const leftovers = await retryWhileRemoved(async () => {
+      createdParent = (await makeFolder(CALAVERA_ROOT)) || createdParent;
+      createdFolder = (await makeFolder(TRANSIENT_ROOT)) || createdFolder;
+      await writeTransientIgnore();
+      await requireIgnoredTransientFiles();
+      const remaining = await removeTemporaryPlanFiles();
+      await writeFile(temporary, text, { flag: "wx" });
+      await rename(temporary, APPLY_PLAN_PATH);
+      return remaining;
+    });
     return { path, leftovers };
   } catch (error) {
     /** @type {unknown[]} */
     const cleanupErrors = [];
-    try {
-      await rm(temporary, { force: true });
-    } catch (cleanupError) {
-      cleanupErrors.push(cleanupError);
-    }
-    if (createdFolder) {
+    /** @param {() => Promise<unknown>} step */
+    const attempt = async (step) => {
       try {
-        // rmdir removes only an empty folder, so nothing written by anyone else is lost.
-        await rmdir(PLAN_FOLDER);
+        await step();
       } catch (cleanupError) {
         const code = /** @type {NodeJS.ErrnoException} */ (cleanupError).code;
         if (code !== "ENOENT" && code !== "ENOTEMPTY") cleanupErrors.push(cleanupError);
       }
-    }
+    };
+    await attempt(() => rm(temporary, { force: true }));
+    // rmdir removes only an empty folder, so nothing written by anyone else is lost.
+    if (createdFolder) await attempt(removeTransientFolderIfUnused);
+    if (createdParent) await attempt(() => rmdir(CALAVERA_ROOT));
     const written = failure(error);
     if (cleanupErrors.length === 0) throw written;
+    const created = createdParent ? CALAVERA_ROOT : createdFolder ? TRANSIENT_ROOT : undefined;
     throw new AggregateError(
       [error, ...cleanupErrors],
-      `${written.message} Removing its temporary file ${resolve(temporary)}${createdFolder ? ` or the ${PLAN_FOLDER} folder it created` : ""} also failed: ${cleanupErrors.map(reasonOf).join(" ")}`,
+      `${written.message} Removing its temporary file ${resolve(temporary)}${created ? ` or the ${created} folder it created` : ""} also failed: ${cleanupErrors.map(reasonOf).join(" ")}`,
       { cause: error },
     );
+  }
+}
+
+/**
+ * Runs `place`, and runs it again when a folder it uses is gone: an apply or a `clean` that runs
+ * at the same time removes `.calavera/tmp/` once nothing is left in it.
+ *
+ * @template T
+ * @param {() => Promise<T>} place
+ * @returns {Promise<T>}
+ */
+async function retryWhileRemoved(place) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await place();
+    } catch (error) {
+      const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+      // macOS reports EINVAL for a file created in a folder that is being removed.
+      if (attempt === 5 || (code !== "ENOENT" && code !== "EINVAL")) throw error;
+    }
   }
 }
 
@@ -253,7 +329,7 @@ export async function readPlanOnDisk() {
   try {
     stats = await lstat(APPLY_PLAN_PATH);
   } catch (error) {
-    // ENOTDIR: `.calavera` is a file, so no plan can be there.
+    // ENOTDIR: `.calavera` or `.calavera/tmp` is a file, so no plan can be there.
     const { code } = /** @type {NodeJS.ErrnoException} */ (error);
     if (code === "ENOENT" || code === "ENOTDIR") return { kind: "missing" };
     throw error;
@@ -375,8 +451,9 @@ function isPlanShape(plan) {
  * Deletes the plan when what is at its path is still what apply read in `onDisk`, so a plan that a
  * dry run running at the same time wrote since stays, and removes leftover temporary plan files
  * whether or not there was a plan. A link is removed itself, never followed, and anything that is
- * neither a file nor a link stays. A plan or temporary file that cannot be removed is returned as a
- * leftover, and never stops apply (Decision 4).
+ * neither a file nor a link stays. Then it removes `.calavera/tmp/` when nothing but its
+ * `.gitignore` is left (ADR-0030, Decision 9). A plan, temporary file, or folder that cannot be
+ * removed is returned as a leftover, and never stops apply (Decision 4).
  *
  * @param {PlanOnDisk} onDisk
  * @returns {Promise<{ removedPath?: string, leftovers: Leftover[] }>}
@@ -403,5 +480,10 @@ export async function deleteApplyPlan(onDisk) {
     }
   }
   leftovers.push(...(await removeTemporaryPlanFiles()));
+  try {
+    await removeTransientFolderIfUnused();
+  } catch (error) {
+    leftovers.push(planLeftover(resolve(TRANSIENT_ROOT), "the temporary folder", error));
+  }
   return { ...(removedPath === undefined ? {} : { removedPath }), leftovers };
 }

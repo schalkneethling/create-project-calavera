@@ -41,7 +41,9 @@ export async function snapshotDirectory(directory = ".") {
 }
 
 /** The plan a dry run writes for the apply that follows it (ADR-0024, Decision 1). */
-export const APPLY_PLAN_PATH = ".calavera/apply-plan.json";
+export const APPLY_PLAN_PATH = ".calavera/tmp/apply-plan.json";
+/** The file that keeps the plan's folder out of Git (ADR-0030, Decision 9). */
+export const TRANSIENT_IGNORE_PATH = ".calavera/tmp/.gitignore";
 
 /**
  * `value` as JSON with the keys of every object sorted and no whitespace, written here rather than
@@ -114,12 +116,13 @@ export async function payloadOnlyCopyHash(id) {
 }
 
 /**
- * ADR-0024, Decision 8: asserts that the only difference between `before` and `after`, two
- * snapshots of the project at `root` taken around a dry run, is the plan the dry run wrote at
- * `.calavera/apply-plan.json`, and that the plan holds `expected`. When the project had no
- * `.calavera/`, the folder the dry run created for the plan is allowed too, and the comparison
- * allows it only while it holds nothing but the plan. Every other path must be unchanged, so a
- * second write still fails.
+ * ADR-0024, Decision 8, and ADR-0030, Decision 9: asserts that the only difference between
+ * `before` and `after`, two snapshots of the project at `root` taken around a dry run, is the plan
+ * the dry run wrote at `.calavera/tmp/apply-plan.json` and the `.gitignore` of its folder, that the
+ * plan holds `expected`, and that the `.gitignore` holds the single line `*`. When the project had
+ * no `.calavera/` or `.calavera/tmp/`, the folders the dry run created are allowed too, and the
+ * comparison allows them only while they hold nothing but those two files. A `.gitignore` that was
+ * there before must be unchanged. Every other path must be unchanged, so a third write still fails.
  *
  * A snapshot is either what `snapshotDirectory(root)` returns, which keys each path as `root`
  * joined with the project path and records folders, or a Map of files only, keyed by their path
@@ -142,9 +145,19 @@ export async function assertOnlyApplyPlanWritten(
   const relativeKeys = before instanceof Map;
   const beforeEntries = before instanceof Map ? Object.fromEntries(before) : before;
   const afterEntries = after instanceof Map ? Object.fromEntries(after) : after;
-  const planKey = relativeKeys ? join(project, APPLY_PLAN_PATH) : join(root, APPLY_PLAN_PATH);
-  const folderKey = `${join(root, ".calavera")}/`;
-  const allowsFolder = !relativeKeys && !Object.hasOwn(beforeEntries, folderKey);
+  const key = (/** @type {string} */ path) =>
+    relativeKeys ? join(project, path) : join(root, path);
+  const planKey = key(APPLY_PLAN_PATH);
+  const ignoreKey = key(TRANSIENT_IGNORE_PATH);
+  const created = [
+    ...(relativeKeys
+      ? []
+      : [`${join(root, ".calavera")}/`, `${join(root, ".calavera/tmp")}/`].filter(
+          (folder) => !Object.hasOwn(beforeEntries, folder),
+        )),
+    ...(Object.hasOwn(beforeEntries, ignoreKey) ? [] : [ignoreKey]),
+    planKey,
+  ];
   assert.ok(Object.hasOwn(afterEntries, planKey), `the dry run wrote ${APPLY_PLAN_PATH}`);
   assert.ok(
     !Object.hasOwn(beforeEntries, planKey),
@@ -154,13 +167,11 @@ export async function assertOnlyApplyPlanWritten(
     afterEntries,
     {
       ...beforeEntries,
-      ...(allowsFolder ? { [folderKey]: afterEntries[folderKey] } : {}),
-      [planKey]: afterEntries[planKey],
+      ...Object.fromEntries(created.map((path) => [path, afterEntries[path]])),
     },
     "the dry run wrote something other than the plan",
   );
-  assert.deepEqual(
-    JSON.parse(await readFile(join(root, relativeKeys ? project : ".", APPLY_PLAN_PATH), "utf8")),
-    expected,
-  );
+  const directory = join(root, relativeKeys ? project : ".");
+  assert.equal(await readFile(join(directory, TRANSIENT_IGNORE_PATH), "utf8"), "*\n");
+  assert.deepEqual(JSON.parse(await readFile(join(directory, APPLY_PLAN_PATH), "utf8")), expected);
 }
