@@ -1,6 +1,6 @@
 # ADR-0034: The Agent Guidance Lives in `CALAVERA.md`, and `AGENTS.md` Only Points to It
 
-- **Status:** Proposed (2026-12-23)
+- **Status:** Accepted (2026-12-24, Schalk Neethling, on #1603)
 - **Date:** 2026-12-23
 - **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1603
 - **Code references:** Code is cited by file and symbol, not by line number.
