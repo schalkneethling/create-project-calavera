@@ -5454,10 +5454,13 @@ function planAgentsSection(current, guidanceText, guidanceWritten) {
 
   if (!guidanceWritten) return { type: "skip", reason: AGENT_BOOTSTRAP_NO_DESTINATION };
 
+  // The section keeps its own line endings, which may differ from the rest of the file. `eject`
+  // reads them to tell the line break the bootstrap added from a carriage return the person wrote.
+  const sectionCr = lines[startIndex]?.endsWith("\r") ? "\r" : "";
   const replacement = section
     .trimEnd()
     .split("\n")
-    .map((line) => `${line}${found.cr}`);
+    .map((line) => `${line}${sectionCr}`);
   // The end marker keeps its own line ending, or none at the end of the file.
   replacement[replacement.length - 1] = `${replacement.at(-1)?.replace(/\r$/, "")}${
     lines[endIndex]?.endsWith("\r") ? "\r" : ""

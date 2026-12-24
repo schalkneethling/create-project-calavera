@@ -810,3 +810,15 @@ test(
     });
   },
 );
+
+test("an updated section keeps its own line endings, so eject keeps a lone carriage return before it", async () => {
+  await inProject(async () => {
+    // The person's text ends in a carriage return, and an earlier bootstrap added a line feed.
+    const held = `# Mine\r\n${earlierSections[0].text.trimEnd()}`;
+    await writeFile("AGENTS.md", held);
+    await bootstrap();
+    assert.equal(await read("AGENTS.md"), `# Mine\r\n${SECTION.trimEnd()}`);
+    await eject();
+    assert.equal(await read("AGENTS.md"), "# Mine\r");
+  });
+});
