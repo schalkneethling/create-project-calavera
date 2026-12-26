@@ -388,3 +388,45 @@ test("eject that stops after a rollback says what it rolled back, and keeps the 
     await assertRolledBack();
   });
 });
+
+test("eject names the folder of each rollback in a workspace", async () => {
+  await inProjectWithPendingTransaction(async (project) => {
+    await writeFile("package.json", '{ "name": "fixture", "workspaces": ["packages/*"] }\n');
+    for (const member of ["app", "lib"]) {
+      const folder = join(project, "packages", member);
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, "package.json"), "{}\n");
+      process.chdir(folder);
+      if (member === "app") await writePendingTransaction();
+    }
+    process.chdir(project);
+    const result = await ejectProject(parseArgs(["eject", "--yes"]), { interactive: false });
+    const inApp = ROLLED_BACK.replace("Calavera", "eject").replace(/\.$/, " (in packages/app).");
+    assert.ok(result.message.startsWith(inApp), result.message);
+    assert.deepEqual(
+      result.folders.map(({ directory, rolledBackTransaction }) => [
+        directory,
+        rolledBackTransaction,
+      ]),
+      [
+        ["packages/app", REPORT],
+        [".", undefined],
+      ],
+    );
+
+    // A recovery that fails names its folder too, and what was rolled back before it.
+    for (const member of ["app", "lib"]) {
+      process.chdir(join(project, "packages", member));
+      await writePendingTransaction();
+    }
+    await writeFile(JOURNAL, "{bad");
+    process.chdir(project);
+    await assert.rejects(
+      ejectProject(parseArgs(["eject", "--yes"]), { interactive: false }),
+      (/** @type {Error} */ error) =>
+        error.message.startsWith(
+          `${inApp} In packages/lib: eject stopped before removing anything, because recovering`,
+        ),
+    );
+  });
+});

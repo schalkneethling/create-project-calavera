@@ -1904,13 +1904,13 @@ export async function foldersWithPendingTransaction(folders) {
 
 /**
  * Whether Calavera manages a workspace: whether any of its folders holds a state, a lock, or a recipe
- * (ADR-0030, Decision 4).
+ * (ADR-0030, Decision 4), or a pending transaction, whose recovery can bring one of them back.
  *
  * @param {string[]} folders Every folder of the workspace.
  */
 export async function isManagedWorkspace(folders) {
   for (const folder of folders) {
-    for (const path of [STATE_PATH, LOCK_PATH, CONFIG_FILE]) {
+    for (const path of [STATE_PATH, LOCK_PATH, CONFIG_FILE, TRANSACTION_PATH]) {
       if ((await entryKind(join(folder, path))) !== undefined) return true;
     }
   }

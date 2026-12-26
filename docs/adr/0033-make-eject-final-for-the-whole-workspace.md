@@ -86,7 +86,7 @@ Run in `repo`, `app`, `one`, or `lib`, `eject` covers those four folders. Run in
 
 ADR-0030, Decision 4, walks up to the nearest folder that `isWorkspaceRoot` recognizes. This ADR refines that in one case (question 5): when the nearest root does not list the folder but a higher one does, the higher one counts. Otherwise the root would include the member while the member would not include the root. Item 6 finds the mode of a project with the same function, so the two never disagree about which folders belong to it.
 
-**A parent workspace that Calavera does not manage is ignored** (owner decision, 2026-12-25). `eject` lists nothing there and changes nothing there. "Managed" has the meaning of ADR-0030, Decision 4: a workspace is managed when any of its folders is. A root without records of its own therefore still counts when another of its members has some, because an integration can be applied from each member and leave nothing at the root. When no folder of the workspace is managed, `eject` covers only the folder it runs in.
+**A parent workspace that Calavera does not manage is ignored** (owner decision, 2026-12-25). `eject` lists nothing there and changes nothing there. "Managed" has the meaning of ADR-0030, Decision 4: a workspace is managed when any of its folders is. A pending transaction counts too, because its recovery can bring a state back. A root without records of its own therefore still counts when another of its members has some, because an integration can be applied from each member and leave nothing at the root. When no folder of the workspace is managed, `eject` covers only the folder it runs in.
 
 A folder counts as a member of a root only when all of these hold:
 

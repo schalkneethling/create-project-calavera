@@ -144,6 +144,105 @@ const listed = (result) =>
     ]),
   );
 
+// ---- Decision 1: what the list says ----
+
+test("the list says what .calavera holds, and names what Calavera did not write in .calavera/tmp", async () => {
+  await inWorkspace(async (root) => {
+    await fullFootprint();
+    const plan = ".calavera/tmp/apply-plan.json";
+    for (const path of [
+      `${plan}.1.tmp`,
+      ".calavera/tmp/eject-abc123/package/file",
+      // Only the plan's own folder holds its temporary files.
+      ".calavera/tmp/mine/apply-plan.json.1.tmp",
+      ".calavera/tmp/mine/deep/file.md",
+      ".calavera/unknown.txt",
+      ".calavera/another.txt",
+    ]) {
+      await write(path, "x\n");
+    }
+    await mkdir(`${plan}.2.tmp`);
+    const list = async () => {
+      const folder = (await eject(root, ["--dry-run"])).folders[0];
+      return {
+        kept: folder?.kept,
+        items: (folder?.items ?? [])
+          .filter(({ path }) => path.startsWith(".calavera/"))
+          .map(({ kind, path, action, edits, reason }) => {
+            assert.equal(action, "delete", path);
+            return [kind, path, edits, ...(reason === undefined ? [] : [reason])];
+          }),
+      };
+    };
+    const { items, kept } = await list();
+    assert.deepEqual(kept, [".calavera/another.txt", ".calavera/unknown.txt"]);
+    assert.deepEqual(items, [
+      ["state", ".calavera/state.json", "not-checked"],
+      ["lock", ".calavera/artifacts.lock.json", "not-checked"],
+      ["cache", ".calavera/cache", "not-checked"],
+      ["transient", ".calavera/.staging", "not-checked"],
+      [
+        "transient",
+        ".calavera/.transactions",
+        "not-checked",
+        ".calavera/.transactions may hold backups of files that an interrupted command replaced. They go with it.",
+      ],
+      [
+        "transaction-lock",
+        LOCK_LEFTOVER,
+        "not-checked",
+        "A Calavera command that stopped left it.",
+      ],
+      [
+        "transient",
+        ".calavera/tmp",
+        "cannot-detect",
+        `It also holds what Calavera did not write, which goes with it: .calavera/tmp/.gitignore, .calavera/tmp/mine/apply-plan.json.1.tmp, .calavera/tmp/mine/deep/file.md, .calavera/tmp/notes.md.`,
+      ],
+      ["apply-plan", plan, "not-checked"],
+      ["apply-plan", `${plan}.1.tmp`, "not-checked"],
+      ["empty-folder", ".calavera/packages/empty", "not-checked"],
+      [
+        "package-folder",
+        PACKAGE_FOLDER,
+        "cannot-detect",
+        "No entry in .calavera/artifacts.lock.json names this package folder; edits cannot be detected.",
+      ],
+    ]);
+
+    // Without a file of the person's, the folder is Calavera's own, its .gitignore included.
+    for (const name of ["notes.md", "mine", "apply-plan.json.2.tmp"]) {
+      await rm(`.calavera/tmp/${name}`, { recursive: true });
+    }
+    await writeFile(".calavera/tmp/.gitignore", "*\n");
+    // Nothing but empty folders is left of the packages.
+    await rm(".calavera/packages", { recursive: true });
+    await mkdir(".calavera/packages");
+    const own = (await list()).items;
+    assert.deepEqual(
+      own.find(([, path]) => path === ".calavera/tmp"),
+      ["transient", ".calavera/tmp", "not-checked"],
+    );
+    assert.deepEqual(own.at(-1), ["empty-folder", ".calavera/packages", "not-checked"]);
+  });
+});
+
+test("a folder where the plan would be keeps .calavera/tmp, and says why", async () => {
+  await inWorkspace(async (root) => {
+    await writeFile("calavera.config.json", "{}\n");
+    await write(".calavera/tmp/apply-plan.json/mine.md", "mine\n");
+    const result = await eject(root);
+    assert.deepEqual(result.folders[0]?.reported, [
+      {
+        path: ".calavera/tmp",
+        reason:
+          ".calavera/tmp/apply-plan.json is not a file, and Calavera writes a file there, so eject leaves .calavera/tmp and all it holds. Remove it yourself if you no longer want it.",
+      },
+    ]);
+    assert.equal(await readFile(".calavera/tmp/apply-plan.json/mine.md", "utf8"), "mine\n");
+  });
+});
+
 // ---- Decision 4: the check before removal ----
 
 /** Builds one project with every kind of item that can exist beside the others. */
@@ -299,6 +398,8 @@ test("a footprint that arrives in any folder while the prompt waits stops the ru
       await manifest("packages/app");
       await writeFile("calavera.config.json", '{ "integrations": [] }\n');
       await write(".calavera/cache/index", "x\n");
+      // Another version of the package is on the list already.
+      await write("packages/app/.calavera/packages/skill-x/0.9.0/package.json", "{}\n");
       /** @type {Record<string, string>} */
       let before = {};
       await assert.rejects(
@@ -687,6 +788,8 @@ test("a Git hook script that links to another one in its folder is covered by it
   await inWorkspace(async (root) => {
     await manifest(".");
     await smallFootprint(".");
+    // One name sorts before the script it leads to, and one after it.
+    await symlink("pre-commit", ".vite-hooks/commit-msg");
     await symlink("pre-commit", ".vite-hooks/pre-push");
     const result = await eject(root);
     assert.deepEqual(listed(result), { ".": SMALL_PATHS });
@@ -710,6 +813,44 @@ test("a folder in place of the state is kept, and the run fails because the proj
       assert.equal(await readFile("packages/app/.calavera/state.json/mine.md", "utf8"), "mine\n");
     },
   );
+});
+
+test("a .calavera that is a submodule is kept, and the run fails because the project is still managed", async () => {
+  await ejectBeside(
+    async () => {
+      assert.equal(git("packages/app/.calavera", ["init", "-q"]).status, 0);
+    },
+    async (result) => {
+      assert.equal(result.status, "failed");
+      assert.match(result.message, /eject keeps packages\/app\/\.calavera\/state\.json, for/);
+      assert.equal(await readFile("packages/app/.calavera/state.json", "utf8"), "{}\n");
+    },
+  );
+});
+
+test("different changes to one file from two folders are kept, and the report names both paths", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".", ["packages/*"]);
+    await manifest("packages/app");
+    await smallFootprint(".");
+    // The root's .gitignore is the hook script of the member, so each plans another change of it.
+    const script = join(root, "packages/app", HOOK);
+    await write(script, HOOK_TEXT);
+    await symlink(`packages/app/${HOOK}`, ".gitignore");
+    const result = await eject(root);
+    assert.equal(await readFile(script, "utf8"), HOOK_TEXT);
+    const reasons = result.folders.flatMap(({ reported }) => reported);
+    assert.deepEqual(
+      reasons.map(({ path }) => path),
+      [HOOK, ".gitignore"],
+    );
+    for (const { reason } of reasons) {
+      assert.ok(
+        reason.startsWith(`${script} and ${join(root, ".gitignore")} lead to the same file`),
+        reason,
+      );
+    }
+  });
 });
 
 test("an AGENTS.md that a member links to the root's is listed once, at the root", async () => {
