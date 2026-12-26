@@ -443,6 +443,8 @@ const UNREADABLE = [
   { path: ".calavera/.transactions", hidden: ".calavera/.transactions/private" },
   { path: ".calavera/cache", hidden: ".calavera/cache/private" },
   { path: PACKAGE_FOLDER, hidden: `${PACKAGE_FOLDER}/private` },
+  { path: dirname(PACKAGE_FOLDER), hidden: dirname(PACKAGE_FOLDER) },
+  { path: ".calavera/packages", hidden: ".calavera/packages" },
   { path: ".agents/skills/calavera", hidden: ".agents/skills/calavera/private" },
   { path: ".calavera/state.json" },
   { path: ".calavera/artifacts.lock.json" },
@@ -497,7 +499,7 @@ for (const { path, hidden } of UNREADABLE) {
           await chmod(locked, restored);
         }
         assert.equal(result.status, "failed");
-        assert.match(result.message, /run eject again from any folder of the workspace/);
+        assert.match(result.message, /run eject again in packages\/app\./);
         const outcomes = Object.fromEntries(
           result.folders.map(({ directory, items }) => [
             directory,
@@ -516,10 +518,11 @@ for (const { path, hidden } of UNREADABLE) {
           error,
           `Calavera cannot read all of ${path} (EACCES), so eject leaves it. Make it readable, with everything in it, or remove it yourself.`,
         );
+        assert.match(result.message, /^Removed \d+ items? in 3 folders\. \d+ items? could not/);
         // Only what depends on the entry stays with it, and the last record of its folder.
         const expected = new Set([path, ".calavera/state.json"]);
         if (path === ".calavera/cache") expected.add(".gitignore");
-        if (path === PACKAGE_FOLDER) expected.add(".calavera/artifacts.lock.json");
+        if (PACKAGE_FOLDER.startsWith(path)) expected.add(".calavera/artifacts.lock.json");
         // Package folders are staged in this one.
         if (hidden === ".calavera/tmp") {
           expected.add(PACKAGE_FOLDER).add(".calavera/artifacts.lock.json");
@@ -616,6 +619,275 @@ test("a file listed as one file is never removed as a folder that takes its plac
     for (const { path } of items) {
       assert.equal(await readFile(join(path, "mine.md"), "utf8"), "mine\n");
     }
+  });
+});
+
+test("a folder that takes the place of a listed file or link is never removed", async () => {
+  await inWorkspace(async (root, outside) => {
+    await manifest(".");
+    await write(".agents/skills/calavera", "a file\n");
+    await mkdir(".calavera/packages/skill-x", { recursive: true });
+    await symlink(outside, ".calavera/cache");
+    await symlink(outside, ".calavera/packages/skill-x/1.0.0");
+    const paths = [
+      ".agents/skills/calavera",
+      ".calavera/cache",
+      ".calavera/packages/skill-x/1.0.0",
+    ];
+    const { folders } = await eject(root, ["--dry-run"]);
+    assert.deepEqual(folders[0]?.items.map(({ path }) => path).toSorted(), paths);
+    const items = folders[0]?.items.map((item) => ({ ...item, seen: "" })) ?? [];
+    for (const path of paths) {
+      await unlink(path);
+      await write(join(path, "mine.md"), "mine\n");
+    }
+    assert.deepEqual((await removeItems({ root, items }, EJECT_WORDS)).removed, []);
+    for (const path of paths) {
+      assert.equal(await readFile(join(path, "mine.md"), "utf8"), "mine\n");
+    }
+  });
+});
+
+test(
+  "a link to something eject cannot read is still only a link, so it goes",
+  needsModes,
+  async () => {
+    await inWorkspace(async (root, outside) => {
+      await manifest(".");
+      await write(".calavera/state.json", "{}\n");
+      const target = join(outside, "private.md");
+      await write(target, "mine\n");
+      await chmod(target, 0o000);
+      try {
+        for (const path of ["calavera.config.json", "CALAVERA.md"]) await symlink(target, path);
+        const result = await eject(root);
+        assert.equal(result.status, "ejected");
+        assert.deepEqual(await snapshotDirectory("."), await onlyManifest());
+      } finally {
+        await chmod(target, 0o644);
+      }
+      assert.equal(await readFile(target, "utf8"), "mine\n");
+    });
+  },
+);
+
+/** What is left of a project with one manifest and nothing else. */
+async function onlyManifest() {
+  const all = await snapshotDirectory(".");
+  return Object.fromEntries(
+    Object.entries(all).filter(([path]) => path === "package.json" || path.startsWith(".git/")),
+  );
+}
+
+test(
+  "an unreadable state leaves no empty AGENTS.md behind after the second run",
+  needsModes,
+  async () => {
+    await inWorkspace(async (root) => {
+      await manifest(".");
+      await agentBootstrap({ mcpHarness: "claude-code", packageManager: "npm" });
+      await chmod(".calavera/state.json", 0o000);
+      try {
+        assert.equal((await eject(root)).status, "failed");
+      } finally {
+        await chmod(".calavera/state.json", 0o644);
+      }
+      assert.equal((await eject(root)).status, "ejected");
+      assert.equal("AGENTS.md" in (await snapshotDirectory(".")), false);
+    });
+  },
+);
+
+test("an item eject cannot read is not counted as one it would remove", needsModes, async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await write(".calavera/state.json", "{}\n");
+    await chmod(".calavera/state.json", 0o000);
+    try {
+      const { message } = await eject(root, ["--dry-run"]);
+      assert.match(message, /eject would remove 0 items\. It cannot read 1 item, and leaves it\.$/);
+      // There is nothing to approve.
+      const result = await runIn(root, () =>
+        ejectProject(parseArgs(["eject"]), {
+          interactive: true,
+          show: () => {},
+          confirm: async () => assert.fail("asked"),
+        }),
+      );
+      assert.equal(result.status, "failed");
+    } finally {
+      await chmod(".calavera/state.json", 0o644);
+    }
+  });
+});
+
+test("an empty folder behind a folder that leads away is reported and stays", async () => {
+  await inWorkspace(async (root, outside) => {
+    await manifest(".");
+    await smallFootprint(".");
+    await mkdir(join(outside, "agents/calavera"), { recursive: true });
+    await symlink(join(outside, "agents"), ".agents");
+    const before = await snapshotDirectory(outside);
+    const result = await eject(root);
+    assert.deepEqual(
+      result.folders[0]?.reported.map(({ path }) => path),
+      [".agents/calavera"],
+    );
+    assert.deepEqual(await snapshotDirectory(outside), before);
+  });
+  // The same when the folder is a repository of its own.
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await smallFootprint(".");
+    await mkdir(".agents/calavera", { recursive: true });
+    assert.equal(git(".agents", ["init", "-q"]).status, 0);
+    await eject(root);
+    assert.equal((await fsPromises.stat(".agents/calavera")).isDirectory(), true);
+  });
+});
+
+test("eject removes the temporary folder it staged in, also when TMPDIR names it", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await write(".calavera/packages/skill-x/1.0.0/package.json", "{}\n");
+    await mkdir(".calavera/tmp");
+    const before = process.env["TMPDIR"];
+    process.env["TMPDIR"] = join(root, ".calavera/tmp");
+    try {
+      assert.equal((await eject(root)).status, "ejected");
+    } finally {
+      if (before === undefined) delete process.env["TMPDIR"];
+      else process.env["TMPDIR"] = before;
+    }
+    assert.deepEqual(await snapshotDirectory("."), await onlyManifest());
+  });
+});
+
+test("eject writes nothing into a repository in .calavera/tmp", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await write(".calavera/packages/skill-x/1.0.0/package.json", "{}\n");
+    await write(".calavera/tmp/work.md", "Not pushed yet.\n");
+    assert.equal(git(".calavera/tmp", ["init", "-q"]).status, 0);
+    const before = await snapshotDirectory(".calavera/tmp");
+    await eject(root);
+    assert.deepEqual(await snapshotDirectory(".calavera/tmp"), before);
+  });
+});
+
+test(
+  "an emptied folder that cannot be removed keeps the record, so a second run finishes",
+  needsModes,
+  async () => {
+    for (const [holder, emptied, file] of /** @type {const} */ ([
+      [".agents", ".agents/calavera", ".agents/calavera/mcp.md"],
+      [
+        ".calavera/packages",
+        ".calavera/packages/skill-x",
+        ".calavera/packages/skill-x/1.0.0/package.json",
+      ],
+    ])) {
+      await inWorkspace(async (root) => {
+        await manifest(".", ["packages/*"]);
+        await manifest("packages/app");
+        await smallFootprint("packages/app");
+        await write(join("packages/app", file), "{}\n");
+        await chmod(join("packages/app", holder), 0o555);
+        /** @type {EjectResult} */
+        let result;
+        try {
+          result = await eject(root);
+        } finally {
+          await chmod(join("packages/app", holder), 0o755);
+        }
+        assert.equal(result.status, "failed");
+        const kept = result.folders[0]?.items.filter(({ outcome }) => outcome !== "removed") ?? [];
+        assert.deepEqual(
+          kept.map(({ path, outcome }) => [path, outcome]).toSorted(),
+          [
+            [".calavera/state.json", "skipped"],
+            [emptied, "failed"],
+          ].toSorted(),
+        );
+        assert.equal((await eject(root)).status, "ejected");
+        await assert.rejects(fsPromises.lstat(join("packages/app", emptied)), { code: "ENOENT" });
+      });
+    }
+  },
+);
+
+test(
+  "a folder that failed and has no record is named, and a run there finishes",
+  needsModes,
+  async () => {
+    await inWorkspace(async (root) => {
+      await manifest(".", ["packages/*"]);
+      await smallFootprint(".");
+      for (const folder of ["packages/a", "packages/b"]) {
+        await manifest(folder);
+        await write(join(folder, "CALAVERA.md"), "# Edited\n");
+        await chmod(join(folder, "CALAVERA.md"), 0o000);
+      }
+      const { message } = await eject(root);
+      for (const folder of ["packages/a", "packages/b"]) {
+        await chmod(join(folder, "CALAVERA.md"), 0o644);
+      }
+      assert.match(message, /run eject again in packages\/a and packages\/b\.$/);
+      for (const folder of ["packages/a", "packages/b"]) {
+        assert.equal((await eject(join(root, folder))).status, "ejected");
+        await assert.rejects(fsPromises.lstat(join(folder, "CALAVERA.md")), { code: "ENOENT" });
+      }
+    });
+  },
+);
+
+test("a harness file that breaks while the prompt waits stops the run", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await smallFootprint(".");
+    /** @type {Record<string, string>} */
+    let before = {};
+    await assert.rejects(
+      approve(root, async () => {
+        await writeFile(".mcp.json", '{ "mcpServers": { "calavera": ');
+        before = await snapshotDirectory(".");
+      }),
+      /^Error: eject stopped before removing anything: \.mcp\.json cannot be parsed as JSON/,
+    );
+    assert.deepEqual(await snapshotDirectory("."), before);
+  });
+});
+
+test("a workspace folder that arrives while the prompt waits stops the run", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".", ["packages/*"]);
+    await smallFootprint(".");
+    /** @type {Record<string, string>} */
+    let before = {};
+    await assert.rejects(
+      approve(root, async () => {
+        await smallFootprint("packages/new");
+        before = await snapshotDirectory(".");
+      }),
+      /because the folders of the workspace changed since eject listed/,
+    );
+    assert.deepEqual(await snapshotDirectory("."), before);
+  });
+});
+
+test("a workspace file eject cannot use stops it with a remedy", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await smallFootprint(".");
+    await writeFile("pnpm-workspace.yaml", "packages: [a\n");
+    const before = await snapshotDirectory(".");
+    await assert.rejects(eject(root), (/** @type {Error} */ error) => {
+      assert.match(error.message, /^eject stopped before removing anything\. Calavera cannot tell/);
+      assert.match(error.message, /column \d+\. Repair the file, then run eject again\.$/);
+      assert.ok(error.cause instanceof Error);
+      return true;
+    });
+    assert.deepEqual(await snapshotDirectory("."), before);
   });
 });
 
@@ -1178,7 +1450,7 @@ test("a failure in one folder keeps the last record of that folder only, and a s
       syncBuiltinESMExports();
     }
     assert.equal(result.status, "failed");
-    assert.match(result.message, /run eject again from any folder of the workspace/);
+    assert.match(result.message, /run eject again in packages\/app\.$/);
     for (const { directory, items } of result.folders) {
       const outcomes = Object.fromEntries(items.map(({ path, outcome }) => [path, outcome]));
       const isBlocked = directory === "packages/app";

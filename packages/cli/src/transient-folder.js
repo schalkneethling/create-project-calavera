@@ -136,13 +136,19 @@ async function holdsTemporaryDirectory(root) {
  * folder is left as it is.
  *
  * @param {string} [root] The project folder.
+ * @param {{ evenAsTemporaryDirectory?: boolean }} [options] `evenAsTemporaryDirectory` when the folder
+ *   goes for good, because Calavera leaves the project.
  */
-export async function removeTransientFolderIfUnused(root = ".") {
+export async function removeTransientFolderIfUnused(
+  root = ".",
+  { evenAsTemporaryDirectory = false } = {},
+) {
   if (!(await hasTransientFolder(root))) return;
   const folder = join(root, TRANSIENT_ROOT);
   try {
     if ((await readdir(folder)).some((name) => name !== IGNORE_NAME)) return;
-    if (!(await hasOwnIgnoreFile(root)) || (await holdsTemporaryDirectory(root))) return;
+    if (!(await hasOwnIgnoreFile(root))) return;
+    if (!evenAsTemporaryDirectory && (await holdsTemporaryDirectory(root))) return;
     await rm(join(folder, IGNORE_NAME), { force: true });
     await rmdir(folder);
   } catch (error) {

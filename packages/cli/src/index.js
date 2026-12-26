@@ -8265,9 +8265,17 @@ export async function ejectProject(options, runtime = {}) {
   const refuse = !options.dryRun && !options.assumeYes && !interactive;
   assertEjectConfig(options.config);
   const start = await realpath(process.cwd());
-  const workspace = await findProjectFolders(start);
-  // Without that file, `eject` cannot know which folders belong to the project.
-  if (workspace.unreadable[0] !== undefined) throw workspace.unreadable[0];
+  const findWorkspace = async () => {
+    const found = await findProjectFolders(start);
+    const [cause] = found.unreadable;
+    if (cause === undefined) return found;
+    // Without that file, `eject` cannot know which folders belong to the project.
+    throw new Error(
+      `${EJECT_WORDS.stopped}. ${cause.message.replace(/\.$/, "")}. Repair the file, then ${EJECT_WORDS.again}.`,
+      { cause },
+    );
+  };
+  const workspace = await findWorkspace();
   const checkRecipe = () =>
     checkedRecipePath(start, options.config, { folders: workspace.folders, readRecipe });
   const recipePath = await checkRecipe();
@@ -8364,7 +8372,9 @@ export async function ejectProject(options, runtime = {}) {
     refuseProblems(plans);
   });
 
-  const count = plans.reduce((total, { items }) => total + items.length, 0);
+  const all = plans.flatMap(({ items }) => items);
+  const count = all.filter(({ unreadable }) => unreadable === undefined).length;
+  const unreadable = all.length - count;
   const listed = plans.filter(({ items }) => items.length > 0).length;
   const inFolders = folders.length > 1 ? ` in ${pluralizeCount(listed, "folder")}` : "";
   const scope =
@@ -8379,10 +8389,14 @@ export async function ejectProject(options, runtime = {}) {
       ? ` eject keeps ${keptRecords.join(" and ")}, for the reason below, so a part of Calavera stays in the project. Fix that, then run eject again.`
       : "";
 
-  if (count === 0 && keptRecords.length === 0) {
+  if (all.length === 0 && keptRecords.length === 0) {
     return result("nothing-to-do", `${prefix}eject found no Calavera footprint to remove here.`);
   }
-  const summary = `eject would remove ${pluralizeCount(count, "item")}${inFolders}.${scope}${stillManaged}`;
+  const left =
+    unreadable > 0
+      ? ` It cannot read ${pluralizeCount(unreadable, "item")}, and leaves ${unreadable === 1 ? "it" : "them"}.`
+      : "";
+  const summary = `eject would remove ${pluralizeCount(count, "item")}${inFolders}.${left}${scope}${stillManaged}`;
   if (options.dryRun) {
     return result("dry-run", `Dry run complete. Nothing was changed. ${summary}`);
   }
@@ -8419,7 +8433,14 @@ export async function ejectProject(options, runtime = {}) {
   // These checks cover every folder before anything goes in any of them.
   await afterRollback(async () => {
     await assertUnchanged(plans);
-    assertSameList(plans, await list());
+    if (!isDeepStrictEqual((await findWorkspace()).folders, workspace.folders)) {
+      throw new Error(
+        `${EJECT_WORDS.stopped}, because the folders of the workspace changed since eject listed what it would remove. Run eject again to see the new list.`,
+      );
+    }
+    const again = await list();
+    refuseProblems(again);
+    assertSameList(plans, again);
   });
   /** @type {Map<import("./eject.js").EjectPlan, EjectResultItem[]>} */
   const done = new Map();
@@ -8430,11 +8451,15 @@ export async function ejectProject(options, runtime = {}) {
   const outcomes = [...done.values()].flat().map(({ outcome }) => outcome);
   const removed = outcomes.filter((outcome) => outcome === "removed").length;
   const notRemoved = outcomes.length - removed;
+  // A run in a folder always covers that folder, also when the workspace holds no record anymore.
+  const failedIn = plans
+    .filter((plan) => done.get(plan)?.some(({ outcome }) => outcome !== "removed"))
+    .map(({ root: folder }) => (folder === root ? "the workspace root" : nameOf(folder)));
   const headline = `${prefix}Removed ${pluralizeCount(removed, "item")}${inFolders}.`;
   if (notRemoved > 0 || keptRecords.length > 0) {
     const failures =
       notRemoved > 0
-        ? ` ${pluralizeCount(notRemoved, "item")} could not be removed; each one says why below. Fix the cause, then run eject again${folders.length > 1 ? " from any folder of the workspace" : ""}.`
+        ? ` ${pluralizeCount(notRemoved, "item")} could not be removed; each one says why below. Fix the cause, then run eject again${folders.length > 1 ? ` in ${failedIn.join(" and ")}` : ""}.`
         : "";
     return result("failed", `${headline}${failures}${stillManaged}`, done);
   }
@@ -8452,7 +8477,7 @@ export async function ejectProject(options, runtime = {}) {
  * @returns {EjectResultItem}
  */
 function ejectResultItem(item, outcome, error) {
-  const { seen: _seen, unreadable: _unreadable, ...visible } = item;
+  const { seen: _seen, unreadable: _unreadable, wholeFolder: _wholeFolder, ...visible } = item;
   if (item.kind === "mcp-entry" || item.kind === "hook-script") delete visible.contents;
   return { ...visible, outcome, ...(error === undefined ? {} : { error }) };
 }

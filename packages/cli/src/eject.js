@@ -16,7 +16,6 @@
 // `path` is relative to it.
 
 import {
-  lstat,
   mkdtemp,
   readFile,
   readdir,
@@ -173,6 +172,7 @@ const CANNOT_DETECT = "edits cannot be detected";
  * @property {EjectItemKind} kind
  * @property {string} path The file or folder to delete, or the file to edit.
  * @property {string} [unreadable] Why the item stays, when Calavera cannot read all of it.
+ * @property {true} [wholeFolder] That the item was listed as a folder, which goes with all it holds.
  * @property {"delete" | "edit"} action An edit removes only Calavera's text from a file that stays.
  * @property {"unedited" | "edited" | "cannot-detect" | "not-checked"} edits What the item's check
  *   found. `not-checked` is Calavera's own record, cache, or transient folder, which has no check.
@@ -329,6 +329,9 @@ async function seenFor(root, kind, path) {
     return { seen };
   } catch (error) {
     if (!isAccessError(error)) throw error;
+    // Only the link goes, so it does not matter that what it leads to cannot be read.
+    const isLink = (await entryKind(resolve(root, path)).catch(() => undefined)) === "link";
+    if (isLink) return { seen: await seenAt(root, path, { identityOnly: true }) };
     return { seen: UNREADABLE, error: /** @type {NodeJS.ErrnoException} */ (error) };
   }
 }
@@ -540,7 +543,7 @@ function cacheBlockEdit(state, stateProblem, lines, { command }) {
  *
  * @param {"guidance-file" | "calavera-guidance" | "fallback-guidance" | "mcp-notes" | "coderabbit-config"} kind
  * @param {string} path
- * @param {import("./eject-location.js").TextEntry} entry
+ * @param {Pick<import("./eject-location.js").TextEntry, "linked" | "seen">} entry
  * @param {boolean} written Whether the text is one Calavera wrote.
  * @param {CommandWords} words
  * @param {string} [editedReason] Why the text counts as edited; needed only when `written` is
@@ -650,6 +653,10 @@ async function planAgentsGuidance(root, guidanceTexts, createdAgentsFile, words)
   // `AGENTS.md` is the project's file, so anything there that is not a file holds no guidance.
   if (entry === undefined) return {};
   const { text, seen } = entry;
+  // An earlier run removed the section and could not read the state that says who created the file.
+  if (createdAgentsFile && !entry.linked && text.trim() === "") {
+    return { items: [textFileItem("guidance-file", path, entry, true, words)] };
+  }
   const hasSection = AGENT_BOOTSTRAP_SECTION_BLOCK.names.some((name) => text.includes(name));
   if (!hasSection && !text.includes(AGENT_BOOTSTRAP_MARKER)) return {};
   const removeByHand = "Remove it, both markers included, yourself if you no longer want it.";
@@ -752,8 +759,14 @@ async function planCalaveraGuidanceFile(root, kind, path, written, editedReason,
     entry = await readTextEntry(root, path);
   } catch (error) {
     if (!isAccessError(error)) throw error;
-    const cause = /** @type {NodeJS.ErrnoException} */ (error);
-    return { items: [unreadableItem(kind, path, cause, words)] };
+    const { seen, error: cause } = await seenFor(root, kind, path);
+    return {
+      items: [
+        cause === undefined
+          ? textFileItem(kind, path, { linked: true, seen }, true, words)
+          : unreadableItem(kind, path, cause, words),
+      ],
+    };
   }
   if (entry === undefined) {
     return {
@@ -1695,7 +1708,15 @@ async function listFolder(root, { sources, words, recipe }) {
         return;
       }
       const described = await describe();
-      items.push({ kind, path, action: "delete", edits: "not-checked", ...described, seen });
+      items.push({
+        kind,
+        path,
+        action: "delete",
+        edits: "not-checked",
+        ...described,
+        seen,
+        ...(found === "folder" ? { wholeFolder: true } : {}),
+      });
     });
   const recipeEdits = async () => ({
     edits: /** @type {const} */ ("cannot-detect"),
@@ -1840,9 +1861,19 @@ async function listCalaveraFolder(root, own, draft, words) {
   if (packagesKind === "link") {
     await own("package-folder", PACKAGE_PATH);
   } else if (packagesKind === "folder") {
-    const ids = await namesIn(root, PACKAGE_PATH);
-    if (ids.length === 0) await listEmptyFolder(root, PACKAGE_PATH, items);
-    for (const id of ids) {
+    /**
+     * Lists `path` itself as the item that cannot be read when `list` cannot read what it holds.
+     *
+     * @param {string} path
+     * @param {() => Promise<void>} list
+     */
+    const listOrKeep = (path, list) =>
+      list().catch((error) => {
+        if (!isAccessError(error)) throw error;
+        items.push(unreadableItem("package-folder", path, error, words));
+      });
+    /** @param {string} id */
+    const listPackage = async (id) => {
       const idPath = `${PACKAGE_PATH}/${id}`;
       const idKind = await entryKind(resolve(root, idPath));
       const versions = await namesIn(root, idPath);
@@ -1861,7 +1892,12 @@ async function listCalaveraFolder(root, own, draft, words) {
           )),
         }));
       }
-    }
+    };
+    await listOrKeep(PACKAGE_PATH, async () => {
+      const ids = await namesIn(root, PACKAGE_PATH);
+      if (ids.length === 0) await listEmptyFolder(root, PACKAGE_PATH, items);
+      for (const id of ids) await listOrKeep(`${PACKAGE_PATH}/${id}`, () => listPackage(id));
+    });
   } else if (packagesKind !== undefined) {
     draft.kept.push(PACKAGE_PATH);
   }
@@ -1964,7 +2000,7 @@ export async function checkedRecipePath(root, config, { folders, readRecipe }) {
   );
   if (asText !== undefined && asText !== asGiven) {
     throw refuse(
-      "leads somewhere else than its text says, because of a symbolic link before .. or a slash after a file",
+      "leads somewhere else than its text says, for example because of a symbolic link before .. or a slash after a file",
     );
   }
   const kind = await entryKind(absolute);
@@ -2264,9 +2300,11 @@ async function removePackageFolder(root, path, { command, again }) {
   }
   // #1599: nothing is staged through a linked folder, which could lead outside the project.
   await refuseLinkedArtifactFolders([TRANSIENT_ROOT], root);
-  await makeFolder(join(root, CALAVERA_ROOT));
-  await makeFolder(join(root, TRANSIENT_ROOT));
-  await writeTransientIgnore(root);
+  if (staging === undefined) {
+    await makeFolder(join(root, CALAVERA_ROOT));
+    await makeFolder(join(root, TRANSIENT_ROOT));
+    await writeTransientIgnore(root);
+  }
   const holder = await mkdtemp(join(root, TRANSIENT_ROOT, EJECT_HOLDER_PREFIX));
   const staged = join(holder, "package");
   await rename(resolve(root, path), staged);
@@ -2400,11 +2438,11 @@ async function removeItem(root, item, words) {
     await writeFile(target, /** @type {string} */ (item.contents));
   } else if (item.kind === "empty-folder") {
     await rmdir(target);
-  } else if (!FOLDER_KINDS.has(item.kind)) {
+  } else if (!item.wholeFolder) {
     await unlink(target).catch((error) => {
       if (codeOf(error) !== "ENOENT") throw error;
     });
-  } else if (item.kind === "package-folder" && (await lstat(target)).isDirectory()) {
+  } else if (item.kind === "package-folder") {
     await removePackageFolder(root, item.path, words);
   } else {
     await rm(target, { recursive: true, force: true });
@@ -2475,7 +2513,7 @@ export async function removeItems({ root, items }, words) {
   // goes before the last record, which stays when the folder cannot be removed.
   if (items.some(({ kind }) => kind === "package-folder")) {
     try {
-      await removeTransientFolderIfUnused(root);
+      await removeTransientFolderIfUnused(root, { evenAsTemporaryDirectory: true });
     } catch (error) {
       // The folder is one item: the plan's, moved from removed, when the run has it.
       fail(
@@ -2484,24 +2522,29 @@ export async function removeItems({ root, items }, words) {
       );
     }
   }
-  if (lastRecord !== undefined) await remove(lastRecord);
-  if (items.length === 0) return outcome;
-
   const idFolders = new Set(
     outcome.removed
       .filter(({ kind, path }) => kind === "package-folder" && path !== PACKAGE_PATH)
       .map(({ path }) => dirname(path)),
   );
-  // Nothing below a linked `.calavera` is Calavera's to remove.
-  const isLinked = (await entryKind(join(root, CALAVERA_ROOT))) === "link";
-  const inCalavera = isLinked ? [] : [...idFolders, PACKAGE_PATH, STAGING_ROOT, CALAVERA_ROOT];
-  for (const folder of new Set([...inCalavera, MCP_NOTES_ROOT])) {
+  /** @param {string} folder */
+  const removeEmptied = async (folder) => {
+    // A folder without an item in it was not emptied by this run.
+    if (!items.some(({ path }) => isPathInside(folder, path))) return;
     try {
-      await removeIfEmpty(join(root, folder));
+      if ((await locationOf(root, folder, "delete")).inside)
+        await removeIfEmpty(join(root, folder));
     } catch (error) {
-      fail(unlisted("empty-folder", folder), error);
+      // The folder that holds it is gone too.
+      if (codeOf(error) !== "ENOENT") fail(unlisted("empty-folder", folder), error);
     }
+  };
+  // Before the last record, which stays when one of them does, so the next run finds the folder.
+  for (const folder of [...idFolders, PACKAGE_PATH, STAGING_ROOT, MCP_NOTES_ROOT]) {
+    await removeEmptied(folder);
   }
+  if (lastRecord !== undefined) await remove(lastRecord);
+  await removeEmptied(CALAVERA_ROOT);
   return outcome;
 }
 

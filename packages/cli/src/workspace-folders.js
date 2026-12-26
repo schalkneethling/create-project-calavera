@@ -91,7 +91,9 @@ async function workspaceMembers(directory, patterns, created) {
   }
   if (created !== undefined && isPathBelow(directory, created)) {
     for await (const path of glob(included, options)) {
-      if (resolve(directory, path) === created) members.add(created);
+      // The real path, because a file system that ignores case matches other spellings too.
+      const match = await realpath(resolve(directory, path));
+      if (match === created) members.add(created);
     }
   }
   return members;

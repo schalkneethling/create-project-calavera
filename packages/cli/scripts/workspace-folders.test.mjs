@@ -2,7 +2,7 @@
 // Issue #1602, ADR-0033, Decision 2: which folders form one project. `eject-workspace.test.mjs`
 // covers what `eject` does with them.
 import assert from "node:assert/strict";
-import { mkdir, mkdtempDisposable, realpath, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtempDisposable, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import test from "node:test";
@@ -235,6 +235,16 @@ test("a folder without a package.json is a member when it holds a record, or whe
       ),
     );
     assert.deepEqual(await withManifest("packages/skip"), ["packages/skip"]);
+    // A file system that ignores case matches another spelling of the folder too.
+    await writeFile(join(root, "package.json"), '{ "workspaces": ["Packages/other"] }');
+    const ignoresCase = await lstat(join(root, "PACKAGES")).then(
+      () => true,
+      () => false,
+    );
+    assert.deepEqual(
+      await withManifest("packages/other"),
+      ignoresCase ? ["packages/other", "."] : ["packages/other"],
+    );
     await mkdir(join(root, "elsewhere"));
     assert.deepEqual(await withManifest("elsewhere"), ["elsewhere"]);
   });

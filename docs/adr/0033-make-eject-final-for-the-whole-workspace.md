@@ -131,7 +131,7 @@ The refusal of `package.json` stays. Two spellings of one path, such as `./calav
 
 The list groups the items by folder. A heading names the folder relative to the root of the project, and `.` is the root. Folders without anything to say are left out. Above the groups, the list says how many folders it covers, and it names the folder `eject` ran in when that folder is not the root, because that person may not expect the rest.
 
-After approval, `eject` reads every item of every folder again. When one item changed, nothing is removed in any folder, and the message names the folder and the item. `eject` then lists every folder a second time, and stops in the same way when the second list has something that the first one did not, such as a state that arrived while the prompt waited. The removal starts directly after these checks.
+After approval, `eject` reads every item of every folder again. When one item changed, nothing is removed in any folder, and the message names the folder and the item. `eject` then lists every folder a second time, and stops in the same way when the second list has something that the first one did not, such as a state that arrived while the prompt waited, or when the folders of the workspace are not the same anymore. The removal starts directly after these checks.
 
 | Item                                                                                                                     | What the check reads                                                                       |
 | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
@@ -151,7 +151,7 @@ One function computes the value for the third row. It extends what `packageCopyH
 2. `eject` leaves that item whole and removes everything else.
 3. The run ends as `failed`, names the item and the remedy, and keeps the last record of that folder, so a second run finishes.
 
-An item that could be read at only one of the two times, when it was listed or at the check, counts as changed and stops the run. A file whose contents decide whether it is Calavera's, such as `.gitignore`, still stops the run when it cannot be read, and so does a path that `eject` cannot inspect at all.
+An item that could be read at only one of the two times, when it was listed or at the check, counts as changed and stops the run. For a link, it does not matter that `eject` cannot read what it leads to, because only the link goes. A file whose contents decide whether it is Calavera's, such as `.gitignore`, still stops the run when it cannot be read, and so does a path that `eject` cannot inspect at all.
 
 **A single file is removed as a file.** `eject` deletes it with `unlink`, which refuses a folder. A folder that takes the place of a listed file after the check is therefore never deleted.
 
@@ -170,9 +170,9 @@ packages/lib:  the same
 ```
 
 - **Each folder keeps its own last record.** ADR-0032, Decision 3, applies to each folder separately. A failure in `packages/app` keeps the state of `packages/app` and does not stop or change any other folder (ADR-0030, Decision 4).
-- **The run then ends as `failed`,** with exit status 1. The report names each failed item, its cause, and the remedy: fix the cause and run `eject` again from any folder of the workspace.
+- **The run then ends as `failed`,** with exit status 1. The report names each failed item, its cause, and the remedy: fix the cause and run `eject` again in the folder that failed. A run there always covers that folder, also when no record is left in the workspace.
 - **The next run finds what is left,** because the folders are found through the workspace files of the package manager, not through Calavera's records.
-- **Empty folders are items.** After the last file goes, `eject` removes the folders it emptied. An interrupted run can stop between the two, and today such an empty folder stays forever, because `eject` reports it as the person's. An empty `.calavera/`, an empty folder below it where Calavera writes, and an empty `.agents/calavera/` are therefore listed and removed. No file is lost, because an empty folder holds none.
+- **Empty folders are items.** `eject` removes the folders it emptied before it removes the last record, so a folder that cannot go keeps that record. An interrupted run can stop between the two, and today such an empty folder stays forever, because `eject` reports it as the person's. An empty `.calavera/`, an empty folder below it where Calavera writes, and an empty `.agents/calavera/` are therefore listed and removed. No file is lost, because an empty folder holds none.
 
 ### 6. The marker lines
 
@@ -313,6 +313,8 @@ The test that an edited whole-file `AGENTS.md` is kept and reported, even after 
 Three other tests of a person's file at or in `.calavera/tmp/` keep their assertion about the file, and only stop calling `selectEjectItems`: "--yes keeps a file a person has at .calavera/tmp", "eject --yes keeps a file that arrives in .calavera/tmp/ while the plan is made", and "eject removes nothing when a file arrives in .calavera/tmp/ after the plan was made", all in `eject-plan.test.mjs`. The two tests of a folder at the plan's path in `apply-plan-cleanup.test.mjs` pass as they are.
 
 The owner approved one more change on 2026-12-26: "a linked parent folder retargeted to an identical copy after the plan stops the removal" in `eject-plan.test.mjs`. For a linked `.calavera`, the item and the message now name `.calavera`, because the link is one item (Decision 3). The stop and the unchanged project stay asserted, and the case of `.agents/skills` does not change.
+
+The tests of #1603 in `calavera-guidance.test.mjs` came after this list was written. Three of them change as Decision 1 says: "an edited section stays and is reported", "an edited CALAVERA.md is listed as edited and removed only after approval", and "eject says why an edited CALAVERA.md needs approval". The list still marks the edit, and the item now goes.
 
 These lists come from reading the tests, not from running them against the new code. If the implementation finds another C8 test that cannot pass, the work stops and a decision issue is opened.
 
