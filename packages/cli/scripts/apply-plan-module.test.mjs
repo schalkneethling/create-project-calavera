@@ -20,6 +20,7 @@ import test from "node:test";
 import {
   APPLY_PLAN_PATH,
   deleteApplyPlan,
+  isForcePlan,
   isTemporaryPlanName,
   lockHash,
   plannedArtifacts,
@@ -352,6 +353,8 @@ function file(value) {
   });
 }
 
+const managedFile = { kind: "managed-file", path: ".editorconfig", digest: "sha256-x" };
+
 test("apply refuses a plan that is not a plan object, lacks a field, or names an unknown artifact", () => {
   for (const [value, problem] of /** @type {const} */ ([
     ["null", "does not hold a plan object"],
@@ -375,6 +378,23 @@ test("apply refuses a plan that is not a plan object, lacks a field, or names an
       { ...plan, packageCopies: [{ id: "skill-project-goal", version: "0.1.0" }] },
       "does not have the fields a plan holds",
     ],
+    // ADR-0031, Decision 5: a boolean `force`, and overwrites only with it, each with its fields.
+    ...[
+      { force: undefined },
+      { force: "true" },
+      { overwrites: undefined },
+      { force: false, overwrites: [managedFile] },
+      ...[
+        null,
+        "managed-file",
+        { ...managedFile, kind: "other" },
+        { ...managedFile, path: "" },
+        { ...managedFile, digest: "" },
+        { ...managedFile, script: "lint" },
+        { ...managedFile, kind: "package-script" },
+        { ...managedFile, kind: "package-script", script: 1 },
+      ].map((item) => ({ force: true, overwrites: [item] })),
+    ].map((fields) => [{ ...plan, ...fields }, "does not have the fields a plan holds"]),
     [
       { ...plan, artifacts: [{ ...artifact, id: "not-an-artifact" }] },
       "does not have the fields a plan holds",
@@ -391,6 +411,21 @@ test("apply refuses a plan that is not a plan object, lacks a field, or names an
       },
       JSON.stringify(value),
     );
+});
+
+test("a plan is a plan with force only when it is a file this release reads and its force is true", () => {
+  assert.equal(isForcePlan(file({ ...plan, force: true })), true);
+  for (const onDisk of [
+    file({ ...plan, force: false }),
+    file({ ...plan, force: "true" }),
+    file({ ...plan, schemaVersion: 2, force: true }),
+    file("null"),
+    file("{"),
+    /** @type {const} */ ({ kind: "missing" }),
+    /** @type {const} */ ({ kind: "other" }),
+    /** @type {const} */ ({ kind: "link", target: "plan.json" }),
+  ])
+    assert.equal(isForcePlan(onDisk), false, JSON.stringify(onDisk));
 });
 
 // Merge-gate review of PR #1456: the parser's error stays the cause, so its position survives.
