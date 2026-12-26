@@ -1,0 +1,804 @@
+// @ts-check
+// Issue #1602, ADR-0033: `eject` is final and covers the whole workspace. These tests cover what the
+// command does across folders: which folders belong to the project (Decision 2), what it never
+// touches (Decision 3), the check before removal in every folder (Decision 4), the last record of
+// each folder (Decision 5), the marker lines (Decision 6), and a running command (Decision 7).
+// `eject-command.test.mjs` covers the command in a project of one folder.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fsPromises, {
+  appendFile,
+  chmod,
+  cp,
+  mkdir,
+  mkdtempDisposable,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
+import { readlinkSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { hostname, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { CODE_RABBIT_CONFIG_FIRST_LINE } from "../src/ai/artifacts.js";
+import { STEP_ORDER } from "../src/eject.js";
+import { planGitignoreBlocks } from "../src/ignore-lines.js";
+import { planViteHookBlock } from "../src/ai/vite-hook-blocks.js";
+import { agentBootstrap, ejectProject, parseArgs } from "../src/index.js";
+import { snapshotDirectory } from "./project-snapshot.mjs";
+
+/** @typedef {import("../src/index.js").EjectResult} EjectResult */
+
+const TRANSIENT_NAMES = ["apply-plan.json", ".gitignore", "notes.md"];
+const PACKAGE_FOLDER = ".calavera/packages/skill-project-goal/0.1.0";
+const LOCK_FILE = ".calavera/artifact-transaction.lock";
+const LOCK_LEFTOVER = `${LOCK_FILE}.${"0".repeat(64)}.takeover`;
+const HOOK = ".vite-hooks/pre-commit";
+const HOOK_TEXT =
+  "#!/bin/sh\n# calavera:hook-x:start\necho hook-x\n# calavera:hook-x:end\nvp staged\n";
+const GITIGNORE_TEXT =
+  "node_modules/\n# calavera:stylelint:start\n.stylelintcache\n# calavera:stylelint:end\n# calavera:artifact-cache:start\n.calavera/cache/\n# calavera:artifact-cache:end\n";
+
+/** @param {string} path @param {string} text */
+async function write(path, text) {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, text);
+}
+
+/** @param {string} cwd @param {string[]} args */
+function git(cwd, args) {
+  const run = spawnSync("git", args, { cwd, encoding: "utf8" });
+  return { status: run.status, stdout: run.stdout.trim(), stderr: run.stderr };
+}
+
+/**
+ * Runs `callback` in a new temporary folder that is a Git repository unless `repository` is false.
+ * The folder has a sibling, `outside`, for what must stay as it is.
+ *
+ * @param {(root: string, outside: string) => Promise<void>} callback
+ * @param {{ repository?: boolean }} [options]
+ */
+async function inWorkspace(callback, { repository = true } = {}) {
+  await using holder = await mkdtempDisposable(join(tmpdir(), "calavera-eject-workspace-"));
+  const base = await realpath(holder.path);
+  const root = join(base, "repo");
+  const outside = join(base, "outside");
+  const originalDirectory = process.cwd();
+  await mkdir(root);
+  await mkdir(outside);
+  if (repository) assert.equal(git(root, ["init", "-q"]).status, 0);
+  process.chdir(root);
+  try {
+    await callback(root, outside);
+  } finally {
+    process.chdir(originalDirectory);
+  }
+}
+
+/** A workspace manifest. @param {string} path @param {string[]} [workspaces] */
+const manifest = (path, workspaces) =>
+  write(
+    join(path, "package.json"),
+    `${JSON.stringify({ name: "x", ...(workspaces ? { workspaces } : {}) })}\n`,
+  );
+
+/**
+ * A small footprint in `folder`: the state, the recipe, `CALAVERA.md`, and a Git hook block.
+ *
+ * @param {string} folder
+ */
+async function smallFootprint(folder) {
+  await write(join(folder, ".calavera/state.json"), "{}\n");
+  await write(join(folder, "calavera.config.json"), '{ "integrations": [] }\n');
+  await write(join(folder, "CALAVERA.md"), "# Edited\n");
+  await write(join(folder, HOOK), HOOK_TEXT);
+}
+const SMALL_PATHS = [
+  ".calavera/state.json",
+  "calavera.config.json",
+  HOOK,
+  "CALAVERA.md",
+].toSorted();
+
+/** @param {string} cwd @param {() => Promise<EjectResult>} run */
+async function runIn(cwd, run) {
+  const before = process.cwd();
+  process.chdir(cwd);
+  try {
+    return await run();
+  } finally {
+    process.chdir(before);
+  }
+}
+
+/** @param {string} cwd @param {string[]} [args] The flags after `eject`. */
+const eject = (cwd, args = ["--yes"]) =>
+  runIn(cwd, () => ejectProject(parseArgs(["eject", ...args]), { interactive: false }));
+
+/** @param {string} cwd @param {() => Promise<void>} [beforeAnswer] What happens while the prompt waits. */
+const approve = (cwd, beforeAnswer = async () => {}) =>
+  runIn(cwd, () =>
+    ejectProject(parseArgs(["eject"]), {
+      interactive: true,
+      show: () => {},
+      confirm: async () => {
+        await beforeAnswer();
+        return true;
+      },
+    }),
+  );
+
+/** The paths of the items of each folder. @param {EjectResult} result */
+const listed = (result) =>
+  Object.fromEntries(
+    result.folders.map(({ directory, items }) => [
+      directory,
+      items.map(({ path }) => path).toSorted(),
+    ]),
+  );
+
+// ---- Decision 4: the check before removal ----
+
+/** Builds one project with every kind of item that can exist beside the others. */
+async function fullFootprint() {
+  await agentBootstrap({ mcpHarness: "claude-code", packageManager: "npm" });
+  await writeFile("calavera.config.json", '{ "profile": "minimal" }\n');
+  await write(".calavera/artifacts.lock.json", '{ "schemaVersion": 1, "artifacts": [] }\n');
+  await write(".calavera/cache/index", "x\n");
+  for (const name of TRANSIENT_NAMES) await write(`.calavera/tmp/${name}`, "{}\n");
+  await write(".calavera/.staging/old/file", "x\n");
+  await write(".calavera/.transactions/old/file", "x\n");
+  await write(LOCK_LEFTOVER, "x\n");
+  await write(`${PACKAGE_FOLDER}/package.json`, "{}\n");
+  await write(`${PACKAGE_FOLDER}/skill/SKILL.md`, "# Goal\n");
+  await mkdir(".calavera/packages/empty", { recursive: true });
+  await write("AGENTS.calavera.md", "# Old\n");
+  await write(".agents/calavera/mcp.md", "# Notes\n");
+  await write(HOOK, HOOK_TEXT);
+  await write(".gitignore", GITIGNORE_TEXT);
+  await write(".coderabbit.yaml", `${CODE_RABBIT_CONFIG_FIRST_LINE}\n`);
+}
+
+/** @param {string} path */
+const append = (path) => appendFile(path, "x\n");
+/** @param {string} path */
+const replaceWithLink = async (path) => {
+  await rename(path, `${path}-moved`);
+  await symlink(`${path}-moved`, path);
+};
+/** @param {string} name */
+const addFile = (name) => (/** @type {string} */ path) => write(join(path, name), "mine\n");
+
+/**
+ * A change of each kind of item after the list. The cache and an empty folder have no content to
+ * compare, so a link in their place is the change.
+ *
+ * @type {Record<import("../src/eject.js").EjectItemKind, { path: string, change: (path: string) => Promise<void>, prepare?: () => Promise<void> }>}
+ */
+const CHANGES = {
+  state: { path: ".calavera/state.json", change: append },
+  lock: { path: ".calavera/artifacts.lock.json", change: append },
+  recipe: { path: "calavera.config.json", change: append },
+  cache: { path: ".calavera/cache", change: replaceWithLink },
+  transient: { path: ".calavera/tmp", change: addFile("arrived.md") },
+  "apply-plan": { path: ".calavera/tmp/apply-plan.json", change: append },
+  "transaction-lock": { path: LOCK_LEFTOVER, change: append },
+  "empty-folder": { path: ".calavera/packages/empty", change: replaceWithLink },
+  "base-skill": { path: ".agents/skills/calavera", change: addFile("notes/mine.md") },
+  // The payload is in skill/, so this file is outside what the lock records.
+  "package-folder": { path: PACKAGE_FOLDER, change: addFile("arrived.md") },
+  gitignore: { path: ".gitignore", change: append },
+  "hook-script": { path: HOOK, change: append },
+  "guidance-section": { path: "AGENTS.md", change: append },
+  "calavera-guidance": { path: "CALAVERA.md", change: append },
+  "fallback-guidance": { path: "AGENTS.calavera.md", change: append },
+  "mcp-notes": { path: ".agents/calavera/mcp.md", change: append },
+  "mcp-entry": { path: ".mcp.json", change: append },
+  "coderabbit-config": { path: ".coderabbit.yaml", change: append },
+  "guidance-file": {
+    path: "AGENTS.md",
+    change: append,
+    // The whole file that release 2.0.0 wrote.
+    prepare: () =>
+      cp(
+        fileURLToPath(new URL("../fixtures/agent-guidance/guidance/2.0.0.md", import.meta.url)),
+        "AGENTS.md",
+      ),
+  },
+  "calavera-link": {
+    path: ".calavera",
+    change: async (path) => {
+      await unlink(path);
+      await symlink("other", path);
+    },
+    prepare: async () => {
+      await rename(".calavera", "shared");
+      await symlink("shared", ".calavera");
+    },
+  },
+};
+
+test("the cases below cover every kind of item", () => {
+  assert.deepEqual(Object.keys(CHANGES).toSorted(), Object.keys(STEP_ORDER).toSorted());
+});
+
+for (const [kind, { path, change, prepare }] of Object.entries(CHANGES)) {
+  for (const folder of ["packages/app", "."]) {
+    test(`a ${kind} item that changes after the list in ${folder} stops the run in every folder`, async () => {
+      await inWorkspace(async (root) => {
+        await fullFootprint();
+        await prepare?.();
+        // Members with the same footprint, so a run that went on would remove something elsewhere.
+        await cp(root, join(root, "../copy"), { recursive: true, verbatimSymlinks: true });
+        await rm("../copy/.git", { recursive: true });
+        await cp("../copy", "packages/app", { recursive: true, verbatimSymlinks: true });
+        await manifest("packages/app");
+        await manifest(".", ["packages/*"]);
+
+        const dryRun = await eject(root, ["--dry-run"]);
+        const found = dryRun.folders
+          .find(({ directory }) => directory === folder)
+          ?.items.find((item) => item.path === path);
+        assert.equal(found?.kind, kind, `the list names ${path}`);
+
+        /** @type {Record<string, string>} */
+        let before = {};
+        const changed = join(folder, path);
+        await assert.rejects(
+          approve(root, async () => {
+            await change(resolve(folder, path));
+            before = await snapshotDirectory(".");
+          }),
+          (/** @type {Error} */ error) => {
+            assert.match(error.message, /^eject stopped before removing anything, because /);
+            assert.ok(error.message.includes(`${changed}`), error.message);
+            assert.match(error.message, /Run eject again to see the new list\.$/);
+            return true;
+          },
+        );
+        assert.ok(Object.keys(before).length > 0, "the change happened");
+        assert.deepEqual(await snapshotDirectory("."), before);
+      });
+    });
+  }
+}
+
+// ---- Decision 2: which folders belong to the project ----
+
+/** The workspace of ADR-0033, Decision 2, with a footprint in every folder. */
+async function nestedWorkspace() {
+  await manifest(".", ["packages/*"]);
+  await manifest("packages/app", ["plugins/*"]);
+  await manifest("packages/app/plugins/one");
+  await manifest("packages/lib");
+  await manifest("packages/vendor");
+  assert.equal(git("packages/vendor", ["init", "-q"]).status, 0);
+  await manifest("examples/demo");
+  for (const folder of [
+    ".",
+    "packages/app",
+    "packages/app/plugins/one",
+    "packages/lib",
+    "packages/vendor",
+    "examples/demo",
+  ]) {
+    await smallFootprint(folder);
+  }
+}
+const COVERED = ["packages/app", "packages/app/plugins/one", "packages/lib", "."];
+
+test("eject leaves the same project behind from the root, a member, and a nested workspace", async () => {
+  /** @type {Record<string, string>[]} */
+  const after = [];
+  for (const start of COVERED) {
+    await inWorkspace(async (root) => {
+      await nestedWorkspace();
+      const outsideBefore = [
+        await snapshotDirectory("packages/vendor"),
+        await snapshotDirectory("examples/demo"),
+      ];
+      const result = await eject(join(root, start));
+      assert.equal(result.status, "ejected", start);
+      assert.deepEqual(
+        listed(result),
+        Object.fromEntries(COVERED.map((folder) => [folder, SMALL_PATHS])),
+        start,
+      );
+      // The submodule is named with its reason and the remedy, and not changed.
+      assert.deepEqual(
+        result.elsewhere.map(({ reason }) => reason),
+        ["it belongs to another Git repository, such as a submodule"],
+      );
+      assert.deepEqual(result.elsewhere[0]?.paths.toSorted(), SMALL_PATHS);
+      assert.equal(result.elsewhere[0]?.directory, "packages/vendor");
+      assert.deepEqual(
+        [await snapshotDirectory("packages/vendor"), await snapshotDirectory("examples/demo")],
+        outsideBefore,
+      );
+      await rm(".git", { recursive: true });
+      await rm("packages/vendor/.git", { recursive: true });
+      after.push(await snapshotDirectory("."));
+    });
+  }
+  for (const snapshot of after) assert.deepEqual(snapshot, after[0]);
+});
+
+for (const [start, name] of [
+  ["packages/vendor", "a submodule"],
+  ["examples/demo", "a folder no workspace root lists"],
+]) {
+  test(`eject in ${name} leaves the workspace around it unchanged`, async () => {
+    await inWorkspace(async (root) => {
+      await nestedWorkspace();
+      const around = async () =>
+        Object.fromEntries(
+          Object.entries(await snapshotDirectory(".")).filter(
+            ([path]) => !path.startsWith(`${start}/`),
+          ),
+        );
+      const before = await around();
+      const result = await eject(join(root, /** @type {string} */ (start)));
+      assert.equal(result.status, "ejected");
+      assert.deepEqual(listed(result), { ".": SMALL_PATHS });
+      assert.deepEqual(await around(), before);
+    });
+  });
+}
+
+test("a workspace without Git is covered whole, and a member with a repository of its own is not", async () => {
+  await inWorkspace(
+    async (root) => {
+      await manifest(".", ["packages/*"]);
+      for (const folder of [".", "packages/app", "packages/own"]) {
+        if (folder !== ".") await manifest(folder);
+        await smallFootprint(folder);
+      }
+      assert.equal(git("packages/own", ["init", "-q"]).status, 0);
+      const before = await snapshotDirectory("packages/own");
+      const result = await eject(join(root, "packages/app"));
+      assert.deepEqual(Object.keys(listed(result)), ["packages/app", "."]);
+      assert.deepEqual(await snapshotDirectory("packages/own"), before);
+    },
+    { repository: false },
+  );
+});
+
+for (const [file, text] of [
+  ["package.json", "{bad"],
+  ["pnpm-workspace.yaml", "packages: [\n"],
+]) {
+  test(`a workspace ${file} that cannot be parsed stops eject in every folder`, async () => {
+    await inWorkspace(async (root) => {
+      await manifest(".", ["packages/*"]);
+      await manifest("packages/app");
+      await smallFootprint(".");
+      await smallFootprint("packages/app");
+      await writeFile(/** @type {string} */ (file), /** @type {string} */ (text));
+      const before = await snapshotDirectory(".");
+      for (const start of [".", "packages/app"]) {
+        await assert.rejects(
+          eject(join(root, start)),
+          (/** @type {Error} */ error) =>
+            error.message.includes(join(root, /** @type {string} */ (file))),
+          start,
+        );
+      }
+      assert.deepEqual(await snapshotDirectory("."), before);
+    });
+  });
+}
+
+// ---- Decision 3: what eject never touches ----
+
+/**
+ * Runs `eject --yes` in a workspace that `build` changed, and asserts that the folder outside the
+ * repository is unchanged.
+ *
+ * @param {(root: string, outside: string) => Promise<void>} build
+ * @param {(result: EjectResult, root: string) => Promise<void>} check
+ */
+async function ejectBeside(build, check) {
+  await inWorkspace(async (root, outside) => {
+    await manifest(".", ["packages/*"]);
+    await manifest("packages/app");
+    await smallFootprint("packages/app");
+    await smallFootprint(outside);
+    await manifest(outside);
+    await build(root, outside);
+    const before = await snapshotDirectory(outside);
+    await check(await eject(root), root);
+    assert.deepEqual(await snapshotDirectory(outside), before);
+  });
+}
+
+test("a workspace pattern with .. finds no member outside the root", async () => {
+  await ejectBeside(
+    () => manifest(".", ["packages/*", "../outside"]),
+    async (result) => {
+      assert.deepEqual(listed(result), { "packages/app": SMALL_PATHS });
+      assert.deepEqual(
+        result.elsewhere.map(({ directory, reason }) => [directory, reason]),
+        [["../outside", "it is not below the workspace root that lists it"]],
+      );
+    },
+  );
+});
+
+test("a member that a link leads to is outside, and its folder stays as it is", async () => {
+  await ejectBeside(
+    async (_root, outside) => {
+      await manifest(".", ["packages/app", "packages/linked"]);
+      await symlink(outside, "packages/linked");
+    },
+    async (result, root) => {
+      assert.deepEqual(listed(result), { "packages/app": SMALL_PATHS });
+      assert.deepEqual(
+        result.elsewhere.map(({ reason }) => reason),
+        ["the symbolic link packages/linked leads to it"],
+      );
+      assert.ok(Object.hasOwn(await snapshotDirectory(root), join(root, "packages/linked")));
+    },
+  );
+});
+
+test("an item below a linked parent folder that leads out is kept and reported", async () => {
+  await ejectBeside(
+    async (_root, outside) => {
+      await write(join(outside, "skills/calavera/SKILL.md"), "# Theirs\n");
+      await symlink(outside, "packages/app/.agents");
+    },
+    async (result) => {
+      assert.equal(result.status, "ejected");
+      assert.deepEqual(listed(result), { "packages/app": SMALL_PATHS });
+      assert.match(
+        result.folders[0]?.reported.find(({ path }) => path === ".agents/skills/calavera")
+          ?.reason ?? "",
+        /leads outside the project folder or into another Git repository, so eject leaves it/,
+      );
+    },
+  );
+});
+
+test("an .agents folder that is a submodule is kept and reported", async () => {
+  await ejectBeside(
+    async () => {
+      await write("packages/app/.agents/skills/calavera/SKILL.md", "# Shared\n");
+      assert.equal(git("packages/app/.agents", ["init", "-q"]).status, 0);
+    },
+    async (result) => {
+      assert.deepEqual(listed(result), { "packages/app": SMALL_PATHS });
+      assert.deepEqual(
+        result.folders[0]?.reported.map(({ path }) => path),
+        [".agents/skills/calavera"],
+      );
+      assert.equal(
+        await readFile("packages/app/.agents/skills/calavera/SKILL.md", "utf8"),
+        "# Shared\n",
+      );
+    },
+  );
+});
+
+for (const path of [
+  ".agents/skills/calavera",
+  PACKAGE_FOLDER,
+  ".calavera/cache",
+  ".calavera/.staging",
+  ".calavera/.transactions",
+  ".calavera/tmp",
+]) {
+  test(`a clone inside ${path} is never removed`, async () => {
+    await ejectBeside(
+      async () => {
+        const clone = join("packages/app", path, "deep/clone");
+        await write(join(clone, "work.md"), "Not pushed yet.\n");
+        assert.equal(git(clone, ["init", "-q"]).status, 0);
+      },
+      async (result) => {
+        const [folder] = result.folders;
+        assert.equal(
+          folder?.items.some((item) => item.path === path),
+          false,
+        );
+        assert.match(
+          folder?.reported.find((report) => report.path === path)?.reason ?? "",
+          /deep\/clone\/\.git is a Git repository inside/,
+        );
+        assert.equal(
+          await readFile(join("packages/app", path, "deep/clone/work.md"), "utf8"),
+          "Not pushed yet.\n",
+        );
+        assert.equal(result.status, "ejected");
+      },
+    );
+  });
+}
+
+test("--config stops for anything that is not a recipe of this folder, and nothing changes", async () => {
+  await inWorkspace(async (root, outside) => {
+    await manifest(".", ["packages/*"]);
+    await manifest("packages/app");
+    await smallFootprint(".");
+    await smallFootprint("packages/app");
+    await smallFootprint(outside);
+    await writeFile("tsconfig.json", "{}\n");
+    await write("vendor/recipe.json", '{ "integrations": [] }\n');
+    assert.equal(git("vendor", ["init", "-q"]).status, 0);
+    await symlink(outside, "linked");
+    const before = [await snapshotDirectory("."), await snapshotDirectory(outside)];
+    /** @type {[string, RegExp][]} */
+    const cases = [
+      [".", /leads outside the project folder|does not name a file/],
+      ["packages", /does not name a file/],
+      ["tsconfig.json", /does not name a Calavera recipe/],
+      ["missing.json", /names nothing/],
+      ["vendor/recipe.json", /leads outside the project folder or into another Git repository/],
+      ["linked/calavera.config.json", /leads outside the project folder/],
+      ["../outside/calavera.config.json", /leads outside the project folder/],
+      [".calavera/state.json", /lies in \.calavera/],
+      ["packages/app/calavera.config.json", /another folder of this workspace/],
+      ["package.json", /names a package\.json/],
+    ];
+    for (const [config, reason] of cases) {
+      for (const args of [["--yes"], ["--dry-run"]]) {
+        await assert.rejects(eject(root, [...args, "--config", config]), (error) => {
+          assert.ok(error instanceof Error);
+          assert.match(error.message, reason, config);
+          assert.match(error.message, /leave --config out/);
+          return true;
+        });
+      }
+    }
+    assert.deepEqual([await snapshotDirectory("."), await snapshotDirectory(outside)], before);
+  });
+});
+
+test("--config adds its recipe to the default one, and two spellings of a path are one item", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await smallFootprint(".");
+    await writeFile("other.json", '{ "integrations": [] }\n');
+    const same = await eject(root, ["--dry-run", "--config", "./calavera.config.json"]);
+    assert.deepEqual(listed(same), { ".": SMALL_PATHS });
+    const result = await eject(root, ["--yes", "--config", "./other.json"]);
+    assert.deepEqual(listed(result), { ".": [...SMALL_PATHS, "other.json"].toSorted() });
+  });
+});
+
+test("a folder in place of the state is kept, and the run fails because the project is still managed", async () => {
+  await ejectBeside(
+    async () => {
+      await rm("packages/app/.calavera/state.json");
+      await write("packages/app/.calavera/state.json/mine.md", "mine\n");
+    },
+    async (result) => {
+      assert.equal(result.status, "failed");
+      assert.match(
+        result.message,
+        /eject keeps packages\/app\/\.calavera\/state\.json, for the reason below, so Calavera still manages the project/,
+      );
+      assert.equal(await readFile("packages/app/.calavera/state.json/mine.md", "utf8"), "mine\n");
+    },
+  );
+});
+
+test("an AGENTS.md that a member links to the root's is listed once, at the root", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".", ["packages/*"]);
+    await manifest("packages/app");
+    await writeFile("AGENTS.md", "# Mine\n");
+    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm" });
+    await symlink("../../AGENTS.md", "packages/app/AGENTS.md");
+    const result = await eject(root);
+    assert.equal(result.status, "ejected");
+    assert.deepEqual(Object.keys(listed(result)), ["."]);
+    assert.ok(listed(result)["."]?.includes("AGENTS.md"));
+    assert.equal(await readFile("packages/app/AGENTS.md", "utf8"), "# Mine\n");
+  });
+});
+
+// ---- Decisions 1 and 4: --yes and an approved run ----
+
+test("eject --yes and an approved interactive run leave the same workspace", async () => {
+  /** @type {Record<string, string>[]} */
+  const after = [];
+  for (const run of [
+    (/** @type {string} */ root) => approve(root),
+    (/** @type {string} */ root) => eject(root),
+  ]) {
+    await inWorkspace(async (root) => {
+      await fullFootprint();
+      await manifest(".", ["packages/*"]);
+      await manifest("packages/app");
+      await smallFootprint("packages/app");
+      assert.equal((await run(root)).status, "ejected");
+      const snapshot = await snapshotDirectory(".");
+      assert.deepEqual(
+        Object.keys(snapshot).filter((path) => /calavera/i.test(path)),
+        [],
+      );
+      after.push(
+        Object.fromEntries(Object.entries(snapshot).filter(([path]) => !path.startsWith(".git/"))),
+      );
+    });
+  }
+  assert.deepEqual(after[1], after[0]);
+});
+
+test("a run that cannot ask lists every folder and changes nothing", async () => {
+  await inWorkspace(async (root) => {
+    await nestedWorkspace();
+    const before = await snapshotDirectory(".");
+    const result = await eject(join(root, "packages/lib"), ["--json"]);
+    assert.equal(result.status, "refused");
+    assert.deepEqual(Object.keys(listed(result)).toSorted(), COVERED.toSorted());
+    assert.match(result.message, /although you ran eject in packages\/lib/);
+    assert.deepEqual(await snapshotDirectory("."), before);
+  });
+});
+
+// ---- Decision 5: a failure stays in its folder ----
+
+test("a failure in one folder keeps the last record of that folder only, and a second run from another folder finishes", async (t) => {
+  await inWorkspace(async (root) => {
+    await nestedWorkspace();
+    const blocked = join(root, "packages/app/CALAVERA.md");
+    const original = fsPromises.rm;
+    const mock = t.mock.method(
+      fsPromises,
+      "rm",
+      async (/** @type {Parameters<typeof original>} */ ...args) => {
+        if (resolve(String(args[0])) === blocked) throw new Error("the disk refused");
+        return original(...args);
+      },
+    );
+    syncBuiltinESMExports();
+    /** @type {EjectResult} */
+    let result;
+    try {
+      result = await eject(root);
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(result.status, "failed");
+    assert.match(result.message, /run eject again from any folder of the workspace/);
+    for (const { directory, items } of result.folders) {
+      const outcomes = Object.fromEntries(items.map(({ path, outcome }) => [path, outcome]));
+      const isBlocked = directory === "packages/app";
+      assert.equal(outcomes["CALAVERA.md"], isBlocked ? "failed" : "removed", directory);
+      assert.equal(outcomes[".calavera/state.json"], isBlocked ? "skipped" : "removed", directory);
+      assert.equal(outcomes["calavera.config.json"], "removed", directory);
+    }
+    const second = await eject(join(root, "packages/lib"));
+    assert.equal(second.status, "ejected");
+    assert.deepEqual(listed(second), {
+      "packages/app": [".calavera/state.json", "CALAVERA.md"],
+    });
+    assert.equal((await eject(root)).status, "nothing-to-do");
+  });
+});
+
+test("a linked .calavera goes last, and stays when another removal fails", async () => {
+  await inWorkspace(async (root, outside) => {
+    await manifest(".");
+    await smallFootprint(".");
+    await rm(".calavera", { recursive: true });
+    await write(join(outside, "state.json"), "{}\n");
+    await symlink(outside, ".calavera");
+    const before = await snapshotDirectory(outside);
+    await write(".agents/calavera/mcp.md", "# Notes\n");
+    await chmod(".agents/calavera", 0o500);
+    try {
+      const failed = await eject(root);
+      assert.equal(failed.status, "failed");
+      const link = failed.folders[0]?.items.find(({ kind }) => kind === "calavera-link");
+      assert.equal(link?.outcome, "skipped");
+    } finally {
+      await chmod(".agents/calavera", 0o700);
+    }
+    const second = await eject(root);
+    assert.equal(second.status, "ejected");
+    assert.equal(Object.hasOwn(await snapshotDirectory("."), ".calavera"), false);
+    assert.deepEqual(await snapshotDirectory(outside), before);
+  });
+});
+
+// ---- Decision 7: a running command ----
+
+/** The lock of a command that runs: the process that started this test file. */
+function runningLock() {
+  /** @type {string | null} Only Linux has it. */
+  let pidNamespace = null;
+  try {
+    pidNamespace = readlinkSync("/proc/self/ns/pid");
+  } catch {
+    // Not Linux.
+  }
+  return `${JSON.stringify({
+    pid: process.ppid,
+    hostname: hostname(),
+    platform: process.platform,
+    pidNamespace,
+    startedAt: new Date().toISOString(),
+  })}\n`;
+}
+
+test("a command that runs in another folder stops eject before the list", async () => {
+  await inWorkspace(async (root) => {
+    await nestedWorkspace();
+    await write(join("packages/app", LOCK_FILE), runningLock());
+    const before = await snapshotDirectory(".");
+    for (const args of [["--yes"], ["--dry-run"], []]) {
+      await assert.rejects(
+        eject(join(root, "packages/lib"), args),
+        /^Error: In packages\/app: Another Calavera command, process \d+/,
+      );
+    }
+    assert.deepEqual(await snapshotDirectory("."), before);
+  });
+});
+
+test("a command that starts in another folder while the prompt waits stops eject after approval", async () => {
+  await inWorkspace(async (root) => {
+    await nestedWorkspace();
+    /** @type {Record<string, string>} */
+    let before = {};
+    await assert.rejects(
+      approve(root, async () => {
+        await write(join("packages/app", LOCK_FILE), runningLock());
+        before = await snapshotDirectory(".");
+      }),
+      /In packages\/app: Another Calavera command, process \d+/,
+    );
+    assert.deepEqual(await snapshotDirectory("."), before);
+  });
+});
+
+// ---- Decision 6: the marker lines ----
+
+test("after eject Git still ignores the integration's paths, the hook still runs, and apply adds no line twice", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await smallFootprint(".");
+    await writeFile(".gitignore", GITIGNORE_TEXT);
+    await chmod(HOOK, 0o755);
+    const runHook = () =>
+      // `vp staged` is not what this test checks, so an empty function stands in for it.
+      spawnSync("sh", ["-ec", `vp() { :; }; . ./${HOOK}`], { encoding: "utf8" }).stdout;
+    assert.equal(runHook(), "hook-x\n");
+    const mode = (await snapshotDirectory("."))[HOOK]?.split(" ").at(-1);
+
+    assert.equal((await eject(root)).status, "ejected");
+
+    const gitignore = await readFile(".gitignore", "utf8");
+    assert.equal(gitignore, "node_modules/\n.stylelintcache\n");
+    assert.equal(git(root, ["check-ignore", ".stylelintcache"]).stdout, ".stylelintcache");
+    const hook = await readFile(HOOK, "utf8");
+    assert.equal(hook, "#!/bin/sh\necho hook-x\nvp staged\n");
+    assert.equal(runHook(), "hook-x\n");
+    assert.equal((await snapshotDirectory("."))[HOOK]?.split(" ").at(-1), mode);
+
+    const ignorePlan = planGitignoreBlocks({
+      contents: gitignore,
+      declared: [{ integration: "stylelint", lines: [".stylelintcache"] }],
+      records: [],
+    });
+    assert.equal(ignorePlan.contents, gitignore);
+    const hookPlan = planViteHookBlock({
+      path: HOOK,
+      contents: hook,
+      artifactId: "hook-x",
+      line: "echo hook-x",
+      recorded: undefined,
+    });
+    assert.equal(hookPlan.contents, hook);
+  });
+});

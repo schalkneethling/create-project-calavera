@@ -91,18 +91,6 @@ function blockText(integration, lines, cr) {
   return [start, ...lines, end].map((text) => `${text}${cr}\n`).join("");
 }
 
-/**
- * The `.gitignore` text without the block `found` locates, both markers included. Every line
- * outside the block keeps its bytes. Apply removes the block of an integration the recipe no longer
- * selects this way, and `eject` removes the artifact cache block (ADR-0017).
- *
- * @param {import("./utils/marked-block.js").FoundBlock} found A block `findBlock` found.
- * @returns {string}
- */
-export function withoutGitignoreBlock(found) {
-  return withoutBlock(found);
-}
-
 /** @param {string} pattern */
 const withoutEndSlashes = (pattern) => pattern.replace(/^\//, "").replace(/\/$/, "");
 
@@ -184,7 +172,7 @@ export function planGitignoreBlocks({ contents, declared, records, command = "ap
       );
       continue;
     }
-    text = withoutGitignoreBlock(found);
+    text = withoutBlock(found);
     changes.push({
       path: GITIGNORE_PATH,
       integration: record.integration,
