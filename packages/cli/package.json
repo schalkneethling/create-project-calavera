@@ -1,6 +1,6 @@
 {
   "name": "create-project-calavera",
-  "version": "7.2.0",
+  "version": "7.2.1",
   "description": "Compose and apply modern tooling recipes for JavaScript and TypeScript projects.",
   "keywords": [
     "cli",
