@@ -981,6 +981,28 @@ for (const planned of [1, 2, 3]) {
   });
 }
 
+test("an edit to .claude/settings.json while apply writes the wired hooks is kept, and the error names only the written hooks", async () => {
+  const path = ".claude/settings.json";
+  await inProject({ [CONFIG]: "mine\n", [path]: "{}\n" }, async () => {
+    const recipe = recipeWith([GUARD], ["editorconfig"]);
+    await dryRun(recipe);
+    await editAfterWrite(
+      (written) => written.includes(".vite-hooks/"),
+      (write) => write(path, '{ "model": "mine" }\n'),
+      async () => {
+        await assert.rejects(apply(recipe), (/** @type {Error} */ error) => {
+          assert.match(error.message, /before replacing \.claude\/settings\.json/);
+          const written = error.message.split("Already written in this run: ")[1];
+          assert.match(written, /\.vite-hooks\/pre-commit/);
+          assert.ok(!written.includes(path), error.message);
+          return true;
+        });
+      },
+    );
+    assert.equal(await readFile(path, "utf8"), '{ "model": "mine" }\n');
+  });
+});
+
 test("a stop does not name a wiring file that apply left unchanged as written", async () => {
   await inProject({ ".claude/settings.json": "{}\n" }, async () => {
     await apply(recipeWith([GUARD], ["editorconfig"]), {});

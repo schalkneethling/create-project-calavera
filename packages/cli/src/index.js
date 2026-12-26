@@ -4660,9 +4660,11 @@ async function applyRecipeHere(
     // still plans correctly: a block or group that already holds what apply would write is
     // unchanged whatever the record says, and the old record still names a block to remove.
     // Writing the record first would instead record text the files never received.
-    for (const { path } of changedWiring) await assertUnchanged(path);
-    await writeArtifactWiring(wiringPlan.files);
-    for (const { path } of changedWiring) writtenArtifacts.add(path);
+    for (const file of changedWiring) {
+      await assertUnchanged(file.path);
+      await writeArtifactWiring([file]);
+      writtenArtifacts.add(file.path);
+    }
     if (packageJSONWrites || !packageJSONUnchanged) await assertUnchanged("package.json");
     // #1085: package.json is written right before the state, whose record of a package.json
     // Calavera created holds the hash of this text, so no other write can fail between the two.
