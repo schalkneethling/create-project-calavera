@@ -26,7 +26,7 @@ import {
   readViteHookBlock,
   viteHookCommandProblem,
 } from "./vite-hook-blocks.js";
-import { markers } from "../utils/marked-block.js";
+import { linesOutsideBlocks, markers } from "../utils/marked-block.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -73,7 +73,8 @@ const VITE_HOOKS_DISPATCHER = ".vite-hooks/_";
  * @property {"vite-hook" | "claude-settings"} kind
  * @property {"write" | "update" | "unchanged"} type
  * @property {string} [block] The command line in the artifact's block, for a vite-hook change.
- * @property {string} [removedBlock] The command line of a block apply removes, because the artifact no longer wires that hook or the recipe no longer selects the artifact.
+ * @property {string} [removedBlock] The command line of a block apply removes, because the artifact no longer wires that hook, the recipe no longer selects the artifact, or, with `skippedLines`, the script holds the line outside the block; empty when the person had emptied that block.
+ * @property {{ line: string }[]} [skippedLines] The command line, when the script holds it outside Calavera's blocks, so apply leaves it to the person and records no block (ADR-0033, Decision 6).
  * @property {HookGroupChange[]} [groupChanges] The groups added, replaced, or removed, for a claude-settings change.
  * @property {boolean} [reformatted] Whether rewriting .claude/settings.json also changes the layout of text outside the groups.
  * @property {true} [deselected] Present when apply removes the change's text because the recipe no longer selects the artifact.
@@ -303,7 +304,9 @@ export async function planArtifactWiring({
         continue;
       }
       file.contents = plan.contents;
-      record.viteHooks = { ...record.viteHooks, [hook]: line };
+      if (plan.block !== undefined) {
+        record.viteHooks = { ...record.viteHooks, [hook]: plan.block };
+      }
       changes.push({
         artifact: artifact.id,
         path,
@@ -314,7 +317,9 @@ export async function planArtifactWiring({
             : file.original === undefined
               ? "write"
               : "update",
-        block: line,
+        ...(plan.block === undefined ? {} : { block: plan.block }),
+        ...(plan.removedBlock === undefined ? {} : { removedBlock: plan.removedBlock }),
+        ...(plan.skippedLines === undefined ? {} : { skippedLines: plan.skippedLines }),
       });
     }
 
@@ -573,6 +578,10 @@ function isObject(value) {
  * selects the artifact: apply writes the wiring of a selected artifact again, and removes the
  * wiring of a deselected one. Doctor only reads; it never changes a file.
  *
+ * A recorded line that stands outside Calavera's blocks is present: the person keeps it as their
+ * own, and the next apply writes no block for it (ADR-0033, Decision 6). Its script is still
+ * checked, because the hook runs it.
+ *
  * @param {object} options
  * @param {WiringRecord[]} options.records The aiWiring of the state record.
  * @param {Set<string>} options.selected The artifacts the recipe selects.
@@ -646,6 +655,18 @@ export async function artifactWiringFindings({
         contents === undefined
           ? /** @type {const} */ ({ found: false })
           : readViteHookBlock(path, contents, id);
+      // For a deselected artifact, apply stops on a block that no longer holds the recorded line,
+      // so an emptied one is still an edit there.
+      const isOutside =
+        contents !== undefined &&
+        !("reason" in block) &&
+        (!block.found || (block.text === "" && isSelected)) &&
+        linesOutsideBlocks(contents).includes(recorded);
+      /** @param {string | undefined} name */
+      const theLine = (name) =>
+        isOutside
+          ? `your own line${name ? ` for ${name}` : ""}, outside Calavera's block,`
+          : theBlock(name);
       if ("reason" in block) {
         // The reason for unpaired markers names the block by its label, "the Calavera block for
         // <id>", and quotes only Calavera's own markers, which name the artifact inside quotation
@@ -661,13 +682,13 @@ export async function artifactWiringFindings({
               ? reason
               : reason.replace(`the Calavera block for ${id}`, "the Calavera block"),
         );
-      } else if (!block.found) {
+      } else if (!block.found && !isOutside) {
         warn(id, "block-missing", path, (name) =>
           isSelected
             ? `${path}: ${theBlock(name)} that Calavera recorded is missing, so Git does not run it. Run ${apply} to write it again; the dry run shows it first.`
             : `${path}: ${theBlock(name)} that Calavera recorded is missing, and ${deselectedNote(name)}, so nothing needs to run there. Run ${apply} to drop the record.`,
         );
-      } else if (block.text !== recorded) {
+      } else if (block.found && block.text !== recorded && !isOutside) {
         warn(id, "block-edited", path, (name) =>
           isSelected
             ? `${path}: ${theBlock(name)} was edited since Calavera wrote it, so the next apply stops with a conflict. Restore it to "${recorded}", or remove the block, both markers included, and run ${apply} to write it again.`
@@ -692,12 +713,16 @@ export async function artifactWiringFindings({
             "record-invalid",
             path,
             (name) =>
-              `${path}: ${theBlock(name)} holds what Calavera recorded, but the record is not a command Calavera writes: ${shown(name)} Check the block and .calavera/state.json before you run ${apply}.`,
+              `${path}: ${theLine(name)} holds what Calavera recorded, but the record is not a command Calavera writes: ${shown(name)} Check ${isOutside ? "the line" : "the block"} and .calavera/state.json before you run ${apply}.`,
           );
         } else if (script !== undefined && !(await exists(resolve(cwd, script)))) {
-          const remedy = isSelected
+          const restore = isSelected
             ? await missingScriptRemedy(script, directory, apply, cwd)
             : undefined;
+          /** @param {string | undefined} name */
+          const remedy = (name) =>
+            restore ??
+            `Because ${deselectedNote(name)}, ${isOutside ? "remove that line; Calavera never removes it." : `${apply} removes the block; the dry run lists the removal first.`}`;
           findings.push({
             level: "error",
             kind: "script-missing",
@@ -705,7 +730,7 @@ export async function artifactWiringFindings({
             ...worded(
               id,
               (name) =>
-                `${path}: ${theBlock(name)} runs ${script}, which does not exist, so the ${hook} hook fails and Git refuses every ${hook === "pre-push" ? "push" : "commit"}. ${remedy ?? `Because ${deselectedNote(name)}, ${apply} removes the block; the dry run lists the removal first.`}`,
+                `${path}: ${theLine(name)} runs ${script}, which does not exist, so the ${hook} hook fails and Git refuses every ${hook === "pre-push" ? "push" : "commit"}. ${remedy(name)}`,
             ),
           });
         }

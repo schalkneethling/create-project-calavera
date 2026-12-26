@@ -850,3 +850,56 @@ for (const edit of ["the base skill", "the artifact-cache block"]) {
     });
   });
 }
+
+// ADR-0033, Decision 6: the cache block follows the same rule as an integration's block.
+test("a project whose .gitignore holds every cache line gets no cache block, from apply or from an artifacts command", async () => {
+  const own = `node_modules/\n${cacheLines.join("\n")}\n!/.calavera/cache\n`;
+  const skipped = {
+    path: ".gitignore",
+    integration: "artifact-cache",
+    type: "unchanged",
+    lines: [],
+    skippedLines: [
+      { line: ".calavera/cache/", negatedBy: "!/.calavera/cache" },
+      ...cacheLines.slice(1).map((line) => ({ line })),
+    ],
+  };
+  await inProject(own, async (directory) => {
+    const recipe = recipeWith(["skill-project-goal"]);
+    await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
+    const applied = await applyRecipeObject(recipe, applyOptions, registry());
+    assert.deepEqual(applied.ignoreChanges, [skipped]);
+    assert.deepEqual(cachePointers(applied), []);
+    assert.equal(await readFile(".gitignore", "utf8"), own);
+
+    const state = await readFile(".calavera/state.json", "utf8");
+    assert.deepEqual(JSON.parse(state).gitignoreBlocks, []);
+    const checked = await runArtifactCommand(
+      artifactOptions("status", { checkUpdates: true }),
+      cachingRegistry(),
+    );
+    assert.deepEqual(checked.ignoreChanges, [skipped]);
+    assert.equal(await readFile(".gitignore", "utf8"), own);
+    assert.equal(await readFile(".calavera/state.json", "utf8"), state);
+
+    await writeFile("calavera.config.json", `${JSON.stringify(recipeWith([]), null, 2)}\n`);
+    const ran = spawnSync(process.execPath, [cli, "artifacts", "install", "--dry-run"], {
+      cwd: directory,
+      encoding: "utf8",
+    });
+    assert.equal(ran.status, 0, `${ran.stdout}${ran.stderr}`);
+    assert.match(
+      ran.stdout,
+      /Already in \.gitignore, so it needs no artifact-cache block, but the later line "!\/\.calavera\/cache" negates it: "\.calavera\/cache\/"/,
+    );
+  });
+});
+
+test("the cache pointer is left out when the person's own line ignores the cache", async () => {
+  await inProject(".calavera/cache/\n", async () => {
+    const recipe = recipeWith(["skill-project-goal"]);
+    const dryRun = await applyRecipeObject(recipe, { ...applyOptions, dryRun: true }, registry());
+    assert.deepEqual(dryRun.ignoreChanges[0]?.lines, cacheLines.slice(1));
+    assert.deepEqual(cachePointers(dryRun), []);
+  });
+});

@@ -152,15 +152,19 @@ export async function artifactCacheIgnoreLines(recipe, { resolvesPackages = fals
 
 /**
  * The pointer that says why the cache is ignored, when `changes` add or replace its block. A block
- * that is already in place, or that is removed, needs no explanation.
+ * that is already in place, or that is removed, needs no explanation, and neither does one that
+ * leaves a line out, because the person's own lines then keep some of those files out of Git.
  *
  * @param {import("./ignore-lines.js").IgnoreChange[]} changes
  * @returns {string[]}
  */
 export function artifactCachePointers(changes) {
   const adds = changes.some(
-    ({ integration, type, removedLines }) =>
-      integration === ARTIFACT_CACHE_BLOCK && type !== "unchanged" && removedLines === undefined,
+    ({ integration, type, removedLines, skippedLines }) =>
+      integration === ARTIFACT_CACHE_BLOCK &&
+      type !== "unchanged" &&
+      removedLines === undefined &&
+      skippedLines === undefined,
   );
   return adds ? [ARTIFACT_CACHE_POINTER] : [];
 }

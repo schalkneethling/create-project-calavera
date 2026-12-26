@@ -5,7 +5,14 @@
 // lines as one marked block per integration and never touches a line outside a block. The
 // `.htmlvalidateignore` lines go into the managed file, which apply already writes as a whole.
 
-import { UNRECORDED_BLOCK, findBlock, indent, markers } from "./utils/marked-block.js";
+import {
+  UNRECORDED_BLOCK,
+  findBlock,
+  indent,
+  linesOutsideBlocks,
+  markers,
+  withoutBlock,
+} from "./utils/marked-block.js";
 
 export const GITIGNORE_PATH = ".gitignore";
 export const HTML_VALIDATE_IGNORE_PATH = ".htmlvalidateignore";
@@ -19,14 +26,24 @@ export const HTML_VALIDATE_IGNORE_PATH = ".htmlvalidateignore";
  *   block that keeps Calavera's artifact cache out of Git (#841, ADR-0016 Amendment 1).
  * @property {string[]} lines
  *
+ * @typedef {object} SkippedIgnoreLine A declared line that Calavera leaves out of its block, because
+ *   `.gitignore` holds it outside Calavera's blocks (ADR-0033, Decision 6).
+ * @property {string} line
+ * @property {string} [negatedBy] The later line, `!` and the same pattern, that negates it, so the
+ *   path is not ignored.
+ *
  * @typedef {object} IgnoreChange One integration's part of an ignore file, for the dry run.
  * @property {string} path
  * @property {string} [integration] Absent when `.htmlvalidateignore` loses lines no selected integration declares.
  * @property {"write" | "update" | "unchanged"} type
- * @property {string[]} [lines] The lines the integration's part holds after apply.
+ * @property {string[]} [lines] The lines the integration's part holds after apply. Empty when the file
+ *   holds every line already, so Calavera needs no block.
  * @property {string[]} [previousLines] The lines a replaced block held, or the lines `.htmlvalidateignore`
  *   holds where apply puts the integration's lines, when the file holds them in another order.
- * @property {string[]} [removedLines] The lines apply removes.
+ * @property {string[]} [removedLines] The lines apply removes. With `skippedLines`, the lines of a
+ *   block apply drops because the file holds every declared line outside it; empty when the person
+ *   had emptied the block.
+ * @property {SkippedIgnoreLine[]} [skippedLines] The declared lines the person's own lines hold.
  */
 
 /**
@@ -83,11 +100,30 @@ function blockText(integration, lines, cr) {
  * @returns {string}
  */
 export function withoutGitignoreBlock(found) {
-  const after = found.lines.slice(found.endIndex + 1);
-  // When the end marker is the file's last line and has no line break, the line before the block
-  // still owns the line break that separated the two, so it keeps it.
-  if (after.length === 0 && found.startIndex > 0) after.push("");
-  return [...found.lines.slice(0, found.startIndex), ...after].join("\n");
+  return withoutBlock(found);
+}
+
+/** @param {string} pattern */
+const withoutEndSlashes = (pattern) => pattern.replace(/^\//, "").replace(/\/$/, "");
+
+/**
+ * The skipped line, with the later line that negates it, if any. Only `!` and the same pattern
+ * counts, ignoring a slash at its start or end: Calavera does not evaluate other patterns, such as
+ * `!reports/` after `reports/mutation/` (ADR-0033, Decision 6). Git lets the last matching line
+ * decide, so the search starts after the last copy of the line.
+ *
+ * @param {string} line
+ * @param {string[]} outside The file's lines outside Calavera's blocks, in order.
+ * @returns {SkippedIgnoreLine}
+ */
+function skippedIgnoreLine(line, outside) {
+  const negatedBy = outside
+    .slice(outside.lastIndexOf(line) + 1)
+    .find(
+      (later) =>
+        later.startsWith("!") && withoutEndSlashes(later.slice(1)) === withoutEndSlashes(line),
+    );
+  return negatedBy === undefined ? { line } : { line, negatedBy };
 }
 
 /**
@@ -96,6 +132,11 @@ export function withoutGitignoreBlock(found) {
  * when it is missing, kept when it holds the declared lines, and replaced when it holds the
  * recorded lines. Any other block text, and a broken marker pair, is a conflict, and the planner
  * throws before anything is written.
+ *
+ * A declared line that the file holds outside Calavera's blocks is skipped, unless the block holds
+ * it already, so the block and its record hold only the other lines. With no other line, there is
+ * no block and no record, and a recorded block that would become empty is dropped. A line the
+ * person moved from the block to their own lines is therefore not an edit (ADR-0033, Decision 6).
  *
  * @param {object} options
  * @param {string | undefined} options.contents The file now, or undefined when it does not exist.
@@ -152,10 +193,10 @@ export function planGitignoreBlocks({ contents, declared, records, command = "ap
     });
   }
 
-  for (const { integration, lines } of declared) {
-    const wanted = lines.join("\n");
+  for (const { integration, lines: declaredLines } of declared) {
     const recorded = records.find((record) => record.integration === integration);
     if (text === undefined) {
+      const lines = declaredLines;
       text = blockText(integration, lines, "");
       changes.push({ path: GITIGNORE_PATH, integration, type: "write", lines });
       nextRecords.push({ integration, lines });
@@ -168,6 +209,24 @@ export function planGitignoreBlocks({ contents, declared, records, command = "ap
       continue;
     }
 
+    const outside = linesOutsideBlocks(text);
+    const inBlock = new Set(found.current.split("\n"));
+    const isSkipped = (/** @type {string} */ line) => !inBlock.has(line) && outside.includes(line);
+    const lines = declaredLines.filter((line) => !isSkipped(line));
+    const skippedLines = declaredLines
+      .filter(isSkipped)
+      .map((line) => skippedIgnoreLine(line, outside));
+    const skipped = skippedLines.length > 0 ? { skippedLines } : {};
+    const wanted = lines.join("\n");
+    // A recorded line the person moved to their own lines is not an edit.
+    const isUnedited =
+      recorded !== undefined &&
+      found.current === recorded.lines.filter((line) => !isSkipped(line)).join("\n");
+
+    if (found.startIndex === -1 && lines.length === 0) {
+      changes.push({ path: GITIGNORE_PATH, integration, type: "unchanged", lines, ...skipped });
+      continue;
+    }
     if (found.startIndex === -1) {
       // The person's last line keeps its bytes; it only gains the line break it lacked.
       const separator = text === "" || text.endsWith("\n") ? "" : `${found.cr}\n`;
@@ -177,10 +236,22 @@ export function planGitignoreBlocks({ contents, declared, records, command = "ap
         integration,
         type: contents === undefined ? "write" : "update",
         lines,
+        ...skipped,
       });
-    } else if (found.current === wanted) {
-      changes.push({ path: GITIGNORE_PATH, integration, type: "unchanged", lines });
-    } else if (recorded !== undefined && found.current === recorded.lines.join("\n")) {
+    } else if (lines.length > 0 && found.current === wanted) {
+      changes.push({ path: GITIGNORE_PATH, integration, type: "unchanged", lines, ...skipped });
+    } else if (isUnedited && lines.length === 0) {
+      text = withoutBlock(found);
+      changes.push({
+        path: GITIGNORE_PATH,
+        integration,
+        type: "update",
+        lines,
+        removedLines: found.current === "" ? [] : found.current.split("\n"),
+        ...skipped,
+      });
+      continue;
+    } else if (isUnedited) {
       // The new lines take the line ending of the block's own start marker, so a block keeps one
       // line ending even in a file that mixes them.
       const blockCr = found.lines[found.startIndex]?.endsWith("\r") ? "\r" : "";
@@ -194,11 +265,13 @@ export function planGitignoreBlocks({ contents, declared, records, command = "ap
         integration,
         type: "update",
         lines,
-        previousLines: recorded.lines,
+        // A block the person emptied has no lines to replace, so the change reads as an addition.
+        ...(found.current === "" ? {} : { previousLines: found.current.split("\n") }),
+        ...skipped,
       });
     } else {
       conflicts.push(
-        `${GITIGNORE_PATH}: the Calavera block for ${integration} ${recorded === undefined ? UNRECORDED_BLOCK : "was edited since Calavera wrote it"}.\n${recorded === undefined ? "" : `Calavera wrote:\n${indent(recorded.lines.join("\n"))}\n`}The file now holds:\n${indent(found.current)}\nCalavera would write:\n${indent(wanted)}\nTo let Calavera write it, remove the block, both markers included, and run ${command} again.`,
+        `${GITIGNORE_PATH}: the Calavera block for ${integration} ${recorded === undefined ? UNRECORDED_BLOCK : "was edited since Calavera wrote it"}.\n${recorded === undefined ? "" : `Calavera wrote:\n${indent(recorded.lines.join("\n"))}\n`}The file now holds:\n${indent(found.current)}\n${lines.length === 0 ? "Calavera would write no block, because the file already holds its lines outside it.\nTo go on" : `Calavera would write:\n${indent(wanted)}\nTo let Calavera write it`}, remove the block, both markers included, and run ${command} again.`,
       );
       continue;
     }

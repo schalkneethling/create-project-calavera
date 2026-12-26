@@ -127,6 +127,55 @@ export function findMarkedBlock(path, contents, { start, end, names, label }, co
   };
 }
 
+const START_MARKER = /^# calavera:(\S+):start$/;
+/**
+ * The block that `eject` wrote in earlier releases. No command reads it any more, so its lines are
+ * the person's text (ADR-0032).
+ */
+const INERT_OWNER = "ejected";
+
+/**
+ * The file's lines that lie in no Calavera block, in order and without carriage returns. The
+ * planners skip a line that is one of them (ADR-0033, Decision 6). Only a block that `findBlock`
+ * would accept takes its lines out: with a marker missing or repeated, nothing says where the block
+ * ends, so its lines count as the person's.
+ *
+ * @param {string} contents
+ * @returns {string[]}
+ */
+export function linesOutsideBlocks(contents) {
+  const lines = contents.split("\n").map((text) => text.replace(/\r$/, ""));
+  const owners = new Set(
+    lines.flatMap((text) => {
+      const owner = START_MARKER.exec(text.trimEnd())?.[1];
+      return owner === undefined || owner === INERT_OWNER ? [] : [owner];
+    }),
+  );
+  /** @type {Set<number>} */
+  const inside = new Set();
+  for (const owner of owners) {
+    const found = findBlock("", contents, owner);
+    if ("reason" in found) continue;
+    for (let index = found.startIndex; index <= found.endIndex; index += 1) inside.add(index);
+  }
+  return lines.filter((_text, index) => !inside.has(index));
+}
+
+/**
+ * The file's text without the block `found` locates, both markers included. Every line outside the
+ * block keeps its bytes.
+ *
+ * @param {FoundBlock} found A block `findBlock` found.
+ * @returns {string}
+ */
+export function withoutBlock({ lines, startIndex, endIndex }) {
+  const after = lines.slice(endIndex + 1);
+  // When the end marker is the file's last line and has no line break, the line before the block
+  // still owns the line break that separated the two, so it keeps it.
+  if (after.length === 0 && startIndex > 0) after.push("");
+  return [...lines.slice(0, startIndex), ...after].join("\n");
+}
+
 /**
  * Indents each line of a block's text, for a conflict message that shows it.
  *

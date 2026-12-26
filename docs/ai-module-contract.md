@@ -93,7 +93,8 @@ artifacts use the same safety model and are tracked under `aiArtifacts`, with
 the artifact type, name, recipe source, target, destination path, and source
 hash. The lines apply writes in each integration's `.gitignore` block are
 tracked under `gitignoreBlocks`, so a later apply can tell its own block from
-one the user edited (ADR-0016).
+one the user edited (ADR-0016). A line that `.gitignore` already holds outside
+Calavera's blocks is not written again and not recorded (ADR-0033, Decision 6).
 
 The source hashing follows Toolkit's current behavior:
 
