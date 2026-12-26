@@ -231,8 +231,7 @@ test("doctor reports each managed file's condition at its level", async () => {
     assert.equal(edited?.level, "info");
     assert.equal(result.ok, true);
     assert.ok(
-      (edited?.message ?? "").indexOf("save a copy") <
-        (edited?.message ?? "").indexOf("--reown-managed-file"),
+      (edited?.message ?? "").indexOf("save a copy") < (edited?.message ?? "").indexOf("--force"),
       edited?.message,
     );
 
@@ -247,7 +246,7 @@ test("doctor reports each managed file's condition at its level", async () => {
   });
 });
 
-test("a person's file at a managed path is a note whose remedies keep the file, never --reown-managed-file", async () => {
+test("a person's file at a managed path is a note whose remedies keep the file, never --force", async () => {
   await inProject(async () => {
     await writeJsonFile(CONFIG, recipeWith(["knip"], []));
     await writeJsonFile(KNIP, { entry: ["src/main.ts"] });
@@ -255,7 +254,7 @@ test("a person's file at a managed path is a note whose remedies keep the file, 
     const [note] = issuesOf(result, "managed-file");
     assert.equal(note?.level, "info");
     assert.match(note?.message ?? "", /rename or move it/);
-    assert.equal((note?.message ?? "").includes("--reown-managed-file"), false);
+    assert.equal((note?.message ?? "").includes("--force"), false);
     assert.equal(result.ok, true);
   });
 });

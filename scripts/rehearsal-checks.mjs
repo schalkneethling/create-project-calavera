@@ -513,8 +513,9 @@ export function listingViolations(output, items, statements = []) {
   // such as the knip script that runs the knip package (#1128), so it does not count either.
   // The mask applies only to a line in the Scripts group that has one of the exact shapes
   // scriptLines in apply-summary.js prints, so other prose that mentions a script still counts
-  // (#1144), and to the two Project group lines that name a kept or handed-back script
-  // (ADR-0025, Decision 9). A hook group line under the settings file names the artifact whose group it is,
+  // (#1144), and to the Project group line that names a kept script (ADR-0025, Decision 9). The
+  // Overwrites group shows both versions of each item `--force` replaces, which its own group lists
+  // as well, so nothing in it counts (ADR-0031, Decision 4). A hook group line under the settings file names the artifact whose group it is,
   // because every artifact's groups sit under the file's one line (owner decision on #1145), so
   // the artifact named there does not count either. That mask applies only to a line in the
   // Artifacts group with one of the exact shapes hookGroupChangeLine in hook-group-lines.js, or
@@ -525,7 +526,10 @@ export function listingViolations(output, items, statements = []) {
     .split("\n")
     .filter((line) => !isCommandLine(line) && !fixed.has(line.trim()))
     .map((line) => {
-      if (isHeading(line)) group = plainLine(line);
+      // The lines that introduce a version, such as "Your knip.json:", are not headings.
+      if (isHeading(line) && !(group === "Overwrites:" && /^\s/.test(line)))
+        group = plainLine(line);
+      if (group === "Overwrites:" && /^\s/.test(line)) return "";
       const masked = line.replace(QUOTED_VALUE, '""');
       if (group === "Scripts:") return withoutNamedSpans(masked, SCRIPT_LINES);
       if (group === "Project:") return withoutNamedSpans(masked, OWNERSHIP_LINES);
@@ -575,18 +579,15 @@ const SCRIPT_LINES = [
   /^Scripts already set: (?<name>.+)/d,
 ];
 
-// The lines the Project group prints for a script apply keeps as the person's, and for one the
-// person hands back (ADR-0025, Decision 9), once a quoted value is reduced to "", with the script's
-// name in the named group "name", and in "again" where the hand-back command names it a second
-// time: "Inspection warning: package.json script knip is \"\", not Calavera's \"\", so Calavera
-// keeps it as your own script. To replace it with Calavera's value, run: npm create
-// project-calavera apply -- --reown-package-script knip", or "Inspection warning: package.json
-// script knip is \"\", not Calavera's \"\"; apply will replace it with Calavera's value, so your
-// value is lost unless you save a copy first." A value that is not a string, such as 42, is not
+// The line the Project group prints for a script apply keeps as the person's (ADR-0025, Decision 9,
+// and ADR-0031, Decision 8), once a quoted value is reduced to "", with the script's name in the
+// named group "name": "Inspection warning: package.json script knip is \"\", not Calavera's \"\", so
+// Calavera keeps it as your own script. To replace it with Calavera's value, run: `npm create
+// project-calavera apply -- --dry-run --force`. It lists everything `--force` would replace, not
+// only this script." A value that is not a string, such as 42, is not
 // quoted, so the value is matched up to the next fixed phrase.
 const OWNERSHIP_LINES = [
-  /^Inspection warning: package\.json script (?<name>\S+?) is .+?, not Calavera's .+?, so Calavera keeps it as your own script\..*? --reown-package-script (?<again>\k<name>)(?= |$)/d,
-  /^Inspection warning: package\.json script (?<name>\S+?) is .+?, not Calavera's .+?; apply will replace it with Calavera's value, so your value is lost unless you save a copy first\.$/d,
+  /^Inspection warning: package\.json script (?<name>\S+?) is .+?, not Calavera's .+?, so Calavera keeps it as your own script\..*? --dry-run --force.*?\. It lists everything `--force` would replace, not only this script\.$/d,
 ];
 
 // The lines the apply summary prints under the settings file for each artifact's hook groups,

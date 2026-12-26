@@ -1086,32 +1086,37 @@ test("a package.json script name is not a listing of the package it shares a nam
   );
 });
 
-test("the script-name mask covers the Project group's kept and handed-back script lines (ADR-0025)", () => {
-  // Each line names the script it keeps, and the kept line names it again in the command that
-  // hands it back, while the Integrations group lists the knip package once.
+test("the script-name mask covers the Project group's kept script line, and nothing in the Overwrites group counts (ADR-0025, ADR-0031)", () => {
+  // Each line names the script it keeps, while the Integrations group lists the knip package once.
   const kept =
-    '  Inspection warning: package.json script knip is "knip --production", not Calavera\'s "knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: npm create project-calavera apply -- --reown-package-script knip';
+    '  Inspection warning: package.json script knip is "knip --production", not Calavera\'s "knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: `npm create project-calavera apply -- --dry-run --force`. It lists everything `--force` would replace, not only this script.';
   const keptWithFlags =
-    "  Inspection warning: package.json script knip is 42, not Calavera's \"knip\", so Calavera keeps it as your own script. To replace it with Calavera's value, run: pnpm dlx create-project-calavera apply --reown-package-script knip --package-manager pnpm --config recipes/web.json";
-  const handedBack =
-    '  Inspection warning: package.json script knip is "knip --production", not Calavera\'s "knip"; apply will replace it with Calavera\'s value, so your value is lost unless you save a copy first.';
+    "  Inspection warning: package.json script knip is 42, not Calavera's \"knip\", so Calavera keeps it as your own script. To replace it with Calavera's value, run: `pnpm dlx create-project-calavera apply --dry-run --force --package-manager pnpm --config recipes/web.json`. It lists everything `--force` would replace, not only this script.";
   const listed = ["Integrations:", "  knip"];
-  for (const line of [kept, keptWithFlags, handedBack]) {
+  for (const line of [kept, keptWithFlags]) {
     assert.deepEqual(listingViolations([...listed, "Project:", line].join("\n"), ["knip"]), []);
   }
+  const overwrites = [
+    "Overwrites:",
+    '  package.json script knip is "knip --production", not Calavera\'s "knip"; apply will replace it with Calavera\'s value, so your value is lost unless you save a copy first.',
+    "  knip.json is not recorded as Calavera-managed.",
+    "    Your knip.json:",
+    '      "{}"',
+    "",
+  ];
+  assert.deepEqual(
+    listingViolations([...overwrites, ...listed, "Files:", "  Wrote knip.json"].join("\n"), [
+      "knip",
+      "knip.json",
+    ]),
+    [],
+  );
   // Outside the Project group, or in another shape, the name still counts.
   assert.deepEqual(listingViolations([...listed, "Notes:", kept].join("\n"), ["knip"]), [
-    "knip is printed 3 times",
+    "knip is printed 2 times",
   ]);
   assert.deepEqual(
     listingViolations([...listed, "Project:", "  Inspection warning: knip is kept"].join("\n"), [
-      "knip",
-    ]),
-    ["knip is printed 2 times"],
-  );
-  // A command that names another script masks neither name.
-  assert.deepEqual(
-    listingViolations([...listed, "Project:", kept.replace(/knip$/, "lint:styles")].join("\n"), [
       "knip",
     ]),
     ["knip is printed 2 times"],

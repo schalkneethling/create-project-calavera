@@ -376,10 +376,10 @@ rename, and the dry run names the match:
 
 When apply generates `quality` but the project's `quality` holds a value
 Calavera cannot show it wrote, such as one you edited, apply keeps it as your
-own and names it once, with the command that hands it back,
-`--reown-package-script quality` (ADR-0025). A kept `quality` does not get the
+own and names it once, with the dry run that shows what replaces it,
+`apply --dry-run --force` (ADR-0025 and ADR-0031). A kept `quality` does not get the
 steps a later recipe or release adds, and one that still runs `lint`, which the
-Stylelint rename removes, fails until you hand it back.
+Stylelint rename removes, fails until you replace it.
 
 Playwright and other test suites are not part of `quality`; add them to your
 own scripts.

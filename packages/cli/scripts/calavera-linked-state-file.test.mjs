@@ -171,7 +171,10 @@ test("clean refuses a dangling .calavera/state.json link to outside the project"
   await assertCliRefusesUnchanged(["clean", "--yes"], { withState: false });
 });
 
+// Only apply_recipe declares noInstall, and a tool refuses an input it does not declare.
 for (const tool of ["dry_run_apply", "apply_recipe"]) {
+  const input = tool === "apply_recipe" ? { recipe: RECIPE, noInstall: true } : { recipe: RECIPE };
+
   for (const withState of [true, false]) {
     test(`MCP ${tool} refuses a ${withState ? "" : "dangling "}.calavera/state.json link to outside the project and changes nothing`, async () => {
       await withStateLinkedOutside({ withState }, async ({ project, outside, target }) => {
@@ -180,7 +183,7 @@ for (const tool of ["dry_run_apply", "apply_recipe"]) {
         const originalDirectory = process.cwd();
         process.chdir(project);
         try {
-          await assert.rejects(callMcpTool(tool, { recipe: RECIPE, noInstall: true }), {
+          await assert.rejects(callMcpTool(tool, input), {
             message: refusal(target, { missing: !withState }),
           });
         } finally {
