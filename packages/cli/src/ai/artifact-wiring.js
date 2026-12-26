@@ -65,6 +65,7 @@ const VITE_HOOKS_DISPATCHER = ".vite-hooks/_";
  * @typedef {object} WiringFile
  * @property {string} path
  * @property {"write" | "update" | "unchanged"} type
+ * @property {string | undefined} original The text the plan read, or undefined when there was no file.
  * @property {string} contents The file's text after apply.
  *
  * @typedef {object} WiringChange One artifact's part of a wiring file, for the dry run.
@@ -190,6 +191,7 @@ export function installedSkillDirectory(id, installed) {
  * @param {(id: string) => string | undefined} [options.skillDirectoryFor] Where a deselected skill was installed, so apply can tell its Claude Code groups from the person's.
  * @param {string} [options.cwd]
  * @param {(id: string) => ArtifactWiring | undefined} [options.wiringFor]
+ * @param {string} [options.stopped] When a conflict stops the run, for the error.
  * @returns {Promise<{ files: WiringFile[], changes: WiringChange[], records: WiringRecord[] }>}
  */
 export async function planArtifactWiring({
@@ -200,6 +202,7 @@ export async function planArtifactWiring({
   skillDirectoryFor = (id) => installedSkillDirectory(id, []),
   cwd = process.cwd(),
   wiringFor = catalogWiring,
+  stopped = "before writing anything",
 }) {
   /** @type {Map<string, { original: string | undefined, contents: string | undefined }>} */
   const files = new Map();
@@ -380,7 +383,7 @@ export async function planArtifactWiring({
 
   if (conflicts.length > 0) {
     throw new Error(
-      `Calavera stopped before writing anything, because the wiring it would write or remove conflicts with the project:\n${conflicts.map((reason) => `- ${reason}`).join("\n")}`,
+      `Calavera stopped ${stopped}, because the wiring it would write or remove conflicts with the project:\n${conflicts.map((reason) => `- ${reason}`).join("\n")}`,
     );
   }
 
@@ -391,6 +394,7 @@ export async function planArtifactWiring({
       .map(([path, { original, contents }]) => ({
         path,
         type: original === undefined ? "write" : contents === original ? "unchanged" : "update",
+        original,
         contents: /** @type {string} */ (contents),
       })),
     changes,

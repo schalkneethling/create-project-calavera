@@ -87,7 +87,6 @@ function applyOptions(config, { dryRun = false, command = "apply" } = {}) {
     json: true,
     noInstall: true,
     assumeYes: true,
-    reownManagedFiles: [],
   };
 }
 

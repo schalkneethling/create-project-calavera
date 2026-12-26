@@ -20,6 +20,7 @@ import test from "node:test";
 import {
   APPLY_PLAN_PATH,
   deleteApplyPlan,
+  isForcePlan,
   isTemporaryPlanName,
   lockHash,
   plannedArtifacts,
@@ -28,8 +29,11 @@ import {
   removeTemporaryPlanFiles,
   writeApplyPlan,
 } from "../src/apply-plan.js";
+import { listingViolations } from "../../../scripts/rehearsal-checks.mjs";
+import { DEFAULT_OVERWRITE_COMMANDS } from "../src/overwrites.js";
 import { applySummaryLines } from "../src/apply-summary.js";
 import { applyRecipeObject } from "../src/index.js";
+import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
 
@@ -153,9 +157,11 @@ test("removing leftover temporary plan files removes only regular files that mat
 });
 
 const plan = /** @type {const} */ ({
-  schemaVersion: 2,
+  schemaVersion: 3,
   recipeHash: "sha256-recipe",
   lockHash: null,
+  force: false,
+  overwrites: [],
   artifacts: [],
   packageCopies: [],
 });
@@ -331,6 +337,8 @@ const expected = {
   lockHash: null,
   unlockedIds: ["skill-project-goal"],
   dryRunCommand: "dry_run_apply",
+  force: false,
+  commands: DEFAULT_OVERWRITE_COMMANDS,
 };
 const artifact = {
   id: "skill-project-goal",
@@ -347,14 +355,18 @@ function file(value) {
   });
 }
 
+const managedFile = { kind: "managed-file", path: ".editorconfig", digest: "sha256-x" };
+
 test("apply refuses a plan that is not a plan object, lacks a field, or names an unknown artifact", () => {
   for (const [value, problem] of /** @type {const} */ ([
     ["null", "does not hold a plan object"],
     ["[]", "does not hold a plan object"],
     ['"text"', "does not hold a plan object"],
-    [{ ...plan, schemaVersion: "2" }, 'has schemaVersion "2"'],
+    [{ ...plan, schemaVersion: "3" }, 'has schemaVersion "3"'],
     // ADR-0029, Decision 6: a plan an earlier release wrote has no package copy hashes.
     [{ ...plan, schemaVersion: 1 }, "has schemaVersion 1"],
+    // ADR-0031, Decision 5: version 2 has no `force` and no overwrites.
+    [{ ...plan, schemaVersion: 2 }, "has schemaVersion 2"],
     [{ ...plan, recipeHash: "" }, "does not have the fields a plan holds"],
     [{ ...plan, recipeHash: 1 }, "does not have the fields a plan holds"],
     [{ ...plan, lockHash: "" }, "does not have the fields a plan holds"],
@@ -368,6 +380,23 @@ test("apply refuses a plan that is not a plan object, lacks a field, or names an
       { ...plan, packageCopies: [{ id: "skill-project-goal", version: "0.1.0" }] },
       "does not have the fields a plan holds",
     ],
+    // ADR-0031, Decision 5: a boolean `force`, and overwrites only with it, each with its fields.
+    ...[
+      { force: undefined },
+      { force: "true" },
+      { overwrites: undefined },
+      { force: false, overwrites: [managedFile] },
+      ...[
+        null,
+        "managed-file",
+        { ...managedFile, kind: "other" },
+        { ...managedFile, path: "" },
+        { ...managedFile, digest: "" },
+        { ...managedFile, script: "lint" },
+        { ...managedFile, kind: "package-script" },
+        { ...managedFile, kind: "package-script", script: 1 },
+      ].map((item) => ({ force: true, overwrites: [item] })),
+    ].map((fields) => [{ ...plan, ...fields }, "does not have the fields a plan holds"]),
     [
       { ...plan, artifacts: [{ ...artifact, id: "not-an-artifact" }] },
       "does not have the fields a plan holds",
@@ -378,12 +407,27 @@ test("apply refuses a plan that is not a plan object, lacks a field, or names an
       (/** @type {Error} */ error) => {
         assert.equal(
           error.message,
-          `${APPLY_PLAN_PATH} ${problem}${problem.startsWith("has schemaVersion") ? ", and this Calavera reads only schemaVersion 2" : ""}, so apply cannot use it, and Calavera stopped before writing anything. Run dry_run_apply again, which replaces it, and review what it shows, or delete ${APPLY_PLAN_PATH} to apply without it.`,
+          `${APPLY_PLAN_PATH} ${problem}${problem.startsWith("has schemaVersion") ? ", and this Calavera reads only schemaVersion 3" : ""}, so apply cannot use it, and Calavera stopped before writing anything. Run dry_run_apply again, which replaces it, and review what it shows, or delete ${APPLY_PLAN_PATH} to apply without it.`,
         );
         return true;
       },
       JSON.stringify(value),
     );
+});
+
+test("a plan is a plan with force only when it is a file this release reads and its force is true", () => {
+  assert.equal(isForcePlan(file({ ...plan, force: true })), true);
+  for (const onDisk of [
+    file({ ...plan, force: false }),
+    file({ ...plan, force: "true" }),
+    file({ ...plan, schemaVersion: 2, force: true }),
+    file("null"),
+    file("{"),
+    /** @type {const} */ ({ kind: "missing" }),
+    /** @type {const} */ ({ kind: "other" }),
+    /** @type {const} */ ({ kind: "link", target: "plan.json" }),
+  ])
+    assert.equal(isForcePlan(onDisk), false, JSON.stringify(onDisk));
 });
 
 // Merge-gate review of PR #1456: the parser's error stays the cause, so its position survives.
@@ -420,6 +464,7 @@ test("apply refuses planned artifacts in another order, or none where the recipe
   assert.deepEqual(plannedArtifacts(file({ ...plan, artifacts: [artifact] }), expected), {
     artifacts: [{ ...artifact, package: "@schalkneethling/calavera-skill-project-goal" }],
     packageCopies: [],
+    overwrites: [],
   });
   assert.equal(plannedArtifacts({ kind: "missing" }, expected), undefined);
 });
@@ -495,7 +540,7 @@ test("the apply summary names the plan a dry run wrote, and the plan an apply re
     const dryRun = await applyRecipeObject(recipe, { ...options, dryRun: true }, registry);
     assert.equal(
       texts(dryRun)[0],
-      "Calavera apply dry run complete. Calavera wrote only .calavera/tmp/apply-plan.json, which the next apply uses to install the artifact versions shown, and the .gitignore that keeps its folder out of Git.",
+      "Calavera apply dry run complete. Calavera wrote only .calavera/tmp/apply-plan.json, which the next apply uses to install the artifact versions shown, and .calavera/tmp/.gitignore, which keeps that folder out of Git.",
     );
 
     const applied = await applyRecipeObject(recipe, options, registry);
@@ -520,3 +565,29 @@ test("the apply summary names the plan a dry run wrote, and the plan an apply re
     assert.equal(texts(plainDryRun)[0], "Calavera apply dry run complete. No files were changed.");
   });
 });
+
+// #1599 named the plan folder's own .gitignore as "the .gitignore", which reads as the project's, and
+// which the release rehearsal reports because Files already lists the project's.
+for (const force of [false, true]) {
+  test(`a dry run with force: ${force} never names the plan folder's .gitignore as the project's`, async () => {
+    await inProject(async () => {
+      await writeFile("package.json", '{ "name": "fixture", "scripts": {} }\n');
+      const recipe = { ...buildRecipe("minimal", [], "npm"), ai: [{ id: "skill-project-goal" }] };
+      const { approvalBoundary, result } = await callMcpTool(
+        "dry_run_apply",
+        { recipe, force },
+        stubRegistry(new Map([["skill-project-goal", "0.1.0"]])),
+      );
+      const output = applySummaryLines(result)
+        .map(({ text }) => text)
+        .join("\n");
+
+      assert.deepEqual(listingViolations(output, [".gitignore"]), [], output);
+      assert.deepEqual(
+        listingViolations(approvalBoundary, [".gitignore"]),
+        [".gitignore is printed 0 times"],
+        approvalBoundary,
+      );
+    });
+  });
+}

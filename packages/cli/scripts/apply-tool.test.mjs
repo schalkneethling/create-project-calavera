@@ -404,7 +404,6 @@ function cliOptions(
     json: true,
     noInstall: true,
     assumeYes: true,
-    reownManagedFiles: [],
     integrations,
   };
 }

@@ -1,11 +1,17 @@
 // @ts-check
 import { readFile, stat } from "node:fs/promises";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import { fileExists } from "../utils/fs.js";
 import { isNotEmptyString } from "../utils/guards.js";
 import { collectFiles, hashDirectory, hashFile, textHash } from "../utils/hash.js";
 import { BOOTSTRAP_SKILL_ID } from "./catalog.js";
+import {
+  assertOverwriteKind,
+  fileOverwrite,
+  folderOverwrite,
+  overwriteRefusal,
+} from "../overwrites.js";
 import { ProjectWriteRefusal, directProjectWriter } from "../utils/project-writer.js";
 import { normalizeAiItems } from "./recipe-items.js";
 
@@ -677,8 +683,10 @@ async function copySkillDirectory(source, target, writer) {
  * @param {ResolvedAiArtifact} artifact
  * @param {string | undefined} outputRoot
  * @param {ProjectWriter} writer
+ * @param {() => Promise<void>} [beforeSettings] Runs between the two writes of a hook, so the
+ *   settings fragment is checked right before it is written too.
  */
-async function copyAiArtifact(artifact, outputRoot, writer) {
+async function copyAiArtifact(artifact, outputRoot, writer, beforeSettings) {
   const installPath = outputRoot ? resolve(outputRoot, artifact.path) : resolve(artifact.path);
 
   if (artifact.type === "skill") {
@@ -688,6 +696,7 @@ async function copyAiArtifact(artifact, outputRoot, writer) {
 
   if (artifact.type === "hook") {
     await writer.writeFile(installPath, await readFile(join(artifact.sourcePath, "hook.mjs")));
+    await beforeSettings?.();
     await writer.writeFile(
       hookSettingsInstallPath(installPath),
       await readFile(join(artifact.sourcePath, "settings-fragment.json")),
@@ -708,26 +717,30 @@ async function copyAiArtifact(artifact, outputRoot, writer) {
 }
 
 /**
+ * Why apply does not write over the output at `path`, or undefined when it may: the output is
+ * missing, equals its source, or is as an earlier run recorded it.
+ *
  * @param {ResolvedAiArtifact} artifact
  * @param {string} path
  * @param {string} sourceHash
  * @param {CalaveraState} previousState
+ * @returns {Promise<{ reason: "edited" | "unrecorded", refusal: string } | undefined>}
  */
-async function assertSafeAiWrite(artifact, path, sourceHash, previousState) {
+async function unsafeAiWrite(artifact, path, sourceHash, previousState) {
   if (!(await fileExists(path))) {
-    return;
+    return undefined;
   }
 
   const installedHash = await hashAiInstall(artifact.type, path, artifact.target);
 
   if (installedHash === sourceHash) {
-    return;
+    return undefined;
   }
 
   const stateArtifact = stateAiArtifactForPath(previousState, path);
 
   if (stateArtifact?.hash === installedHash) {
-    return;
+    return undefined;
   }
 
   if (
@@ -735,21 +748,55 @@ async function assertSafeAiWrite(artifact, path, sourceHash, previousState) {
     path === artifact.path &&
     stateArtifact?.hash === (await hashHookInstall(artifact.path))
   ) {
-    return;
+    return undefined;
   }
 
-  const reason = stateArtifact
+  const why = stateArtifact
     ? `It appears to have local edits (installed=${installedHash}, state=${stateArtifact.hash}).`
     : "It is not recorded as Calavera-managed.";
 
-  throw new Error(`Refusing to overwrite existing AI artifact: ${path}. ${reason}`);
+  return {
+    reason: stateArtifact ? "edited" : "unrecorded",
+    refusal: `Refusing to overwrite existing AI artifact: ${path}. ${why}`,
+  };
+}
+
+/**
+ * What `--force` replaces at `path`, an output `unsafeAiWrite` refuses, with the text
+ * `copyAiArtifact` writes there.
+ *
+ * @param {ResolvedAiArtifact} artifact
+ * @param {string} path
+ * @param {"edited" | "unrecorded"} reason
+ * @param {boolean} replacesLink
+ */
+async function aiOverwrite(artifact, path, reason, replacesLink) {
+  if (artifact.type === "skill") {
+    /** @type {Map<string, Buffer>} */
+    const replacement = new Map();
+    for (const file of await collectFiles(artifact.sourcePath)) {
+      const name = relative(artifact.sourcePath, file).split(sep).join("/");
+      replacement.set(name, await readFile(file));
+    }
+    return folderOverwrite({ path, reason, replacement });
+  }
+  const replacement =
+    artifact.type === "hook"
+      ? await readFile(
+          join(artifact.sourcePath, path === artifact.path ? "hook.mjs" : "settings-fragment.json"),
+        )
+      : isCodexAgentArtifact(artifact)
+        ? createCodexAgentToml(await readFile(artifact.sourcePath, "utf8"))
+        : await readFile(artifact.sourcePath);
+  return fileOverwrite({ kind: "ai-artifact", path, reason, replacement, replacesLink });
 }
 
 /**
  * @param {{ ai?: unknown }} recipe
- * @param {{ dryRun: boolean, outputRoot?: string, writer?: ProjectWriter }} options `writer`
+ * @param {{ dryRun: boolean, outputRoot?: string, writer?: ProjectWriter, overwrites?: import("../overwrites.js").AiOverwritePolicy }} options `writer`
  *   writes the files, `directProjectWriter` unless the caller checks each write itself, as the
- *   agent bootstrap does (review of #1432).
+ *   agent bootstrap does (review of #1432). `overwrites` decides what happens to an output that
+ *   differs from its package and its record, which is refused without it (ADR-0031).
  * @param {CalaveraState} previousState
  * @returns {Promise<{ artifacts: AiArtifactState[], changes: AiChange[], pointers: string[], codeRabbitFilters: CodeRabbitFilterRecord | undefined }>}
  *   `codeRabbitFilters` is the record of the filters Calavera added to `.coderabbit.yaml` after
@@ -758,6 +805,7 @@ async function assertSafeAiWrite(artifact, path, sourceHash, previousState) {
 export async function buildAiApplyResult(recipe, options, previousState, sourcePaths = new Map()) {
   const artifacts = resolveAiArtifacts(recipe, sourcePaths);
   const writer = options.writer ?? directProjectWriter;
+  const { overwrites } = options;
   const codeRabbitPlan = artifacts.some(({ type }) => type === "skill")
     ? await planCodeRabbitSkillConfig(previousState.codeRabbitFilters ?? { added: [], removed: [] })
     : undefined;
@@ -777,6 +825,35 @@ export async function buildAiApplyResult(recipe, options, previousState, sourceP
       artifact.target,
     );
     let needsWrite = false;
+    /**
+     * Whether the output at `path` already matches its source. An output apply may not replace is
+     * refused, and `visit` gets the overwrite of one it may.
+     *
+     * @param {string} path
+     * @param {string} sourceHash
+     */
+    const checkOutput = async (path, sourceHash) => {
+      const exists = await fileExists(path);
+      if (exists && overwrites) {
+        await assertOverwriteKind(path, artifact.type === "skill" ? "folder" : "file");
+      }
+      const upToDate =
+        exists && (await hashAiInstall(artifact.type, path, artifact.target)) === sourceHash;
+      const unsafe = upToDate
+        ? undefined
+        : await unsafeAiWrite(artifact, path, sourceHash, previousState);
+      if (unsafe && !overwrites?.force) {
+        throw overwrites
+          ? overwriteRefusal(unsafe.refusal, overwrites.commands)
+          : new Error(unsafe.refusal);
+      }
+      overwrites?.visit(
+        path,
+        unsafe &&
+          (await aiOverwrite(artifact, path, unsafe.reason, overwrites.replacesLink(artifact.id))),
+      );
+      return upToDate;
+    };
 
     for (const [outputIndex, path] of outputPaths.entries()) {
       const sourceHash = sourceHashes[outputIndex];
@@ -791,13 +868,8 @@ export async function buildAiApplyResult(recipe, options, previousState, sourceP
         path,
         hash: sourceHash,
       });
-      const upToDate =
-        (await fileExists(path)) &&
-        (await hashAiInstall(artifact.type, path, artifact.target)) === sourceHash;
-      if (!upToDate) {
-        await assertSafeAiWrite(artifact, path, sourceHash, previousState);
-        needsWrite = true;
-      }
+      const upToDate = await checkOutput(path, sourceHash);
+      needsWrite ||= !upToDate;
       // #956: an output that already matches its source is recorded too, so a re-run names it.
       changes.push({
         type: upToDate ? "unchanged" : "write",
@@ -809,7 +881,21 @@ export async function buildAiApplyResult(recipe, options, previousState, sourceP
     }
 
     if (needsWrite && !options.dryRun) {
-      await copyAiArtifact(artifact, options.outputRoot, writer);
+      const [, settingsPath] = outputPaths;
+      const settingsHash = sourceHashes[1];
+      const { written } = overwrites?.force ? overwrites : {};
+      await copyAiArtifact(
+        artifact,
+        options.outputRoot,
+        writer,
+        written && settingsPath && settingsHash
+          ? async () => {
+              written([artifact.path]);
+              await checkOutput(settingsPath, settingsHash);
+            }
+          : undefined,
+      );
+      overwrites?.written?.(outputPaths);
     }
 
     if (artifact.type === "skill") {
@@ -856,6 +942,7 @@ export async function buildAiApplyResult(recipe, options, previousState, sourceP
       const configPath = options.outputRoot
         ? resolve(options.outputRoot, CODE_RABBIT_CONFIG_PATH)
         : resolve(CODE_RABBIT_CONFIG_PATH);
+      await overwrites?.beforeSharedWrite?.(CODE_RABBIT_CONFIG_PATH);
       try {
         await writer.writeFile(configPath, codeRabbitPlan.contents);
       } catch (error) {

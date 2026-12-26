@@ -146,8 +146,8 @@ function capitalize(text) {
  * The note both doctors print for an output of an artifact without a lock entry that already
  * exists without a state record (ADR-0020, Decision 3), as `message`, which names the artifact,
  * and `detail`, which does not, for a report that prints the note under the artifact's line. The
- * remedies keep the person's file and never offer `--reown-managed-file`, which has no effect on a
- * file without a record. A match with the cached package is still a note, because `apply` resolves
+ * remedies keep the person's file and do not offer `--force`, which would replace it
+ * (ADR-0031). A match with the cached package is still a note, because `apply` resolves
  * the current version online, and the dry run runs `apply`'s own check without writing.
  *
  * @param {string} id

@@ -1,7 +1,7 @@
 // ADR-0025: a package.json script under a name Calavera generates belongs to Calavera or to the
 // person. Apply writes Calavera's value only into a script that is Calavera's, or into a name the
 // project does not define, keeps every value it cannot show it wrote, and names a kept script once,
-// with the command that hands it back. Each test runs the real CLI, or the MCP tools, so it fails
+// with the dry run that shows its replacement. `--force` replaces every kept script (ADR-0031). Each test runs the real CLI, or the MCP tools, so it fails
 // when the check it covers is removed (kickoff #1410, exit condition).
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -11,13 +11,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-
-import { applyRecipe, applyRecipeObject, formatHelp } from "../src/index.js";
-import { callMcpTool, createMcpServer } from "../src/mcp.js";
-import { buildRecipe, recipeToolInputDescriptions } from "../src/recipe.js";
-import { bundledSkillCopies } from "./bundled-skill-copies.mjs";
+import { applyRecipe, applyRecipeObject } from "../src/index.js";
+import { callMcpTool } from "../src/mcp.js";
+import { buildRecipe } from "../src/recipe.js";
 import {
   copyReleaseFixture,
   createTemporaryFixture,
@@ -151,7 +147,7 @@ function ofKind(findings, kind) {
 
 /** @param {string} script @param {unknown} value @param {string} calaveraValue @param {string} [flags] */
 function keptMessage(script, value, calaveraValue, flags = "") {
-  return `package.json script ${script} is ${JSON.stringify(value)}, not Calavera's ${JSON.stringify(calaveraValue)}, so Calavera keeps it as your own script. To replace it with Calavera's value, run: npm create project-calavera apply -- --reown-package-script ${script}${flags}`;
+  return `package.json script ${script} is ${JSON.stringify(value)}, not Calavera's ${JSON.stringify(calaveraValue)}, so Calavera keeps it as your own script. To replace it with Calavera's value, run: \`npm create project-calavera apply -- --dry-run --force${flags}\`. It lists everything \`--force\` would replace, not only this script.`;
 }
 
 /** @param {Record<string, string>} planned @param {(script: string) => unknown} valueOf */
@@ -347,15 +343,15 @@ test("a deleted project-owned script is written again, recorded as Calavera's, a
   });
 });
 
-test("the flag hands back a script with no record, and the warning quotes each value", async () => {
+test("--force replaces a script with no record, and the warning quotes each value", async () => {
   const hostile = "knip \u001b[31m--production‮";
   const escaped = "knip \\u001b[31m--production\\u202e";
   await inProject({ recipe: unmanagedRecipe, scripts: { knip: hostile } }, async () => {
-    const dryRun = await dryRunJSON(["--reown-package-script", "knip"]);
+    const dryRun = await dryRunJSON(["--force"]);
     const message = `package.json script knip is "${escaped}", not Calavera's "knip"; apply will replace it with Calavera's value, so your value is lost unless you save a copy first.`;
 
     assert.deepEqual(
-      ofKind(dryRun.projectInspection.findings, "package-script-reown").map(
+      ofKind(dryRun.projectInspection.findings, "package-script-overwrite").map(
         ({ script, message: text }) => ({ script, message: text }),
       ),
       [{ script: "knip", message }],
@@ -366,12 +362,12 @@ test("the flag hands back a script with no record, and the warning quotes each v
       { script: "knip", value: "knip", previous: hostile },
     );
 
-    const lines = await dryRunLines(["--reown-package-script", "knip"]);
-    assert.equal(lines.filter((line) => line === `Inspection warning: ${message}`).length, 1);
+    const lines = await dryRunLines(["--force"]);
+    assert.equal(lines.filter((line) => line === message).length, 1);
     assert.ok(lines.includes(`Would change script knip from "${escaped}" to "knip"`));
     assert.equal(lines.join("\n").includes("\u001b"), false);
 
-    await applyJSON(["--reown-package-script", "knip"]);
+    await applyJSON(["--force"]);
     assert.equal((await scripts()).knip, "knip");
     assert.deepEqual((await readState()).packageScripts.knip, {
       owner: "calavera",
@@ -380,95 +376,73 @@ test("the flag hands back a script with no record, and the warning quotes each v
   });
 });
 
-test("--reown-package-script repeats, and --reown-package-scripts takes a comma-separated list", async () => {
+test("--force replaces every script that is the person's, also one a plain run no longer names", async () => {
   await inProject(
     {
       recipe: unmanagedRecipe,
-      scripts: { knip: "own knip", "lint:styles": "own lint", quality: "own quality" },
+      scripts: { knip: "own knip", "lint:styles": 42, quality: "own quality" },
     },
     async () => {
-      const handBack = [
-        "--reown-package-script",
-        "knip",
-        "--reown-package-scripts",
-        "lint:styles,quality",
-      ];
-      const dryRun = await dryRunJSON(handBack);
+      await applyJSON();
+      assert.deepEqual((await dryRunJSON()).keptScripts, [], "a plain run names them once");
+
+      const dryRun = await dryRunJSON(["--force"]);
       assert.deepEqual(
-        ofKind(dryRun.projectInspection.findings, "package-script-reown").map(
+        dryRun.overwrites.map(({ kind, path, script, reason, contents }) => ({
+          kind,
+          path,
+          script,
+          reason,
+          contents,
+        })),
+        [
+          ["lint:styles", 42, lintStyles],
+          ["knip", "own knip", "knip"],
+          ["quality", "own quality", unmanagedQuality],
+        ].map(([script, current, replacement]) => ({
+          kind: "package-script",
+          path: "package.json",
+          script,
+          reason: "project-owned",
+          contents: [{ path: "package.json", current, replacement }],
+        })),
+      );
+      assert.deepEqual(
+        ofKind(dryRun.projectInspection.findings, "package-script-overwrite").map(
           ({ script }) => script,
         ),
         ["lint:styles", "knip", "quality"],
       );
 
-      await applyJSON(handBack);
+      await applyJSON(["--force"]);
       const after = await scripts();
       assert.equal(after.knip, "knip");
       assert.equal(after["lint:styles"], lintStyles);
       assert.equal(after.quality, unmanagedQuality);
+      for (const script of ["knip", "lint:styles", "quality"]) {
+        assert.equal((await readState()).packageScripts[script].owner, "calavera");
+      }
     },
   );
 });
 
-test("a name the plan does not write stops inspect_project, the dry run, and apply, before anything is written", async () => {
-  await inProject({ recipe: unmanagedRecipe, scripts: { knip: "own knip" } }, async () => {
-    const message =
-      'Calavera cannot hand back package.json script "knipp", because this recipe does not write it. The scripts it writes are: lint:styles, lint:styles:fix, knip, quality.';
-    const inspection = await callMcpTool("inspect_project", {
-      recipe: unmanagedRecipe,
-      reownPackageScripts: ["knipp"],
-    });
-    assert.deepEqual(
-      ofKind(inspection.findings, "package-script-reown-unknown").map(
-        ({ severity, script, message: text }) => ({ severity, script, message: text }),
-      ),
-      [{ severity: "error", script: "knipp", message }],
-    );
-
-    const before = await readFile("package.json", "utf8");
-    for (const args of [
-      ["apply", "--dry-run", "--reown-package-script", "knipp"],
-      ["apply", "--json", "--no-install", "--reown-package-script", "knipp"],
-    ]) {
-      await assert.rejects(
-        execFileAsync(process.execPath, [cliPath, ...args]),
-        (error) => {
-          assert.match(
-            `${error.stdout}${error.stderr}`,
-            /cannot hand back package\.json script \\?"knipp\\?"/,
-          );
-          return true;
-        },
-        args.join(" "),
-      );
-    }
-    await assert.rejects(
-      callMcpTool("dry_run_apply", { recipe: unmanagedRecipe, reownPackageScripts: ["knipp"] }),
-      new RegExp(message.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-    );
-    assert.equal(await readFile("package.json", "utf8"), before);
-    await assert.rejects(readFile(".calavera/state.json", "utf8"), { code: "ENOENT" });
-  });
-});
-
-test("handing back the new name of a blocked rename says why it is not written, with the rename's remedy", async () => {
+test("--force keeps both scripts of a blocked rename, and names the rename's remedy", async () => {
   await inProject({ recipe: unmanagedRecipe }, async () => {
     await applyJSON();
     await editScripts((current) => {
       current.lint = current["lint:styles"];
       current["lint:styles"] = "stylelint src";
     });
+    const before = await scripts();
 
-    const inspection = await callMcpTool("inspect_project", {
-      recipe: unmanagedRecipe,
-      reownPackageScripts: ["lint:styles"],
-    });
-    assert.deepEqual(
-      ofKind(inspection.findings, "package-script-reown-unknown").map(({ message }) => message),
-      [
-        'Calavera cannot hand back package.json script "lint:styles", because this recipe does not write lint:styles while package.json defines "lint" with a value Calavera wrote and "lint:styles" with a value of your own. Rename or remove your "lint:styles" and apply again to complete the rename.',
-      ],
+    const dryRun = await dryRunJSON(["--force"]);
+    assert.deepEqual(dryRun.overwrites, []);
+    assert.equal(
+      ofKind(dryRun.projectInspection.findings, "legacy-package-script-conflict").length,
+      1,
     );
+    await applyJSON(["--force"]);
+    assert.deepEqual(await scripts(), before);
   });
 });
 
@@ -534,7 +508,7 @@ test("under a package-manager override, the dry run's findings match apply's wri
   });
 });
 
-test("the hand-back command keeps a --package-manager override and a recipe path that is not the default", async () => {
+test("the dry run a kept script names keeps a --package-manager override and a recipe path that is not the default", async () => {
   await inProject(
     {
       recipe: unmanagedRecipe,
@@ -821,7 +795,7 @@ test("the shorty-pants case of #703: knip and lint:html are kept, and the lint:s
   });
 });
 
-test("the dry run and the apply summary each name a kept script on one line, and a hand-back replaces that line with its warning", async () => {
+test("the dry run and the apply summary each name a kept script on one line, and --force replaces that line with its warning", async () => {
   await inProject({ recipe: unmanagedRecipe, scripts: { knip: "own knip" } }, async () => {
     const kept = `Inspection warning: ${keptMessage("knip", "own knip", "knip")}`;
     // The lines that name the script, not the knip package or its config file.
@@ -840,65 +814,16 @@ test("the dry run and the apply summary each name a kept script on one line, and
     await editScripts((current) => {
       current.knip = "own knip again";
     });
-    const handBack = await dryRunLines(["--reown-package-script", "knip"]);
+    const forced = await dryRunLines(["--force"]);
     assert.deepEqual(
-      handBack.filter((line) => line.startsWith("Inspection warning: package.json script knip")),
+      forced.filter((line) => line.includes("package.json script knip")),
       [
-        `Inspection warning: package.json script knip is "own knip again", not Calavera's "knip"; apply will replace it with Calavera's value, so your value is lost unless you save a copy first.`,
+        `package.json script knip is "own knip again", not Calavera's "knip"; apply will replace it with Calavera's value, so your value is lost unless you save a copy first.`,
       ],
     );
-    assert.ok(handBack.includes('Would change script knip from "own knip again" to "knip"'));
+    assert.ok(forced.includes('Would change script knip from "own knip again" to "knip"'));
   });
 });
-
-// ADR-0025, Decision 5: every description of the hand-back says that the person's value is
-// replaced and lost unless they save a copy, in the words of the reownManagedFiles counterparts.
-test("--help documents --reown-package-script and says the person's value is lost", () => {
-  assert.match(
-    formatHelp(),
-    /--reown-package-script <name>\n {23}Replace a package\.json script Calavera keeps as your own\n {23}with Calavera's value; your value is lost unless you save\n {23}a copy first\n/,
-  );
-});
-
-test("the MCP reownPackageScripts input says apply replaces the value and the user's value is lost", async () => {
-  const description = recipeToolInputDescriptions.reownPackageScripts;
-
-  assert.match(description, /replaces each script's current value/);
-  assert.match(description, /the user's value is lost unless they saved a copy first/);
-
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const server = createMcpServer();
-  const client = new Client({ name: "calavera-test-client", version: "1.0.0" });
-  await server.connect(serverTransport);
-  await client.connect(clientTransport);
-  try {
-    const { tools } = await client.listTools();
-    for (const tool of ["inspect_project", "dry_run_apply", "apply_recipe"]) {
-      const input = tools.find(({ name }) => name === tool)?.inputSchema;
-      assert.deepEqual(
-        input?.properties?.reownPackageScripts,
-        { type: "array", items: { type: "string" }, description },
-        `${tool} takes reownPackageScripts`,
-      );
-    }
-  } finally {
-    await client.close();
-    await server.close();
-  }
-});
-
-for (const { source, url } of bundledSkillCopies) {
-  test(`the bundled Calavera skill at ${source} says reownPackageScripts replaces the user's value`, async () => {
-    const skill = await readFile(url, "utf8");
-    const guidance = skill.split("\n").filter((line) => line.includes("`reownPackageScripts`"));
-
-    assert.equal(guidance.length, 1, `${source} should describe reownPackageScripts on one line`);
-    assert.match(guidance[0], /only after the user explicitly approves losing their own value/);
-    assert.match(guidance[0], /value is lost unless they save a copy first/);
-    assert.match(guidance[0], /[Nn]ever use it to keep a script/);
-    assert.match(skill, /`keptScripts`/);
-  });
-}
 
 test("a script the person edits while apply waits at a prompt is classified as it is when apply plans the scripts", async () => {
   // ADR-0025, Decision 6: the classification reads package.json after the prompts, so the dry run
@@ -962,12 +887,12 @@ async function belowAnAncestor(scripts, callback) {
   }
 }
 
-test("under apply-at-ancestor, the dry run's hand-back command keeps the choice, and the completed apply's runs in the ancestor (ADR-0025)", async () => {
+test("under apply-at-ancestor, the dry run a kept script names keeps the choice, and the completed apply's runs in the ancestor (ADR-0025)", async () => {
   await belowAnAncestor({ knip: "own knip" }, async (root) => {
     const choice = ["--manifest-choice", "apply-at-ancestor"];
     const dryRun = await dryRunJSON(choice);
     const dryRunCommand =
-      "npm create project-calavera apply -- --reown-package-script knip --manifest-choice apply-at-ancestor";
+      "npm create project-calavera apply -- --dry-run --force --manifest-choice apply-at-ancestor";
     assert.equal(
       ofKind(dryRun.projectInspection.findings, "project-owned-package-script")[0]?.message,
       keptMessage("knip", "own knip", "knip", " --manifest-choice apply-at-ancestor"),
@@ -976,52 +901,17 @@ test("under apply-at-ancestor, the dry run's hand-back command keeps the choice,
     const applied = await applyJSON(choice);
     const finding = ofKind(applied.projectInspection.findings, "project-owned-package-script")[0];
     const appliedCommand =
-      "cd .. && npm create project-calavera apply -- --reown-package-script knip --config sub/calavera.config.json";
-    assert.ok(finding?.message.endsWith(`run: ${appliedCommand}`), finding?.message);
+      "cd .. && npm create project-calavera apply -- --dry-run --force --config sub/calavera.config.json";
+    assert.ok(finding?.message.includes(`run: \`${appliedCommand}\`.`), finding?.message);
     assert.ok(!finding?.message.includes(dryRunCommand));
 
-    // The printed command works from here: it hands knip back in the ancestor.
-    await execFileAsync("sh", [
-      "-c",
-      appliedCommand.replace(
-        "npm create project-calavera apply --",
-        `"${process.execPath}" "${cliPath}" apply --no-install --yes`,
-      ),
-    ]);
+    // The printed command works from here: it plans in the ancestor, and its apply replaces knip.
+    await runPrinted(appliedCommand);
     assert.equal(JSON.parse(await readFile(`${root}/package.json`, "utf8")).scripts.knip, "knip");
   });
 });
 
-test("a name the plan does not write stops create-here and apply-at-ancestor before anything is written", async () => {
-  for (const choice of ["create-here", "apply-at-ancestor"]) {
-    await belowAnAncestor({}, async (root) => {
-      const before = await readFile(`${root}/package.json`, "utf8");
-      await assert.rejects(
-        execFileAsync(process.execPath, [
-          cliPath,
-          "apply",
-          "--no-install",
-          "--yes",
-          "--manifest-choice",
-          choice,
-          "--reown-package-script",
-          "knipp",
-        ]),
-        (error) => {
-          assert.match(`${error.stdout}${error.stderr}`, /cannot hand back package\.json script/);
-          return true;
-        },
-        choice,
-      );
-      assert.equal(await readFile(`${root}/package.json`, "utf8"), before, choice);
-      await assert.rejects(readFile("package.json", "utf8"), { code: "ENOENT" }, choice);
-      await assert.rejects(readFile(`${root}/.calavera/state.json`, "utf8"), { code: "ENOENT" });
-      await assert.rejects(readFile(".calavera/state.json", "utf8"), { code: "ENOENT" });
-    });
-  }
-});
-
-test("dry_run_apply with an absolute recipe path prints the hand-back command with the path from the project", async () => {
+test("dry_run_apply with an absolute recipe path prints the dry run with the path from the project", async () => {
   await inProject(
     {
       recipe: unmanagedRecipe,
@@ -1048,31 +938,31 @@ test("dry_run_apply with an absolute recipe path prints the hand-back command wi
   );
 });
 
-/** The hand-back command a finding prints, after its "run: ". @param {{ message: string }[]} findings */
-function printedHandBack(findings) {
+/** The dry run with --force a finding prints, after its "run: ". @param {{ message: string }[]} findings */
+function printedForceDryRun(findings) {
   const message = ofKind(findings, "project-owned-package-script")[0]?.message ?? "";
-  return message.slice(message.indexOf("run: ") + "run: ".length);
+  return /run: `(.*?)`\./.exec(message)?.[1] ?? "";
 }
 
 /**
- * Runs a printed hand-back command as printed, from the working directory, through this
- * repository's CLI instead of the published package, without an install or a prompt.
+ * Runs a printed dry run as printed, from the working directory, through this repository's CLI
+ * instead of the published package, and then the apply it approves, without an install.
  *
  * @param {string} command
  */
 async function runPrinted(command) {
-  assert.match(command, /npm create project-calavera apply -- /);
-  return execFileAsync("sh", [
-    "-c",
-    command.replace(
-      "npm create project-calavera apply --",
-      `"${process.execPath}" "${cliPath}" apply --no-install --yes`,
-    ),
-  ]);
+  assert.match(command, /npm create project-calavera apply -- --dry-run --force/);
+  const local = command.replace(
+    "npm create project-calavera apply --",
+    `"${process.execPath}" "${cliPath}" apply`,
+  );
+  const { stdout } = await execFileAsync("sh", ["-c", local]);
+  assert.match(stdout, /package\.json script knip is "own knip"/);
+  await execFileAsync("sh", ["-c", `${local.replace("--dry-run ", "")} --no-install`]);
 }
 
-// Review of PR #1445: every hand-back command runs as printed (ADR-0025, Decision 6).
-test("a dry run with --config outside the project prints a hand-back command that names that recipe, and it runs as printed", async () => {
+// Review of PR #1445: every printed command runs as printed (ADR-0025, Decision 6).
+test("a dry run with --config outside the project prints a dry run with --force that names that recipe, and it runs as printed", async () => {
   await using fixture = await createTemporaryFixture("ownership-outside", {
     "project/package.json": json({ name: "ownership", scripts: { knip: "own knip" } }),
     "recipes/web.json": json(unmanagedRecipe),
@@ -1081,10 +971,10 @@ test("a dry run with --config outside the project prints a hand-back command tha
   process.chdir(`${fixture.root}/project`);
   try {
     const dryRun = await dryRunJSON(["--config", "../recipes/web.json"]);
-    const command = printedHandBack(dryRun.projectInspection.findings);
+    const command = printedForceDryRun(dryRun.projectInspection.findings);
     assert.equal(
       command,
-      "npm create project-calavera apply -- --reown-package-script knip --config ../recipes/web.json",
+      "npm create project-calavera apply -- --dry-run --force --config ../recipes/web.json",
     );
 
     await runPrinted(command);
@@ -1094,11 +984,11 @@ test("a dry run with --config outside the project prints a hand-back command tha
   }
 });
 
-test("under apply-at-ancestor, the CLI dry run's hand-back command runs as printed", async () => {
+test("under apply-at-ancestor, the command the CLI dry run prints runs as printed", async () => {
   await belowAnAncestor({ knip: "own knip" }, async (root) => {
     const dryRun = await dryRunJSON(["--manifest-choice", "apply-at-ancestor"]);
 
-    await runPrinted(printedHandBack(dryRun.projectInspection.findings));
+    await runPrinted(printedForceDryRun(dryRun.projectInspection.findings));
     assert.equal(JSON.parse(await readFile(`${root}/package.json`, "utf8")).scripts.knip, "knip");
   });
 });
@@ -1111,15 +1001,12 @@ test("under apply-at-ancestor, MCP dry_run_apply and apply_recipe print the comm
 
     const dryRun = await callMcpTool("dry_run_apply", input);
     const applied = await callMcpTool("apply_recipe", { ...input, noInstall: true });
-    const command = printedHandBack(applied.result.projectInspection.findings);
+    const command = printedForceDryRun(applied.result.projectInspection.findings);
 
     assert.equal(applied.configWritten, `${root}/calavera.config.json`);
-    assert.equal(
-      command,
-      "cd .. && npm create project-calavera apply -- --reown-package-script knip",
-    );
+    assert.equal(command, "cd .. && npm create project-calavera apply -- --dry-run --force");
     // The approved dry run gave the same command, which runs once apply_recipe has written the recipe.
-    assert.equal(printedHandBack(dryRun.result.projectInspection.findings), command);
+    assert.equal(printedForceDryRun(dryRun.result.projectInspection.findings), command);
     await runPrinted(command);
     assert.equal(JSON.parse(await readFile(`${root}/package.json`, "utf8")).scripts.knip, "knip");
   });
@@ -1145,8 +1032,6 @@ test("under apply-at-ancestor, an apply that recorded a typed answer prints a co
         noInstall: true,
         json: false,
         assumeYes: false,
-        reownManagedFiles: [],
-        reownPackageScripts: [],
         askForTestRunner: { testRunner: async () => "node:test", testFiles: async () => [] },
       });
     } finally {
@@ -1156,15 +1041,12 @@ test("under apply-at-ancestor, an apply that recorded a typed answer prints a co
     const ancestorRecipe = JSON.parse(await readFile(`${root}/calavera.config.json`, "utf8"));
     assert.equal(ancestorRecipe.integrationOptions?.stryker?.testRunner, "node:test");
     const strykerConfig = await readFile(`${root}/stryker.config.json`, "utf8");
-    const command = printedHandBack(result.projectInspection.findings);
+    const command = printedForceDryRun(result.projectInspection.findings);
 
-    assert.equal(
-      command,
-      "cd .. && npm create project-calavera apply -- --reown-package-script knip",
-    );
+    assert.equal(command, "cd .. && npm create project-calavera apply -- --dry-run --force");
     await runPrinted(command);
     assert.equal(JSON.parse(await readFile(`${root}/package.json`, "utf8")).scripts.knip, "knip");
-    // The hand-back run planned with the answer, so it left the test runner as it was.
+    // The printed run planned with the answer, so it left the test runner as it was.
     assert.equal(await readFile(`${root}/stryker.config.json`, "utf8"), strykerConfig);
   });
 });

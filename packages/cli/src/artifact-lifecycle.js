@@ -42,6 +42,7 @@ import {
 } from "./ai/artifacts.js";
 import { assertFirstSelection, assertNoLegacyEntryNeedsWiring } from "./ai/recipe-items.js";
 import { GITIGNORE_PATH, planGitignoreBlocks } from "./ignore-lines.js";
+import { OverwriteRefusal, OverwriteStop, OverwritesDeclined, errorOfType } from "./overwrites.js";
 import { formatterFailure } from "./phase-managed-files.js";
 import { phaseLine, unrecordedFileEntries } from "./phase-lines.js";
 import { deriveProjectPhase } from "./project-phase.js";
@@ -522,7 +523,7 @@ export async function pendingRollbackFiles() {
  * @param {boolean} dryRun
  * @param {ArtifactServices} [services]
  * @param {(sources: Map<string, string>) => Promise<unknown>} [preflight] Checks the complete set of sources before the install commits.
- * @param {{ entries?: ArtifactLockEntry[], copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void> }} [approval]
+ * @param {{ entries?: ArtifactLockEntry[], copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy }} [approval]
  *   `entries` are the artifacts a dry run reported; an unlocked selection listed there installs at
  *   exactly that version and tag, with that integrity, instead of resolving its tag again.
  *   `copies` maps `<id>@<version>` to the hash of each package copy the dry run computed; a copy
@@ -530,7 +531,9 @@ export async function pendingRollbackFiles() {
  *   anything is written (ADR-0029, Decision 6). Without it, nothing is compared.
  *   `dryRunCommand` is the dry run a refusal of an approved version tells the person to run again.
  *   `afterCommit` runs right after the install's artifact transaction commits, before anything
- *   else, so apply can delete the plan it installed from (ADR-0024, Decision 4).
+ *   else, so apply can delete the plan it installed from (ADR-0024, Decision 4). `overwrites`
+ *   decides what happens to an output of an unlocked selection that differs from its package
+ *   (ADR-0031); the install only stages it, and `preflight` checks it before the commit.
  * @returns {Promise<{ sources: Map<string, string>, installed: ArtifactLockEntry[], changes: AiChange[], copies: PackageCopyPlan, restore: () => Promise<unknown[]>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
  *   `restore` returns the failures to remove its staging folders, which apply reports.
  */
@@ -598,6 +601,7 @@ export async function prepareArtifactSources(
         copies: approval.copies,
         dryRunCommand: approval.dryRunCommand,
         afterCommit: approval.afterCommit,
+        overwrites: approval.overwrites,
       },
       artifactFormatterLoader(services),
     );
@@ -654,7 +658,7 @@ export async function prepareArtifactSources(
  * @param {boolean} dryRun
  * @param {ArtifactRegistry} registry
  * @param {((sources: Map<string, string>) => Promise<unknown>) | undefined} preflight
- * @param {{ byId: Map<string, ArtifactLockEntry>, copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void> }} approval
+ * @param {{ byId: Map<string, ArtifactLockEntry>, copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy }} approval
  *   Selections to install at an approved version, the hashes of the copies the approving dry run
  *   computed, the dry run a refusal of one of them names, and what runs right after the install
  *   commits.
@@ -708,6 +712,7 @@ async function installUnlockedArtifacts(
         approvedCopies: approval.copies,
         dryRunCommand: approval.dryRunCommand,
         afterCommit: approval.afterCommit,
+        overwrites: approval.overwrites,
         advanceIds: new Set(),
         dryRun,
         keptEntries: lock.artifacts,
@@ -735,10 +740,15 @@ async function installUnlockedArtifacts(
     // created in the state before this step (#1085).
     // ADR-0024, Decision 4: `artifacts install --dry-run` resolves the tag again, so it cannot show
     // what was approved; a refused approved version names the dry run that approves it instead.
-    const remedy = refusesApprovedVersion(error)
-      ? `Check that the registry is the one you expect, then run ${approval.dryRunCommand ?? "the dry run"} again and review the versions it shows before you apply.`
-      : "Review the install with create-project-calavera artifacts install --dry-run.";
-    const message = `${stopped}, so this step did not change the artifact lock, artifact outputs, or Calavera state. ${reason} ${remedy}`;
+    // ADR-0031, Decision 6: a stop about an overwrite `--force` was given for names its own remedy,
+    // because `artifacts install` has no `--force`.
+    const remedy =
+      errorOfType(error, OverwriteStop) && !errorOfType(error, OverwriteRefusal)
+        ? ""
+        : refusesApprovedVersion(error)
+          ? `Check that the registry is the one you expect, then run ${approval.dryRunCommand ?? "the dry run"} again and review the versions it shows before you apply.`
+          : "Review the install with create-project-calavera artifacts install --dry-run.";
+    const message = `${stopped}, so this step did not change the artifact lock, artifact outputs, or Calavera state. ${reason}${remedy === "" ? "" : ` ${remedy}`}`;
     // #611: a journal this install did not create, and the staging folders beside it, belong to
     // another transaction, so the install leaves them, and the folders around them, as they are.
     if (!dryRun && !stoppedAtForeignJournal(error)) {
@@ -788,6 +798,8 @@ async function installUnlockedArtifacts(
         );
       }
     }
+    // A person who declined is not told that an install failed.
+    if (errorOfType(error, OverwritesDeclined)) throw error;
     throw new Error(message, { cause: error });
   }
 }
@@ -2245,7 +2257,7 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
  *
  * @param {{ ai?: unknown }} recipe
  * @param {ArtifactSelection[]} selections
- * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, approvedCopies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
+ * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, approvedCopies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
  *   `loadFormatter` formats the state and the lock the transaction commits (#838), and, in a Vite+
  *   project, the package copies, whose payload hash the lock records as formatted (ADR-0029).
  *   `approvedCopies` holds the hash of each copy the approving dry run computed, which each staged
@@ -2380,7 +2392,12 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
 
     const state = await readState();
     const outputRoot = join(stagingRoot, "outputs");
-    const applied = await buildAiApplyResult(recipe, { dryRun, outputRoot }, state, sourcePaths);
+    const applied = await buildAiApplyResult(
+      recipe,
+      { dryRun, outputRoot, overwrites: plan.overwrites },
+      state,
+      sourcePaths,
+    );
     // #838: formatted in the dry run as well, so the dry run stops where the install would.
     const stateText = await formatRecordText(
       STATE_PATH,
@@ -2401,7 +2418,6 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
       loadFormatter,
     );
     if (!dryRun) {
-      if (plan.preflight) await plan.preflight(sourcePaths);
       const stagedState = join(stagingRoot, "records", "state.json");
       const stagedLock = join(stagingRoot, "records", "artifacts.lock.json");
       await mkdir(dirname(stagedState), { recursive: true });
@@ -2436,6 +2452,8 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
         { staged: stagedState, target: resolve(STATE_PATH) },
         { staged: stagedLock, target: resolve(LOCK_PATH) },
       );
+      // Last before the commit, because it checks each item the commit replaces (ADR-0031).
+      if (plan.preflight) await plan.preflight(sourcePaths);
       commitStarted = true;
       await commitArtifactTransaction(stagingRoot, operations);
       commitStarted = false;

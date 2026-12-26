@@ -190,7 +190,7 @@ test("dry_run_apply writes the plan, and apply_recipe installs the planned versi
   });
 });
 
-test("a dry run without artifacts writes no plan, and its apply deletes an earlier plan and leftover temporary plan files without checking them", async () => {
+test("a dry run without artifacts writes no plan, deletes an earlier plan and leftover temporary plan files, and writes nothing else", async () => {
   await inProject(async (project) => {
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     await callMcpTool("dry_run_apply", { recipe: recipeWith([GOAL]) }, registry);
@@ -203,9 +203,14 @@ test("a dry run without artifacts writes no plan, and its apply deletes an earli
 
     const preview = await callMcpTool("dry_run_apply", { recipe: withoutArtifacts }, registry);
 
-    assert.deepEqual(await snapshot(), before, "a dry run without artifacts writes nothing");
+    // ADR-0031, Decision 5: only the earlier plan and what a stopped dry run left of one go.
+    const { [APPLY_PLAN_PATH]: earlierPlan, [leftover]: _leftover, ...others } = before;
+    assert.ok(earlierPlan);
+    assert.deepEqual(await snapshot(), others, "the dry run changed something else");
     assert.equal(preview.result.planPath, undefined);
-    assert.match(preview.approvalBoundary, /No files were changed\./);
+    assert.equal(preview.result.removedPlanPath, join(project, APPLY_PLAN_PATH));
+    assert.match(preview.approvalBoundary, /deleted .*apply-plan\.json/);
+    assert.doesNotMatch(preview.approvalBoundary, /No files were changed/);
 
     const applied = await callMcpTool(
       "apply_recipe",
@@ -213,9 +218,8 @@ test("a dry run without artifacts writes no plan, and its apply deletes an earli
       registry,
     );
 
-    assert.equal(applied.result.removedPlanPath, join(project, APPLY_PLAN_PATH));
+    assert.equal(applied.result.removedPlanPath, undefined);
     assert.equal(applied.result.consumedPlanPath, undefined);
-    assert.equal(await exists(APPLY_PLAN_PATH), false);
     assert.equal(await exists(leftover), false, "a leftover temporary plan file is removed");
     assert.equal(await readFile(unrelated, "utf8"), "kept\n", "a file that does not match stays");
     assert.equal(
@@ -312,9 +316,9 @@ for (const [name, damage, reason] of /** @type {const} */ ([
     "another schema version",
     async (/** @type {string} */ path) => {
       const plan = JSON.parse(await readFile(path, "utf8"));
-      await writeFile(path, JSON.stringify({ ...plan, schemaVersion: 3 }));
+      await writeFile(path, JSON.stringify({ ...plan, schemaVersion: 4 }));
     },
-    /schemaVersion 3/,
+    /schemaVersion 4/,
   ],
   [
     "artifacts other than the recipe's unlocked selections",

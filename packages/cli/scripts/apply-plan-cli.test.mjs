@@ -120,7 +120,7 @@ for (const [dryRunCommand, applyCommand] of [
       );
       assert.match(
         preview.stdout,
-        /Calavera wrote only \.calavera\/tmp\/apply-plan\.json, which the next apply uses to install the artifact versions shown, and the \.gitignore that keeps its folder out of Git\./,
+        /Calavera wrote only \.calavera\/tmp\/apply-plan\.json, which the next apply uses to install the artifact versions shown, and \.calavera\/tmp\/\.gitignore, which keeps that folder out of Git\./,
       );
 
       await release("0.2.0");

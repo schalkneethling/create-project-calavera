@@ -594,6 +594,7 @@ function emptyResult(overrides) {
     changes: [],
     scriptChanges: [],
     keptScripts: [],
+    overwrites: [],
     pointers: [],
     autoInstalledArtifacts: [],
     artifactRegistries: [],
@@ -692,20 +693,13 @@ test("each kind of file, script, and finding has one line, in both tenses", () =
     { severity: "warning", kind: "vite-plus-detection-unknown", message: "Unknown." },
     { severity: "info", kind: "vite-plus-managed", message: "Managed." },
     { severity: "warning", kind: "existing-config", message: "knip.json exists." },
-    // ADR-0025, Decision 11: the kept script and the hand-back each print one line.
+    // ADR-0025, Decision 11: the kept script prints one line.
     {
       severity: "warning",
       kind: "project-owned-package-script",
       path: "package.json",
       script: "own",
       message: "package.json script own is kept.",
-    },
-    {
-      severity: "warning",
-      kind: "package-script-reown",
-      path: "package.json",
-      script: "handed",
-      message: "package.json script handed is replaced.",
     },
   ];
   const dryRun = emptyResult({
@@ -734,7 +728,6 @@ test("each kind of file, script, and finding has one line, in both tenses", () =
     "info   Vite+ detection: unmanaged.",
     "info   Inspection warning: knip.json exists.",
     "info   Inspection warning: package.json script own is kept.",
-    "info   Inspection warning: package.json script handed is replaced.",
     "info ",
     "info Files:",
     "info   Would update package.json",

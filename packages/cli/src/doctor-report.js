@@ -48,8 +48,9 @@ export function phaseIssues(result, { recipe, config, pendingMessage, repository
   // From the repository root a recipe saved elsewhere needs its own --config path, so the
   // command names none and the remedy says to add it.
   const rootApply = calaveraCommand(recipe, CONFIG_FILE, ["apply"]);
+  const forceDryRun = calaveraCommand(recipe, config, ["apply"], ["--dry-run", "--force"]);
   for (const file of result.managedFiles) {
-    const issue = managedFileIssue(file, apply, { rootApply, repositoryRoot });
+    const issue = managedFileIssue(file, apply, { rootApply, forceDryRun, repositoryRoot });
     if (issue) issues.push(issue);
   }
   for (const { reason } of result.formatterFailures) {
@@ -89,10 +90,10 @@ export function phaseIssues(result, { recipe, config, pendingMessage, repository
  *
  * @param {import("./phase-managed-files.js").ClassifiedManagedFile} file
  * @param {string} apply
- * @param {{ rootApply: string, repositoryRoot?: string }} root
+ * @param {{ rootApply: string, forceDryRun: string, repositoryRoot?: string }} commands
  * @returns {DoctorIssue | undefined}
  */
-function managedFileIssue({ path, condition }, apply, { rootApply, repositoryRoot }) {
+function managedFileIssue({ path, condition }, apply, { rootApply, forceDryRun, repositoryRoot }) {
   const { name, reason } = condition;
   /** @type {(level: DoctorIssue["level"], message: string) => DoctorIssue} */
   const issue = (level, message) => ({ level, message, check: "managed-file" });
@@ -110,7 +111,7 @@ function managedFileIssue({ path, condition }, apply, { rootApply, repositoryRoo
   if (name === "edited") {
     return issue(
       "info",
-      `${reason} To keep the edit, save a copy of the file first, migrate the edit into the project's own configuration, or deselect the integration, so that clean keeps the edited file and reports it. To discard it, restore the contents Calavera recorded, remove the file so that ${apply} writes it again, or pass --reown-managed-file, which accepts that apply replaces the edit with Calavera's contents.`,
+      `${reason} To keep the edit, save a copy of the file first, migrate the edit into the project's own configuration, or deselect the integration, so that clean keeps the edited file and reports it. To discard it, restore the contents Calavera recorded, remove the file so that ${apply} writes it again, or run ${forceDryRun}, which lists everything that apply --force would replace.`,
     );
   }
   if (name === "unrecorded") {
