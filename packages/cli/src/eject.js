@@ -33,7 +33,7 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, join, normalize, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import {
@@ -1718,10 +1718,10 @@ export async function assertEjectConfig(config) {
     }
     cause = error;
   }
-  // `normalize` keeps a trailing slash, so "calavera.config.json/", which can name a good recipe, does
-  // not get the remedy that removes it.
+  // The match is exact, so "calavera.config.json/" and "calavera.config.json/.", which can name
+  // a good recipe, do not get the remedy that removes it.
   const remedy =
-    normalize(config) === CONFIG_FILE
+    config === CONFIG_FILE
       ? "Move or remove it, or pass the path of the Calavera recipe with --config."
       : `Pass the path of the Calavera recipe, or leave --config out to use ${CONFIG_FILE}.`;
   throw new Error(

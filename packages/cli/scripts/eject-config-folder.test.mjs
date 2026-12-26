@@ -176,11 +176,14 @@ test("eject stops, and changes nothing, when --config names a link to a folder w
   });
 });
 
-test("eject stops, and changes nothing, when --config names a file with a trailing slash", async () => {
-  await inProject(async ({ holder }) => {
-    await assertRefused(holder, "calavera.config.json/");
+// The recipe is good here, so the remedy must not say to move or remove it.
+for (const ending of ["/", "/."]) {
+  test(`eject stops, and changes nothing, when --config names a file followed by ${ending}`, async () => {
+    await inProject(async ({ holder }) => {
+      await assertRefused(holder, `calavera.config.json${ending}`);
+    });
   });
-});
+}
 
 test("the refusal keeps the file system's error as its cause", async () => {
   await inProject(async () => {

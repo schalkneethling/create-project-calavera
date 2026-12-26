@@ -8,7 +8,9 @@ import semver from "semver";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const repository = "schalkneethling/create-project-calavera";
-const baseBranch = "main";
+// This maintenance branch only: 7.2.x is released from release/7.2, because main holds the breaking
+// changes for 8.0.0 (#1612). Do not merge this change into main.
+const baseBranch = "release/7.2";
 const workflow = "publish.yml";
 const publishEnvironment = "publish";
 const placeholderVersion = "0.0.0";
