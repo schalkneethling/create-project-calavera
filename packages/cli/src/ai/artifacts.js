@@ -683,8 +683,10 @@ async function copySkillDirectory(source, target, writer) {
  * @param {ResolvedAiArtifact} artifact
  * @param {string | undefined} outputRoot
  * @param {ProjectWriter} writer
+ * @param {() => Promise<void>} [beforeSettings] Runs between the two writes of a hook, so the
+ *   settings fragment is checked right before it is written too.
  */
-async function copyAiArtifact(artifact, outputRoot, writer) {
+async function copyAiArtifact(artifact, outputRoot, writer, beforeSettings) {
   const installPath = outputRoot ? resolve(outputRoot, artifact.path) : resolve(artifact.path);
 
   if (artifact.type === "skill") {
@@ -694,6 +696,7 @@ async function copyAiArtifact(artifact, outputRoot, writer) {
 
   if (artifact.type === "hook") {
     await writer.writeFile(installPath, await readFile(join(artifact.sourcePath, "hook.mjs")));
+    await beforeSettings?.();
     await writer.writeFile(
       hookSettingsInstallPath(installPath),
       await readFile(join(artifact.sourcePath, "settings-fragment.json")),
@@ -822,20 +825,14 @@ export async function buildAiApplyResult(recipe, options, previousState, sourceP
       artifact.target,
     );
     let needsWrite = false;
-
-    for (const [outputIndex, path] of outputPaths.entries()) {
-      const sourceHash = sourceHashes[outputIndex];
-      if (!sourceHash) {
-        throw new Error(`Missing source hash for AI artifact output: ${path}.`);
-      }
-      stateArtifacts.push({
-        type: artifact.type,
-        name: artifact.name,
-        source: artifact.source,
-        target: artifact.target,
-        path,
-        hash: sourceHash,
-      });
+    /**
+     * Whether the output at `path` already matches its source. An output apply may not replace is
+     * refused, and `visit` gets the overwrite of one it may.
+     *
+     * @param {string} path
+     * @param {string} sourceHash
+     */
+    const checkOutput = async (path, sourceHash) => {
       const exists = await fileExists(path);
       if (exists && overwrites) {
         await assertOverwriteKind(path, artifact.type === "skill" ? "folder" : "file");
@@ -855,6 +852,23 @@ export async function buildAiApplyResult(recipe, options, previousState, sourceP
         unsafe &&
           (await aiOverwrite(artifact, path, unsafe.reason, overwrites.replacesLink(artifact.id))),
       );
+      return upToDate;
+    };
+
+    for (const [outputIndex, path] of outputPaths.entries()) {
+      const sourceHash = sourceHashes[outputIndex];
+      if (!sourceHash) {
+        throw new Error(`Missing source hash for AI artifact output: ${path}.`);
+      }
+      stateArtifacts.push({
+        type: artifact.type,
+        name: artifact.name,
+        source: artifact.source,
+        target: artifact.target,
+        path,
+        hash: sourceHash,
+      });
+      const upToDate = await checkOutput(path, sourceHash);
       needsWrite ||= !upToDate;
       // #956: an output that already matches its source is recorded too, so a re-run names it.
       changes.push({
@@ -867,7 +881,20 @@ export async function buildAiApplyResult(recipe, options, previousState, sourceP
     }
 
     if (needsWrite && !options.dryRun) {
-      await copyAiArtifact(artifact, options.outputRoot, writer);
+      const [, settingsPath] = outputPaths;
+      const settingsHash = sourceHashes[1];
+      const { written } = overwrites?.force ? overwrites : {};
+      await copyAiArtifact(
+        artifact,
+        options.outputRoot,
+        writer,
+        written && settingsPath && settingsHash
+          ? async () => {
+              written([artifact.path]);
+              await checkOutput(settingsPath, settingsHash);
+            }
+          : undefined,
+      );
       overwrites?.written?.(outputPaths);
     }
 
@@ -915,6 +942,7 @@ export async function buildAiApplyResult(recipe, options, previousState, sourceP
       const configPath = options.outputRoot
         ? resolve(options.outputRoot, CODE_RABBIT_CONFIG_PATH)
         : resolve(CODE_RABBIT_CONFIG_PATH);
+      await overwrites?.beforeSharedWrite?.(CODE_RABBIT_CONFIG_PATH);
       try {
         await writer.writeFile(configPath, codeRabbitPlan.contents);
       } catch (error) {

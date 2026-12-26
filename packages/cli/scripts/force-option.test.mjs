@@ -667,12 +667,15 @@ test("without a plan and with nothing to replace, force changes nothing about ap
 /** @param {() => Promise<void>} callback */
 async function inTerminal(callback) {
   const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  const originalCI = process.env.CI;
+  delete process.env.CI;
   Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
   try {
     await callback();
   } finally {
     if (original) Object.defineProperty(process.stdin, "isTTY", original);
     else delete (/** @type {any} */ (process.stdin).isTTY);
+    if (originalCI !== undefined) process.env.CI = originalCI;
   }
 }
 
@@ -822,6 +825,59 @@ for (const [path, before, ai, integrations] of /** @type {const} */ ([
     });
   });
 }
+
+test("an edit to a locked hook's settings fragment while its script is written is kept, and the error names the script", async () => {
+  const recipe = recipeWith([HOOK]);
+  await inProject({}, async () => {
+    await apply(recipe, {});
+    await writeFile(HOOK_FILE, "// mine\n");
+    await writeFile(HOOK_FRAGMENT, "{}\n");
+    await dryRun(recipe);
+    await editAfterWrite(
+      (path) => path.endsWith(HOOK_FILE),
+      (write) => write(HOOK_FRAGMENT, '{ "edited": true }\n'),
+      async () => {
+        await assert.rejects(apply(recipe), (/** @type {Error} */ error) => {
+          assert.ok(error.message.includes(`before replacing ${HOOK_FRAGMENT}`), error.message);
+          assert.match(
+            error.message,
+            /Already written in this run: .*block-dangerous-commands\.mjs/,
+          );
+          return true;
+        });
+      },
+    );
+    assert.equal(await readFile(HOOK_FRAGMENT, "utf8"), '{ "edited": true }\n');
+  });
+});
+
+test("an edit to .coderabbit.yaml while a locked skill is written is kept, and the error names the skill", async () => {
+  const recipe = recipeWith([GOAL, HOOK]);
+  const edited = "reviews:\n  profile: assertive\n";
+  await inProject({}, async () => {
+    await apply(recipe, {});
+    await writeFile(`${SKILL}/SKILL.md`, "my skill\n");
+    await writeFile(HOOK_FILE, "// mine\n");
+    await rm(".coderabbit.yaml");
+    await dryRun(recipe);
+    // The hook is written after the skill, and .coderabbit.yaml after both.
+    await editAfterWrite(
+      (path) => path.endsWith(HOOK_FILE),
+      (write) => write(".coderabbit.yaml", edited),
+      async () => {
+        await assert.rejects(apply(recipe), (/** @type {Error} */ error) => {
+          assert.match(error.message, /before replacing \.coderabbit\.yaml/);
+          assert.match(
+            error.message,
+            /Already written in this run: .*\.agents\/skills\/project-goal/,
+          );
+          return true;
+        });
+      },
+    );
+    assert.equal(await readFile(".coderabbit.yaml", "utf8"), edited);
+  });
+});
 
 test("an unlocked artifact behind a link that leads outside the project replaces the link and keeps what it leads to", async () => {
   await inProject({}, async (root) => {

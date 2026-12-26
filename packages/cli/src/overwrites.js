@@ -421,7 +421,10 @@ export function overwriteRefusal(refusal, commands) {
  *   place, which replaces a link there.
  * @property {(path: string, overwrite: Overwrite | undefined) => void} visit Called for each output
  *   right before the artifact is written, with its overwrite, or undefined when it has none.
- * @property {(paths: string[]) => void} [written] Called after an artifact is written.
+ * @property {(paths: string[]) => void} [written] Called after an output is written in place.
+ * @property {(path: string) => Promise<void>} [beforeSharedWrite] Called right before a file apply
+ *   merges its own lines into, `.coderabbit.yaml`, is written in place. It throws when the file
+ *   changed since apply read it.
  */
 
 /**

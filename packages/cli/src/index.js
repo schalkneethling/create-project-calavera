@@ -4504,6 +4504,7 @@ async function applyRecipeHere(
           overwrites: {
             ...aiOverwrites((path, overwrite) => gate.verify("ai-artifact", path, overwrite)),
             written: (paths) => paths.forEach((path) => writtenArtifacts.add(path)),
+            beforeSharedWrite: assertUnchanged,
           },
         },
         aiPreviousState,
