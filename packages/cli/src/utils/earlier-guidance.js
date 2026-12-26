@@ -91,8 +91,9 @@ const GUIDANCE = [
   },
   {
     // ADR-0030, Decision 9 (#1599): the plan's path is `.calavera/tmp/apply-plan.json`.
+    // ADR-0031 (#1600): `force`, and that the plan also records the items it replaces.
     releases: ["8.0.0"],
-    sha256: ["afb423d0102a014b875d00b94a08f399cef454349b3eb986da6af2595824b7fe"],
+    sha256: ["cea95b8b86f77c6b7486b8550f89ce221bb20ab9df71bf600d710059a1a8a46d"],
   },
 ];
 
@@ -266,13 +267,14 @@ const MCP = [
   },
   {
     // ADR-0030, Decision 9 (#1599): the plan's path is `.calavera/tmp/apply-plan.json`.
+    // ADR-0031 (#1600): `force`, and that the plan also records the items it replaces.
     releases: ["8.0.0"],
     pinned: true,
     sha256: [
-      "f3e82f315cd78961bd3d1f154978988e641a6a272bf8eb834cd9fb36217556f5",
-      "0f429d1761e15fb0044c477a9b7410eafd49987272735de5d4797ff52d35d5b5",
-      "4bbca655e864ee5ec045b843b75e3c69d6ace0d74dc0d817e49d477064466021",
-      "381fceed29f54d1b64e428130d16d6bf252aa40b1110fc4cf3fbfcbbde2c57ad",
+      "8aada075e9b265b58e2e0cf3e934b2711ff8ef9fb8385139c33a61fa81ff53c1",
+      "4ec60bdd17bddfb848b57473e7ccb28b8c980cdd5d1cca24cc8d504e81feb23b",
+      "00e51f3381c470b46f529ab18abde3e60bc75d66f3e634e80725527b100b472a",
+      "d8512d8c7071a68472a885f324e26effb87e15e3503ca0880963df4c302655c8",
     ],
   },
 ];

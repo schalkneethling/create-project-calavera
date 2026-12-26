@@ -450,12 +450,14 @@ for (const flowCase of cases) {
     );
     const findings = secondDryRun.result.projectInspection.findings;
 
-    // No content drift: nothing conflicts with or re-owns a managed file, and
+    // No content drift: nothing conflicts with or replaces a managed file, and
     // the plan is exactly the one the user approved, each change now unchanged.
     assert.deepEqual(
       findings.filter(
         ({ severity, kind }) =>
-          severity === "error" || kind === "managed-file-conflict" || kind === "managed-file-reown",
+          severity === "error" ||
+          kind === "managed-file-conflict" ||
+          kind === "managed-file-overwrite",
       ),
       [],
     );

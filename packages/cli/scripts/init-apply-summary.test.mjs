@@ -175,7 +175,7 @@ test("init --apply prints a pointer the dry run already printed once, not again 
 });
 
 // ADR-0025, Decision 6: a kept script is named once in the dry run and once in the summary of the
-// apply that follows, each time with the command that hands it back.
+// apply that follows, each time with the dry run that shows its replacement.
 test("init --apply names a kept script once in its dry run and once after applying", async () => {
   await inManagedProject(async (root) => {
     const manifestPath = join(root, "package.json");
@@ -197,7 +197,7 @@ test("init --apply names a kept script once in its dry run and once after applyi
     ]);
 
     const kept =
-      'Inspection warning: package.json script knip is "knip --strict", not Calavera\'s "knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: pnpm dlx create-project-calavera apply --reown-package-script knip --package-manager pnpm';
+      'Inspection warning: package.json script knip is "knip --strict", not Calavera\'s "knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: `pnpm dlx create-project-calavera apply --dry-run --force --package-manager pnpm`. It lists everything `--force` would replace, not only this script.';
     const [, afterApply = ""] = output.split("Calavera apply complete.");
     assert.equal(output.split(kept).length - 1, 2, output);
     assert.equal(afterApply.split(kept).length - 1, 1, output);
@@ -232,6 +232,7 @@ function applyResult(pointers, temporaryFolderLeftovers = []) {
   return /** @type {import("../src/index.js").ApplyResult} */ ({
     pointers,
     temporaryFolderLeftovers,
+    overwrites: [],
     projectInspection: { findings: [] },
   });
 }
@@ -404,6 +405,7 @@ test("init --apply says in the dry run headline whether it has written the recip
     ignoreChanges: [],
     wiringChanges: [],
     scriptChanges: [],
+    overwrites: [],
     stagingLeftovers: [],
     packageCopies: [],
     uncheckedPackageFiles: [],

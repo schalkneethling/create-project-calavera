@@ -44,6 +44,7 @@ import {
 import { describeArtifactInputs } from "./ai/artifact-inputs.js";
 import { describeIntegrationInputs } from "./integration-inputs.js";
 import { manifestChoices, pathAtAncestor } from "./manifest-decision.js";
+import { IGNORE_NAME, TRANSIENT_ROOT } from "./transient-folder.js";
 import { assertKnownValue, assertPlainObject, assertStringArray } from "./utils/assertions.js";
 import { errorChain, fallbackErrorText, formatErrorChain } from "./utils/error-chain.js";
 import { redactSecrets } from "./utils/redact.js";
@@ -68,17 +69,18 @@ const manifestChoiceSchema = z
   .enum(manifestChoices)
   .optional()
   .describe(recipeToolInputDescriptions.manifestChoice);
-const reownManagedFilesSchema = z
-  .array(z.string())
-  .optional()
-  .describe(recipeToolInputDescriptions.reownManagedFiles);
-const reownPackageScriptsSchema = z
-  .array(z.string())
-  .optional()
-  .describe(recipeToolInputDescriptions.reownPackageScripts);
+const forceSchema = z.boolean().default(false).describe(recipeToolInputDescriptions.force);
 
 /** The dry run a refusal of the apply plan, or of a planned artifact version, names (ADR-0024). */
 const DRY_RUN_TOOL = "dry_run_apply";
+
+/** What a stop about an overwrite tells the agent to call (ADR-0031, Decision 6). */
+const overwriteTools = {
+  forceDryRun: `${DRY_RUN_TOOL} with force: true`,
+  plainDryRun: `${DRY_RUN_TOOL} without force`,
+  forceApply: "apply_recipe with force: true",
+  plainApply: "apply_recipe without force",
+};
 
 const toolAnnotations = {
   read: {
@@ -88,8 +90,9 @@ const toolAnnotations = {
     openWorldHint: false,
   },
   // ADR-0024, Decision 6 (owner decision of 2026-12-01 on #613): the dry run writes the apply
-  // plan, and its folder's .gitignore, when the recipe selects an artifact, and replaces the plan, so it is not read-only and
-  // not idempotent, but it destroys nothing. It resolves unlocked artifacts from the registry.
+  // plan, and its folder's .gitignore, when the recipe selects an artifact or force would replace
+  // something (ADR-0031), and replaces or deletes an earlier plan, so it is not read-only and not
+  // idempotent, but it destroys nothing. It resolves unlocked artifacts from the registry.
   dryRun: {
     readOnlyHint: false,
     destructiveHint: false,
@@ -130,10 +133,9 @@ const toolConfigs = {
   },
   inspect_project: {
     description: recipeToolDescriptions.inspect_project,
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       recipe: recipeSchema.optional().describe(recipeToolInputDescriptions.recipe),
-      reownManagedFiles: reownManagedFilesSchema,
-      reownPackageScripts: reownPackageScriptsSchema,
+      force: forceSchema,
     }),
     annotations: toolAnnotations.read,
   },
@@ -191,13 +193,12 @@ const toolConfigs = {
   },
   dry_run_apply: {
     description: recipeToolDescriptions.dry_run_apply,
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       recipe: recipeSchema,
       packageManager: packageManagerOverrideSchema,
       config: z.string().default(CONFIG_FILE).describe(recipeToolInputDescriptions.config),
       writeConfig: z.boolean().default(true).describe(recipeToolInputDescriptions.writeConfig),
-      reownManagedFiles: reownManagedFilesSchema,
-      reownPackageScripts: reownPackageScriptsSchema,
+      force: forceSchema,
       manifestChoice: manifestChoiceSchema,
     }),
     // Loose, as the integration output schema in tool-schemas.js is: the result carries more than
@@ -224,7 +225,7 @@ const toolConfigs = {
           .string()
           .optional()
           .describe(
-            "The absolute path of .calavera/tmp/apply-plan.json, the plan the dry run wrote, which records the artifact versions apply_recipe installs; present only when the recipe selects an artifact.",
+            "The absolute path of .calavera/tmp/apply-plan.json, the plan the dry run wrote, which records the artifact versions apply_recipe installs and the items force replaces; present only when the recipe selects an artifact or `overwrites` is not empty.",
           ),
       }),
     }),
@@ -238,14 +239,13 @@ const toolConfigs = {
   },
   apply_recipe: {
     description: recipeToolDescriptions.apply_recipe,
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       recipe: recipeSchema,
       packageManager: packageManagerOverrideSchema,
       config: z.string().default(CONFIG_FILE).describe(recipeToolInputDescriptions.config),
       writeConfig: z.boolean().default(true).describe(recipeToolInputDescriptions.writeConfig),
       noInstall: z.boolean().default(false).describe(recipeToolInputDescriptions.noInstall),
-      reownManagedFiles: reownManagedFilesSchema,
-      reownPackageScripts: reownPackageScriptsSchema,
+      force: forceSchema,
       manifestChoice: manifestChoiceSchema,
     }),
     annotations: toolAnnotations.apply,
@@ -273,28 +273,31 @@ function assertRecipeInput(value) {
 
 /**
  * @param {unknown} value
- * @returns {string[]}
+ * @returns {boolean}
  */
-function optionalReownManagedFiles(value) {
-  if (value === undefined) {
-    return [];
+function optionalForce(value) {
+  if (value !== undefined && typeof value !== "boolean") {
+    throw new Error("force must be a boolean.");
   }
 
-  assertStringArray("reownManagedFiles", value);
-  return value;
+  return value === true;
 }
 
 /**
- * @param {unknown} value
- * @returns {string[]}
+ * Refuses an input a strict tool does not declare, as the server's schema check does, so a call
+ * never succeeds while ignoring what it asked for (ADR-0031, Decision 2).
+ *
+ * @param {Record<string, unknown>} args
+ * @param {string} toolName
  */
-function optionalReownPackageScripts(value) {
-  if (value === undefined) {
-    return [];
+function assertDeclaredInputs(args, toolName) {
+  const declared = toolConfigs[toolName]?.inputSchema.shape ?? {};
+  const unknown = Object.keys(args).filter((name) => !Object.hasOwn(declared, name));
+  if (unknown.length > 0) {
+    throw new Error(
+      `${toolName} has no input named ${unknown.map((name) => JSON.stringify(name)).join(", ")}. Its inputs are: ${Object.keys(declared).join(", ")}.`,
+    );
   }
-
-  assertStringArray("reownPackageScripts", value);
-  return value;
 }
 
 /**
@@ -330,10 +333,7 @@ function listProfilesTool() {
  */
 async function inspectProjectTool(args) {
   const recipe = args.recipe === undefined ? undefined : assertRecipeInput(args.recipe);
-  return inspectProject(recipe, {
-    reownManagedFiles: optionalReownManagedFiles(args.reownManagedFiles),
-    reownPackageScripts: optionalReownPackageScripts(args.reownPackageScripts),
-  });
+  return inspectProject(recipe, { force: optionalForce(args.force) });
 }
 
 /**
@@ -414,6 +414,7 @@ async function explainRecipeTool(args) {
 async function dryRunApplyTool(args, artifactServices) {
   const recipe = assertRecipeInput(args.recipe);
   const writeConfig = args.writeConfig !== false;
+  const force = optionalForce(args.force);
   const result = await applyRecipeObject(
     recipe,
     {
@@ -422,13 +423,13 @@ async function dryRunApplyTool(args, artifactServices) {
       noInstall: true,
       assumeYes: true,
       packageManager: /** @type {PackageManager | undefined} */ (args.packageManager),
-      reownManagedFiles: optionalReownManagedFiles(args.reownManagedFiles),
-      reownPackageScripts: optionalReownPackageScripts(args.reownPackageScripts),
+      force,
+      overwriteCommands: overwriteTools,
       manifestChoice: optionalManifestChoice(args.manifestChoice),
       config: await projectConfigPath(args.config),
       writeConfig,
       applyPlan: true,
-      approvalDryRun: DRY_RUN_TOOL,
+      approvalDryRun: force ? overwriteTools.forceDryRun : DRY_RUN_TOOL,
     },
     artifactServices,
   );
@@ -436,12 +437,28 @@ async function dryRunApplyTool(args, artifactServices) {
   return {
     // ADR-0024, Decision 6: the plan records the last dry run, not necessarily the one the user
     // reviewed, so the text says which versions apply_recipe installs.
-    approvalBoundary:
-      result.planPath === undefined
-        ? "Review this dry-run result with the user before calling apply_recipe. No files were changed."
-        : `Review this dry-run result with the user before calling apply_recipe. The dry run wrote only ${result.planPath}, which records the artifact versions it resolved, and the .gitignore that keeps its folder out of Git. apply_recipe installs exactly the artifact versions the last dry run recorded, which are this result's unless a later dry run replaced the plan, or stops and asks for a new dry run when the recipe or the artifact lock changed since then.`,
+    approvalBoundary: dryRunBoundary(result),
     result,
   };
+}
+
+/**
+ * What the dry run wrote or deleted, and what `apply_recipe` will hold it to.
+ *
+ * @param {import("./index.js").ApplyResult} result
+ */
+function dryRunBoundary({ planPath, removedPlanPath, overwrites }) {
+  const review = "Review this dry-run result with the user before calling apply_recipe.";
+  const replaces =
+    overwrites.length === 0
+      ? ""
+      : " Show the user every entry in overwrites, with both versions, and call apply_recipe with force: true only after they agree to lose each one. apply_recipe replaces only those items, and stops when one of them changed or another appeared.";
+  if (planPath !== undefined) {
+    return `${review} The dry run wrote only ${planPath}, which records the artifact versions it resolved${overwrites.length === 0 ? "" : " and the items force replaces"}, and ${TRANSIENT_ROOT}/${IGNORE_NAME}, which keeps that folder out of Git. apply_recipe installs exactly the artifact versions the last dry run recorded, which are this result's unless a later dry run replaced the plan, or stops and asks for a new dry run when the recipe or the artifact lock changed since then.${replaces}`;
+  }
+  return removedPlanPath === undefined
+    ? `${review} No files were changed.`
+    : `${review} The dry run deleted ${removedPlanPath}, the plan an earlier dry run wrote, and changed no other file.`;
 }
 
 /**
@@ -467,22 +484,25 @@ async function applyRecipeTool(args, artifactServices) {
   const recipe = assertRecipeInput(args.recipe);
   const config = await projectConfigPath(args.config);
   const writeConfig = args.writeConfig !== false;
+  const force = optionalForce(args.force);
 
   const result = await applyRecipeObject(
     recipe,
     {
       dryRun: false,
+      // assumeYes keeps apply from asking; it is not the user's approval to replace anything.
+      overwritesNeedDryRun: true,
       json: true,
       noInstall: Boolean(args.noInstall),
       assumeYes: true,
       packageManager: /** @type {PackageManager | undefined} */ (args.packageManager),
-      reownManagedFiles: optionalReownManagedFiles(args.reownManagedFiles),
-      reownPackageScripts: optionalReownPackageScripts(args.reownPackageScripts),
+      force,
+      overwriteCommands: overwriteTools,
       manifestChoice: optionalManifestChoice(args.manifestChoice),
       config,
       writeConfig,
       applyPlan: true,
-      approvalDryRun: DRY_RUN_TOOL,
+      approvalDryRun: force ? overwriteTools.forceDryRun : DRY_RUN_TOOL,
     },
     artifactServices,
   );
@@ -556,6 +576,7 @@ export async function callMcpTool(name, input = {}, artifactServices = {}) {
     case "list_profiles":
       return listProfilesTool();
     case "inspect_project":
+      assertDeclaredInputs(args, name);
       return inspectProjectTool(args);
     case "list_integrations":
       return listIntegrationsTool(args);
@@ -578,10 +599,12 @@ export async function callMcpTool(name, input = {}, artifactServices = {}) {
     case "explain_recipe":
       return explainRecipeTool(args);
     case "dry_run_apply":
+      assertDeclaredInputs(args, name);
       return dryRunApplyTool(args, artifactServices);
     case "artifact_status":
       return artifactStatusTool(args, artifactServices);
     case "apply_recipe":
+      assertDeclaredInputs(args, name);
       return applyRecipeTool(args, artifactServices);
     default:
       throw new Error(`Unknown tool: ${name}.`);

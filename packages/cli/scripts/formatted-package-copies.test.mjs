@@ -440,9 +440,9 @@ test("Given a Vite+ project whose recipe plans knip.json and no .editorconfig, w
 });
 
 // The fingerprint counts the planned .editorconfig, which is right only if apply leaves exactly that
-// text. When the person edited the file, apply writes it only with --reown-managed-file, through the
+// text. When the person edited the file, apply writes it only with --force, through the
 // dry run that approves it.
-test("Given an edited .editorconfig, when the dry run and apply reown it, then the dry run writes the plan, apply restores Calavera's text, and the next apply skips the copy check and changes no file", async () => {
+test("Given an edited .editorconfig, when the dry run and apply run with --force, then the dry run writes the plan, apply restores Calavera's text, and the next apply skips the copy check and changes no file", async () => {
   await inProject({ settings: {} }, async (root) => {
     const withEditorConfig = { ...recipe, integrations: ["knip", "editorconfig"] };
     await applyRecipeObject(withEditorConfig, applyOptions, packedRegistry());
@@ -450,16 +450,16 @@ test("Given an edited .editorconfig, when the dry run and apply reown it, then t
     // A comment changes the file's bytes, and so the fingerprint, but no setting Oxfmt reads.
     await writeFile(".editorconfig", `${written}# edited\n`);
 
-    const reown = { ...applyOptions, reownManagedFiles: [".editorconfig"] };
+    const forced = { ...applyOptions, force: true };
     const beforeDryRun = await snapshotDirectory(root);
-    await applyRecipeObject(withEditorConfig, { ...reown, dryRun: true }, packedRegistry());
+    await applyRecipeObject(withEditorConfig, { ...forced, dryRun: true }, packedRegistry());
     const afterDryRun = await snapshotDirectory(root);
     for (const path of Object.keys({ ...beforeDryRun, ...afterDryRun })) {
       if (path.endsWith(".calavera/tmp/apply-plan.json")) continue;
       assert.equal(afterDryRun[path], beforeDryRun[path], `the dry run changed ${path}`);
     }
 
-    await applyRecipeObject(withEditorConfig, reown, packedRegistry());
+    await applyRecipeObject(withEditorConfig, forced, packedRegistry());
     assert.equal(await readFile(".editorconfig", "utf8"), written);
 
     await assertNextApplyChangesNothing(root, withEditorConfig);
@@ -515,7 +515,7 @@ test("Given a dry run that wrote the apply plan, when the formatter's settings c
       packedRegistry(),
     );
     const plan = JSON.parse(await readFile(".calavera/tmp/apply-plan.json", "utf8"));
-    assert.equal(plan.schemaVersion, 2);
+    assert.equal(plan.schemaVersion, 3);
     assert.deepEqual(
       plan.packageCopies,
       preview.packageCopies.map(({ id, version, hash }) => ({ id, version, hash })),
@@ -653,7 +653,7 @@ test("Given an apply plan an earlier release wrote, without package copy hashes,
     );
     await assert.rejects(
       applyRecipeObject(recipe, { ...applyOptions, applyPlan: true }, packedRegistry()),
-      /has schemaVersion 1, and this Calavera reads only schemaVersion 2/,
+      /has schemaVersion 1, and this Calavera reads only schemaVersion 3/,
     );
   });
 });

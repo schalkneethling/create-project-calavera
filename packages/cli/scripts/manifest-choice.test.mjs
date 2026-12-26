@@ -387,18 +387,35 @@ test("create-here formats the package.json it creates, so vp fmt --check from th
   assert.deepEqual(Object.keys(after), Object.keys(edited));
 });
 
+/**
+ * Runs create-here so that it stops after it has created package.json: the recipe selects an
+ * artifact, and no registry answers. A file of the person's stops apply before it creates
+ * package.json (ADR-0031, Decision 6). The recipe is put back afterward.
+ *
+ * @param {Awaited<ReturnType<typeof directoryUnderManagedWorkspace>>} workspace
+ */
+async function stopAfterCreatingManifest(workspace) {
+  const config = join(workspace.project, "calavera.config.json");
+  const saved = await readFile(config, "utf8");
+  await writeFile(config, json({ ...JSON.parse(saved), ai: [{ id: "skill-project-goal" }] }));
+  const stopped = await runCli(workspace, ["apply", "--yes", "--manifest-choice", "create-here"], {
+    npm_config_registry: "http://127.0.0.1:9/",
+    npm_config_fetch_retries: "0",
+  });
+  await writeFile(config, saved);
+  assert.notEqual(stopped.code, 0, "apply did not stop without a registry");
+  await readFile(join(workspace.project, "package.json"), "utf8");
+  return stopped;
+}
+
 // #1085: a check that stops apply after init has written package.json leaves the file formatted,
 // so the run that follows, which finds a package.json and needs no manifest choice, still writes a
 // file the workspace root's vp fmt --check accepts.
 test("create-here formats the package.json it creates even when a later check stops apply", async () => {
   await using workspace = await directoryUnderManagedWorkspace();
-  await writeFile(join(workspace.project, "knip.json"), "{}\n");
+  const stopped = await stopAfterCreatingManifest(workspace);
+  assert.match(stopped.stderr, /skill-project-goal/);
 
-  const stopped = await runCli(workspace, ["apply", "--yes", "--manifest-choice", "create-here"]);
-  assert.notEqual(stopped.code, 0, "apply did not stop at the existing knip.json");
-  assert.match(stopped.stderr, /knip\.json/);
-
-  await rm(join(workspace.project, "knip.json"));
   const applied = await runCli(workspace, ["apply", "--yes"]);
   assert.equal(applied.code, 0, applied.stderr);
 
@@ -426,18 +443,13 @@ test("apply keeps the key order of a package.json that already exists below a Vi
 // Calavera created package.json as soon as init has written it.
 test("create-here with Bun keeps the created package.json formatted across a stop and a retry", async () => {
   await using workspace = await directoryUnderManagedWorkspace({ packageManager: "bun" });
-  await writeFile(join(workspace.project, "knip.json"), "{}\n");
-
-  const stopped = await runCli(workspace, ["apply", "--yes", "--manifest-choice", "create-here"]);
-  assert.notEqual(stopped.code, 0, "apply did not stop at the existing knip.json");
+  await stopAfterCreatingManifest(workspace);
   const state = JSON.parse(await readFile(join(workspace.project, ".calavera/state.json"), "utf8"));
   assert.equal(
     typeof state.createdPackageJSON?.hash,
     "string",
     "the stopped apply did not record the created file",
   );
-
-  await rm(join(workspace.project, "knip.json"));
 
   // C8: the dry run is the approval boundary, so it says that apply reorders the keys of the
   // existing package.json, and why, in the human output and in --json.

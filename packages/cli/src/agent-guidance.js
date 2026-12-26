@@ -56,7 +56,7 @@ function createAgentBootstrapGuidanceBody() {
 - Compose recipes with \`compose_recipe\`, validate them with \`validate_recipe\`, and explain the selected integrations with \`explain_recipe\`.
 - Always present \`dry_run_apply\` output to the user before changing files.
 - Call \`apply_recipe\` only after the user explicitly approves the dry-run result.
-- When the recipe selects an artifact, \`dry_run_apply\` writes only in \`.calavera/tmp/\`, where \`apply-plan.json\` records the artifact versions \`apply_recipe\` installs. When \`apply_recipe\` stops on that plan, because the recipe or the artifact lock changed, run \`dry_run_apply\` again and ask the user to approve the new result before retrying.
+- When the recipe selects an artifact, or \`force: true\` would replace something, \`dry_run_apply\` writes only in \`.calavera/tmp/\`, where \`apply-plan.json\` records the artifact versions \`apply_recipe\` installs and the items it replaces. When \`apply_recipe\` stops on that plan, because the recipe, the artifact lock, or an item to replace changed, run \`dry_run_apply\` again and ask the user to approve the new result before retrying.
 - If the MCP transport closes or reports \`-32000\` during or immediately after \`apply_recipe\`, treat the outcome as unknown instead of failed. Inspect \`calavera.config.json\`, \`.calavera/state.json\`, generated files, and package metadata before retrying the apply.
 - Treat files listed by \`dry_run_apply\` as Calavera-managed outputs. Do not hand-write or edit them; let \`apply_recipe\` or \`create-project-calavera apply\` create them after approval.
 - Use AskUserTool or the agent client's equivalent when available for profile choices, conflict decisions, and apply approval.
@@ -244,12 +244,18 @@ Use the tools in this order when they are available:
 script explanations, ownership notes, and planned file changes to the user,
 including the command each \`package.json\` script in \`scriptChanges\` will run
 and, for a changed or renamed script, the command it replaces, and each script in
-\`keptScripts\` that Calavera keeps as the user's own, with the command that
-hands it back, then wait for explicit approval before calling \`apply_recipe\`. When the recipe selects an
-artifact, the dry run writes only in \`.calavera/tmp/\`, where \`apply-plan.json\`
-records the artifact versions \`apply_recipe\` installs. When \`apply_recipe\` stops on that
-plan, because the recipe or the artifact lock changed, run \`dry_run_apply\` again
-and ask the user to approve the new result before retrying.
+\`keptScripts\` that Calavera keeps as the user's own, with the dry
+run that shows what would replace it, then wait for explicit approval before calling \`apply_recipe\`.
+When the recipe selects an artifact, or \`force: true\` would replace something, the dry
+run writes only in \`.calavera/tmp/\`, where \`apply-plan.json\` records the artifact
+versions \`apply_recipe\` installs and the items it replaces. When \`apply_recipe\`
+stops on that plan, because the recipe, the artifact lock, or an item to replace changed, run
+\`dry_run_apply\` again and ask the user to approve the new result before retrying.
+
+\`force: true\` replaces the user's own versions of managed files, AI artifacts, and
+\`package.json\` scripts with Calavera's. Pass it to \`apply_recipe\` only after
+\`dry_run_apply\` with \`force: true\` listed each one in \`overwrites\`, you showed the
+user both versions, and the user agreed to lose each of theirs.
 
 \`apply_recipe.writeConfig: false\` only skips writing \`calavera.config.json\`.
 Do not use it to bypass managed-file conflicts, stale state hashes, or an

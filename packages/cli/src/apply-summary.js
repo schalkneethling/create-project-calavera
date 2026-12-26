@@ -27,9 +27,11 @@ import {
 import { GITIGNORE_PATH } from "./ignore-lines.js";
 import { resolveRecipeIntegrations } from "./recipe.js";
 import { integrationDependencies } from "./stryker-options.js";
+import { IGNORE_NAME, TRANSIENT_ROOT } from "./transient-folder.js";
 import { hookGroupChangeLine, settingsLayoutLine } from "./hook-group-lines.js";
 import { DETAIL, ITEM, info, pushGroup, tense, warn } from "./summary-lines.js";
 import { temporaryFolderLeftoverLine } from "./utils/cleanup.js";
+import { OVERWRITE_FINDINGS, overwriteLines } from "./overwrites.js";
 import { quoteScriptValue } from "./utils/text.js";
 import { VARLOCK_POINTER, varlockSummaryPointer } from "./varlock.js";
 
@@ -76,12 +78,23 @@ const FINDINGS_IN_APPLY_SUMMARY = new Set([
 export const APPLY_DRY_RUN_HEADLINE = "Calavera apply dry run complete. No files were changed.";
 
 /**
- * The headline of an apply dry run that wrote the apply plan (ADR-0024, Decision 7).
+ * The headline of an apply dry run: what it wrote or deleted. The apply plan (ADR-0024, Decision 7,
+ * and ADR-0031, Decision 5) is the only file it writes.
  *
- * @param {string} planPath The plan's absolute path.
+ * @param {ApplyResult} result
  */
-function planHeadline(planPath) {
-  return `Calavera apply dry run complete. Calavera wrote only ${relative(process.cwd(), planPath)}, which the next apply uses to install the artifact versions shown, and the .gitignore that keeps its folder out of Git.`;
+function dryRunHeadline({ planPath, removedPlanPath, overwrites, recipe }) {
+  const shown = (/** @type {string} */ path) => relative(process.cwd(), path);
+  if (planPath !== undefined) {
+    const uses = [
+      ...(resolveAiArtifacts(recipe).length > 0 ? ["install the artifact versions shown"] : []),
+      ...(overwrites.length > 0 ? ["replace only the items under Overwrites"] : []),
+    ].join(" and to ");
+    return `Calavera apply dry run complete. Calavera wrote only ${shown(planPath)}, which the next apply uses to ${uses}, and ${TRANSIENT_ROOT}/${IGNORE_NAME}, which keeps that folder out of Git.`;
+  }
+  return removedPlanPath === undefined
+    ? APPLY_DRY_RUN_HEADLINE
+    : `Calavera apply dry run complete. Calavera deleted ${shown(removedPlanPath)}, the plan an earlier dry run wrote, and changed no other file.`;
 }
 
 /**
@@ -95,7 +108,7 @@ function planHeadline(planPath) {
 export function applySummaryLines(result, options = {}) {
   return [
     result.dryRun
-      ? info(result.planPath === undefined ? APPLY_DRY_RUN_HEADLINE : planHeadline(result.planPath))
+      ? info(dryRunHeadline(result))
       : { level: "success", text: "Calavera apply complete." },
     ...applySummaryBody(result, options),
   ];
@@ -133,9 +146,10 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
 
   // A completed apply has nothing left to say about the project itself: the dry run showed it.
   // The exceptions are a script apply kept as the person's, which ADR-0025, Decision 6 names
-  // once in the dry run and once in the summary, with the command that hands it back, and an MCP
+  // once in the dry run and once in the summary, with the dry run that shows its replacement, and an MCP
   // configuration pinned to an earlier release, which would undo that (Decision 9).
   pushGroup(lines, "Project", dryRun ? projectLines(result) : completedApplyFindingLines(result));
+  pushGroup(lines, "Overwrites", overwriteLines(result.overwrites, !dryRun));
   pushGroup(lines, "Integrations", integrationLines(result, noInstall));
   const files = fileLines(result);
   pushGroup(lines, "Files", files.lines);
@@ -145,7 +159,8 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
     ...result.pointers.map((pointer) => info(`${ITEM}${summaryPointer(pointer, files.listed)}`)),
     ...result.inputWarnings.map((warning) => warn(`${ITEM}${warning}`)),
     // ADR-0024, Decision 7: the plan apply deleted, which is not one of the recipe's changes.
-    ...[result.consumedPlanPath, result.removedPlanPath]
+    // A dry run's headline names the plan it deleted.
+    ...[result.consumedPlanPath, dryRun ? undefined : result.removedPlanPath]
       .filter((path) => path !== undefined)
       .map((path) =>
         info(
@@ -169,7 +184,7 @@ function projectLines(result) {
     ...findingLines(
       result.projectInspection.findings.filter(
         ({ kind }) =>
-          !FINDINGS_IN_PROJECT_GROUP.has(kind) ||
+          (!FINDINGS_IN_PROJECT_GROUP.has(kind) && !OVERWRITE_FINDINGS.has(kind)) ||
           // A package manager given to apply that differs from the detected one stays visible.
           (kind === "package-manager" &&
             result.projectInspection.packageManager !== result.packageManager),
@@ -180,7 +195,7 @@ function projectLines(result) {
 
 /**
  * The inspection findings a completed apply prints, although the dry run already showed them: the
- * line that names each script apply kept as the person's, with the command that hands it back
+ * line that names each script apply kept as the person's, with the dry run that shows its replacement
  * (ADR-0025, Decision 6), and the warning that the MCP configuration pins an earlier release
  * (Decision 9), or that one cannot be read. The apply summary and `init --apply` both print them.
  *
