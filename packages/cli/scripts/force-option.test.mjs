@@ -37,6 +37,7 @@ const fakeTerminal = fileURLToPath(new URL("../fixtures/fake-terminal.mjs", impo
 
 const GOAL = "skill-project-goal";
 const HOOK = "hook-block-dangerous-commands";
+const GUARD = "skill-protected-branch-guard";
 const SKILL = ".agents/skills/project-goal";
 const HOOK_FILE = ".agents/hooks/claude-code/block-dangerous-commands.mjs";
 const HOOK_FRAGMENT = ".agents/hooks/claude-code/block-dangerous-commands.settings-fragment.json";
@@ -48,13 +49,14 @@ const registry = () =>
     new Map([
       [GOAL, "0.1.0"],
       [HOOK, "0.1.0"],
+      [GUARD, "0.1.0"],
     ]),
   );
 
 /** @param {string[]} [ai] @param {string[]} [integrations] */
 const recipeWith = (ai = [], integrations = ["editorconfig", "knip"]) => ({
   ...buildRecipe("minimal", integrations, "npm"),
-  ai: ai.map((id) => ({ id })),
+  ai: ai.map((id) => (id === GUARD ? { id, inputs: { protectedBranch: "main" } } : { id })),
 });
 
 /** @param {unknown} value */
@@ -666,16 +668,28 @@ test("without a plan and with nothing to replace, force changes nothing about ap
 
 /** @param {() => Promise<void>} callback */
 async function inTerminal(callback) {
-  const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  const names = /** @type {const} */ (["isTTY", "setRawMode"]);
+  const original = names.map((name) => Object.getOwnPropertyDescriptor(process.stdin, name));
   const originalCI = process.env.CI;
   delete process.env.CI;
   Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+  Object.defineProperty(process.stdin, "setRawMode", {
+    value: (/** @type {boolean} */ on) => {
+      if (on) throw new Error("apply opened a prompt that this test does not answer");
+    },
+    configurable: true,
+  });
   try {
     await callback();
   } finally {
-    if (original) Object.defineProperty(process.stdin, "isTTY", original);
-    else delete (/** @type {any} */ (process.stdin).isTTY);
+    for (const [index, name] of names.entries()) {
+      const descriptor = original[index];
+      if (descriptor) Object.defineProperty(process.stdin, name, descriptor);
+      else delete (/** @type {any} */ (process.stdin)[name]);
+    }
     if (originalCI !== undefined) process.env.CI = originalCI;
+    // A prompt that opened anyway still reads stdin, which would keep this file from ending.
+    process.stdin.pause();
   }
 }
 
@@ -817,6 +831,9 @@ for (const [path, before, ai, integrations] of /** @type {const} */ ([
         async () => {
           await assert.rejects(apply(recipe), (/** @type {Error} */ error) => {
             assert.ok(error.message.includes(`before replacing ${path}`), error.message);
+            const written = error.message.split("Already written in this run: ")[1];
+            assert.ok(written?.includes(CONFIG), error.message);
+            assert.ok(!written.includes(path), `${path} was kept: ${error.message}`);
             return true;
           });
         },
@@ -878,6 +895,54 @@ test("an edit to .coderabbit.yaml while a locked skill is written is kept, and t
     assert.equal(await readFile(".coderabbit.yaml", "utf8"), edited);
   });
 });
+
+test("wiring that starts to conflict while the question waits stops apply before the artifact install", async () => {
+  await inProject({ [CONFIG]: "mine\n", ".claude/settings.json": "{}\n" }, async () => {
+    await inTerminal(async () => {
+      const broken = '{ "a": 1,, }\n';
+      const before = await snapshotDirectory();
+      await assert.rejects(
+        applyCli(recipeWith([GUARD], ["editorconfig"]), {
+          json: false,
+          assumeYes: false,
+          confirmOverwrites: async () => {
+            await writeFile(".claude/settings.json", broken);
+            return true;
+          },
+        }),
+        /stopped before writing anything.*\.claude\/settings\.json/s,
+      );
+      assert.equal(await readFile(".claude/settings.json", "utf8"), broken);
+      await writeFile(".claude/settings.json", "{}\n");
+      assert.deepEqual(await snapshotDirectory(), before);
+    });
+  });
+});
+
+for (const [path, before, edited] of /** @type {const} */ ([
+  [".claude/settings.json", "{}\n", '{ "model": "mine" }\n'],
+  [".vite-hooks/pre-commit", "vp staged\n", "vp staged\nmine\n"],
+])) {
+  test(`an edit to ${path} after apply started to write is kept, and the error does not name it as written`, async () => {
+    await inProject({ [CONFIG]: "mine\n", [path]: before }, async () => {
+      const recipe = recipeWith([GUARD], ["editorconfig"]);
+      await dryRun(recipe);
+      await editAfterWrite(
+        (written) => written === CONFIG,
+        (write) => write(path, edited),
+        async () => {
+          await assert.rejects(apply(recipe), (/** @type {Error} */ error) => {
+            assert.ok(error.message.includes(`before replacing ${path}`), error.message);
+            const written = error.message.split("Already written in this run: ")[1];
+            assert.ok(written?.includes(CONFIG) && !written.includes(path), error.message);
+            return true;
+          });
+        },
+      );
+      assert.equal(await readFile(path, "utf8"), edited);
+    });
+  });
+}
 
 test("an unlocked artifact behind a link that leads outside the project replaces the link and keeps what it leads to", async () => {
   await inProject({}, async (root) => {

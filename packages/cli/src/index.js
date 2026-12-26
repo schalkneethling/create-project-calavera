@@ -4260,6 +4260,8 @@ async function applyRecipeHere(
     async (sources) => {
       await planWiring(sources);
       await gate.settle(() => listOverwrites(sources));
+      // Again, because an edit made while the question waited can conflict with the wiring.
+      await planWiring(sources);
     },
     {
       entries: plan?.approved ?? applyOptions.approvedArtifacts,
@@ -4299,6 +4301,10 @@ async function applyRecipeHere(
   const wiringPlan = await planWiring(artifactPlan.sources).catch(async (error) => {
     throw await errorAfterCleanups(error, [artifactPlan.dispose]);
   });
+  const changedWiring = wiringPlan.files.filter(({ type }) => type !== "unchanged");
+  if (force) {
+    for (const { path } of changedWiring) checkedTexts.set(path, await textIfPresent(path));
+  }
   // #1408: an auto-install that committed has already written .coderabbit.yaml and the state with
   // its record of the filters it added, so apply plans the file from that record. The state read
   // before the install lacks it, and apply would write that state over the install's record.
@@ -4629,14 +4635,16 @@ async function applyRecipeHere(
   }
 
   if (gitignorePlan.type !== undefined && !varlockWritesGitignore) {
+    const writesGitignore = !applyOptions.dryRun && gitignorePlan.type !== "unchanged";
+    // Before the change is recorded, so a stop does not name a file it kept as written.
+    if (writesGitignore) await assertUnchanged(GITIGNORE_PATH);
     changes.push({
       type: gitignorePlan.type,
       path: GITIGNORE_PATH,
       action: "merge",
       ownership: "project",
     });
-    if (!applyOptions.dryRun && gitignorePlan.type !== "unchanged") {
-      await assertUnchanged(GITIGNORE_PATH);
+    if (writesGitignore) {
       await writeFile(GITIGNORE_PATH, /** @type {string} */ (gitignorePlan.contents));
     }
   }
@@ -4648,6 +4656,7 @@ async function applyRecipeHere(
     // still plans correctly: a block or group that already holds what apply would write is
     // unchanged whatever the record says, and the old record still names a block to remove.
     // Writing the record first would instead record text the files never received.
+    for (const { path } of changedWiring) await assertUnchanged(path);
     await writeArtifactWiring(wiringPlan.files);
     for (const { path } of wiringPlan.files) writtenArtifacts.add(path);
     if (packageJSONWrites || !packageJSONUnchanged) await assertUnchanged("package.json");
