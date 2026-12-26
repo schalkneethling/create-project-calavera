@@ -7925,7 +7925,7 @@ const EJECT_ADDED_BLOCK = " and added the block that marks the project as ejecte
 export async function ejectProject(options, runtime = {}) {
   const interactive = runtime.interactive ?? canPrompt(options);
   const refuse = !options.dryRun && !options.assumeYes && !interactive;
-  assertEjectConfig(options.config);
+  await assertEjectConfig(options.config);
   const packageJSON = await readEjectPackageJSON();
   const pendingTransaction = await fileExists(EJECT_TRANSACTION_PATH);
   /** @type {RolledBackTransaction | undefined} What the rollback changed, once planEject ran it. */
