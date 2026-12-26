@@ -44,6 +44,7 @@ import {
 import { describeArtifactInputs } from "./ai/artifact-inputs.js";
 import { describeIntegrationInputs } from "./integration-inputs.js";
 import { manifestChoices, pathAtAncestor } from "./manifest-decision.js";
+import { IGNORE_NAME, TRANSIENT_ROOT } from "./transient-folder.js";
 import { assertKnownValue, assertPlainObject, assertStringArray } from "./utils/assertions.js";
 import { errorChain, fallbackErrorText, formatErrorChain } from "./utils/error-chain.js";
 import { redactSecrets } from "./utils/redact.js";
@@ -453,7 +454,7 @@ function dryRunBoundary({ planPath, removedPlanPath, overwrites }) {
       ? ""
       : " Show the user every entry in overwrites, with both versions, and call apply_recipe with force: true only after they agree to lose each one. apply_recipe replaces only those items, and stops when one of them changed or another appeared.";
   if (planPath !== undefined) {
-    return `${review} The dry run wrote only ${planPath}, which records the artifact versions it resolved${overwrites.length === 0 ? "" : " and the items force replaces"}, and the .gitignore that keeps its folder out of Git. apply_recipe installs exactly the artifact versions the last dry run recorded, which are this result's unless a later dry run replaced the plan, or stops and asks for a new dry run when the recipe or the artifact lock changed since then.${replaces}`;
+    return `${review} The dry run wrote only ${planPath}, which records the artifact versions it resolved${overwrites.length === 0 ? "" : " and the items force replaces"}, and ${TRANSIENT_ROOT}/${IGNORE_NAME}, which keeps that folder out of Git. apply_recipe installs exactly the artifact versions the last dry run recorded, which are this result's unless a later dry run replaced the plan, or stops and asks for a new dry run when the recipe or the artifact lock changed since then.${replaces}`;
   }
   return removedPlanPath === undefined
     ? `${review} No files were changed.`

@@ -27,6 +27,7 @@ import {
 import { GITIGNORE_PATH } from "./ignore-lines.js";
 import { resolveRecipeIntegrations } from "./recipe.js";
 import { integrationDependencies } from "./stryker-options.js";
+import { IGNORE_NAME, TRANSIENT_ROOT } from "./transient-folder.js";
 import { hookGroupChangeLine, settingsLayoutLine } from "./hook-group-lines.js";
 import { DETAIL, ITEM, info, pushGroup, tense, warn } from "./summary-lines.js";
 import { temporaryFolderLeftoverLine } from "./utils/cleanup.js";
@@ -89,7 +90,7 @@ function dryRunHeadline({ planPath, removedPlanPath, overwrites, recipe }) {
       ...(resolveAiArtifacts(recipe).length > 0 ? ["install the artifact versions shown"] : []),
       ...(overwrites.length > 0 ? ["replace only the items under Overwrites"] : []),
     ].join(" and to ");
-    return `Calavera apply dry run complete. Calavera wrote only ${shown(planPath)}, which the next apply uses to ${uses}, and the .gitignore that keeps its folder out of Git.`;
+    return `Calavera apply dry run complete. Calavera wrote only ${shown(planPath)}, which the next apply uses to ${uses}, and ${TRANSIENT_ROOT}/${IGNORE_NAME}, which keeps that folder out of Git.`;
   }
   return removedPlanPath === undefined
     ? APPLY_DRY_RUN_HEADLINE

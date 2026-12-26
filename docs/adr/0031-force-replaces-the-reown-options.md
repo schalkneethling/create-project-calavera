@@ -10,7 +10,7 @@
 
 ADR-0030 gives the direction and the reasons, and this ADR does not repeat them. It exists because the change is a removal, and because it narrows the inputs of three public tools (ADR-0018, Decision 6).
 
-The apply plan is `.calavera/tmp/apply-plan.json`, where #1599 moved it. A dry run that writes the plan also writes the `.gitignore` of that folder, so "writes only the plan" below covers both files.
+The apply plan is `.calavera/tmp/apply-plan.json`, where #1599 moved it. A dry run that writes the plan also writes the `.gitignore` of that folder, so "writes only the plan" below covers both files. The dry run names that file by its full path, `.calavera/tmp/.gitignore`. Since #1599 it said "the `.gitignore`", which reads as the project's own file, and the release rehearsal failed because of it. #1600 fixes that regression.
 
 ## What exists today
 

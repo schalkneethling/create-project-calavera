@@ -29,9 +29,11 @@ import {
   removeTemporaryPlanFiles,
   writeApplyPlan,
 } from "../src/apply-plan.js";
+import { listingViolations } from "../../../scripts/rehearsal-checks.mjs";
 import { DEFAULT_OVERWRITE_COMMANDS } from "../src/overwrites.js";
 import { applySummaryLines } from "../src/apply-summary.js";
 import { applyRecipeObject } from "../src/index.js";
+import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
 
@@ -538,7 +540,7 @@ test("the apply summary names the plan a dry run wrote, and the plan an apply re
     const dryRun = await applyRecipeObject(recipe, { ...options, dryRun: true }, registry);
     assert.equal(
       texts(dryRun)[0],
-      "Calavera apply dry run complete. Calavera wrote only .calavera/tmp/apply-plan.json, which the next apply uses to install the artifact versions shown, and the .gitignore that keeps its folder out of Git.",
+      "Calavera apply dry run complete. Calavera wrote only .calavera/tmp/apply-plan.json, which the next apply uses to install the artifact versions shown, and .calavera/tmp/.gitignore, which keeps that folder out of Git.",
     );
 
     const applied = await applyRecipeObject(recipe, options, registry);
@@ -563,3 +565,29 @@ test("the apply summary names the plan a dry run wrote, and the plan an apply re
     assert.equal(texts(plainDryRun)[0], "Calavera apply dry run complete. No files were changed.");
   });
 });
+
+// #1599 named the plan folder's own .gitignore as "the .gitignore", which reads as the project's, and
+// which the release rehearsal reports because Files already lists the project's.
+for (const force of [false, true]) {
+  test(`a dry run with force: ${force} never names the plan folder's .gitignore as the project's`, async () => {
+    await inProject(async () => {
+      await writeFile("package.json", '{ "name": "fixture", "scripts": {} }\n');
+      const recipe = { ...buildRecipe("minimal", [], "npm"), ai: [{ id: "skill-project-goal" }] };
+      const { approvalBoundary, result } = await callMcpTool(
+        "dry_run_apply",
+        { recipe, force },
+        stubRegistry(new Map([["skill-project-goal", "0.1.0"]])),
+      );
+      const output = applySummaryLines(result)
+        .map(({ text }) => text)
+        .join("\n");
+
+      assert.deepEqual(listingViolations(output, [".gitignore"]), [], output);
+      assert.deepEqual(
+        listingViolations(approvalBoundary, [".gitignore"]),
+        [".gitignore is printed 0 times"],
+        approvalBoundary,
+      );
+    });
+  });
+}
