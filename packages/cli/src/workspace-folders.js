@@ -72,7 +72,7 @@ async function readWorkspaceFile(path, parse) {
     return parse(await readFile(path, "utf8"));
   } catch (error) {
     const { code, message } = /** @type {NodeJS.ErrnoException} */ (error);
-    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    if (code === "ENOENT") return undefined;
     throw new Error(
       `Calavera cannot tell which folders belong to this workspace, because ${path} cannot be read or parsed: ${message}`,
       { cause: error },
@@ -170,8 +170,6 @@ export async function findProjectFolders(directory) {
       rejected.set(root, outside);
       for await (const manifest of workspaceMemberManifests(root, patterns)) {
         const member = resolve(root, dirname(manifest));
-        // A workspace may list its own root.
-        if (member === root) continue;
         const real = await realpath(member);
         const reason = await outsideReason(root, member);
         if (reason === undefined) found.add(real);
@@ -202,6 +200,7 @@ export async function findProjectFolders(directory) {
   return {
     root,
     folders: [...[...folders].filter((folder) => folder !== root).sort(byPath), root],
+    // A workspace may list its own root, which is not below itself.
     outside: [...outside]
       .filter(([folder]) => !folders.has(folder))
       .sort(([a], [b]) => byPath(a, b))

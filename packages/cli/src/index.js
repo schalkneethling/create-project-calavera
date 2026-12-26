@@ -8156,7 +8156,7 @@ export async function ejectProject(options, runtime = {}) {
   await afterRollback(async () => {
     await assertUnchanged(plans);
     await refuseRunningCommands(folders);
-    await assertSameList(plans, await list());
+    assertSameList(plans, await list());
     await refuseRunningCommands(folders);
   });
   /** @type {Map<import("./eject.js").EjectPlan, EjectResultItem[]>} */

@@ -2138,27 +2138,19 @@ export async function assertUnchanged(plans) {
  * @param {EjectPlan[]} plans The list the person approved, one plan for each folder.
  * @param {EjectPlan[]} again The list as it is now, for the same folders in the same order.
  */
-export async function assertSameList(plans, again) {
-  /** @type {string[]} */
-  const changed = [];
-  for (const [index, plan] of plans.entries()) {
+export function assertSameList(plans, again) {
+  const arrived = plans.flatMap((plan, index) => {
     const now = /** @type {EjectPlan} */ (again[index]);
-    /** @param {EjectItem} a @param {EjectItem} b */
-    const same = (a, b) => a.kind === b.kind && a.path === b.path && a.seen === b.seen;
+    /** @param {EjectItem} item */
+    const isListed = (item) =>
+      plan.items.some(({ kind, path }) => kind === item.kind && path === item.path);
     const reported = new Set(plan.reported.map(({ path }) => path));
-    const arrived = [
-      ...now.items.filter((item) => !plan.items.some((listed) => same(listed, item))),
+    return [
+      ...now.items.filter((item) => !isListed(item)),
       ...now.reported.filter(({ path }) => !reported.has(path)),
-    ];
-    changed.push(...arrived.map(({ path }) => resolve(plan.root, path)));
-    for (const item of plan.items) {
-      const path = resolve(plan.root, item.path);
-      // An item that is gone already counts as removed.
-      const isListed = now.items.some((candidate) => same(candidate, item));
-      if (!isListed && (await entryKind(path)) !== undefined) changed.push(path);
-    }
-  }
-  refuseChanged(plans, changed);
+    ].map(({ path }) => resolve(plan.root, path));
+  });
+  refuseChanged(plans, arrived);
 }
 
 /**

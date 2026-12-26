@@ -64,7 +64,7 @@ const lineList = (numbers) =>
  */
 function withoutIndexes(lines, indexes) {
   const kept = lines.filter((_line, index) => !indexes.has(index));
-  if (kept.length > 0 && indexes.has(lines.length - 1)) kept.push("");
+  if (indexes.has(lines.length - 1)) kept.push("");
   return kept.join("\n");
 }
 

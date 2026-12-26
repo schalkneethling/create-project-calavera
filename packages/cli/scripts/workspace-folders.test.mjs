@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test from "node:test";
 
-import { findProjectFolders } from "../src/workspace-folders.js";
+import { findProjectFolders, memberPatternsIn } from "../src/workspace-folders.js";
 
 /**
  * Creates a folder tree and returns its real path. A value is the `workspaces` of the folder's
@@ -97,6 +97,50 @@ test("pnpm-workspace.yaml answers before package.json, and an exclusion counts",
   });
 });
 
+test("a pattern may start with a slash or an even number of !, and never finds a folder in node_modules", async () => {
+  const tree = {
+    ".": ["/a", ".//b//", "!!c", "in!side", "**/deep"],
+    a: null,
+    b: null,
+    c: null,
+    deep: null,
+    "in!side": null,
+    "node_modules/deep": null,
+  };
+  await inTree(tree, async (root) => {
+    assert.deepEqual((await projectOf(root, ".")).folders, ["a", "b", "c", "deep", "in!side", "."]);
+  });
+});
+
+test("only the text entries of a list are patterns", () => {
+  assert.deepEqual(memberPatternsIn([5, "", " ", null, "a", "!b"]), ["a", "!b"]);
+  for (const nothing of [["", 5], [], "a", undefined]) {
+    assert.equal(memberPatternsIn(nothing), undefined);
+  }
+});
+
+test("a folder in another Git repository is outside, and nothing above a repository is read", async () => {
+  await inTree(
+    { ".": null, repo: ["z", "a", "m"], "repo/z": null, "repo/a": null, "repo/m": null },
+    async (top) => {
+      for (const repository of ["repo", "repo/z", "repo/a"])
+        await mkdir(join(top, repository, ".git"));
+      // The folder around the repository cannot stop the search.
+      await writeFile(join(top, "package.json"), "{bad");
+      const reason = "it belongs to another Git repository, such as a submodule";
+      assert.deepEqual(await findProjectFolders(join(top, "repo")), {
+        root: join(top, "repo"),
+        folders: [join(top, "repo/m"), join(top, "repo")],
+        outside: [
+          { directory: join(top, "repo/a"), reason },
+          { directory: join(top, "repo/z"), reason },
+        ],
+      });
+      assert.deepEqual((await projectOf(top, "repo/z")).folders, ["repo/z"]);
+    },
+  );
+});
+
 test("a linked folder and a folder above the root are outside, with the reason", async () => {
   await inTree(
     { "repo/x": null, repo: ["x", "linked", "../beside"], beside: null },
@@ -106,6 +150,19 @@ test("a linked folder and a folder above the root are outside, with the reason",
       assert.deepEqual(folders, [join(top, "repo/x"), join(top, "repo")]);
       assert.equal(outside.length, 1, "one folder, whichever way leads to it");
       assert.equal(outside[0]?.directory, join(top, "beside"));
+
+      /** @type {[string, string][]} */
+      const reasons = [
+        ["../beside", "it is not below the workspace root that lists it"],
+        ["links/linked", "the symbolic link links/linked leads to it"],
+      ];
+      await mkdir(join(top, "repo/links"));
+      await symlink(join(top, "beside"), join(top, "repo/links/linked"));
+      for (const [pattern, reason] of reasons) {
+        await writeFile(join(top, "repo/package.json"), JSON.stringify({ workspaces: [pattern] }));
+        const alone = await findProjectFolders(join(top, "repo"));
+        assert.deepEqual(alone.outside, [{ directory: join(top, "beside"), reason }]);
+      }
     },
   );
 });
@@ -115,6 +172,8 @@ test("a workspace file that cannot be parsed stops the search with its path and 
   const cases = [
     ["package.json", '{ "token": SECRET }', /line 1/],
     ["pnpm-workspace.yaml", "packages: [SECRET\n", /YAML error \S+ at line \d+, column \d+\./],
+    // An alias without an anchor is an error without a code or a place.
+    ["pnpm-workspace.yaml", "packages: *SECRET\n", /YAML error of an unknown kind\.$/],
   ];
   for (const [file, text, place] of cases) {
     await inTree({ ".": ["a"], a: null }, async (root) => {

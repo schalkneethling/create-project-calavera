@@ -2,12 +2,12 @@
 // Issue #1602, ADR-0033, Decision 6: which lines `eject` removes from `.gitignore` and from the Git
 // hook scripts, and which it keeps.
 import assert from "node:assert/strict";
-import { mkdir, mkdtempDisposable, realpath, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtempDisposable, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { planMarkers } from "../src/eject-markers.js";
+import { hookScriptPaths, planMarkers } from "../src/eject-markers.js";
 
 /**
  * Plans the marker lines of a project that holds `files`.
@@ -73,7 +73,65 @@ test("one item lists every line that goes from a file", async () => {
     "# calavera:artifact-cache:end",
   ]);
   assert.match(items[0]?.note ?? "", /between the markers of x stay/);
+
+  // In the order of the file, without the carriage returns, whichever block holds the other.
+  const nested = `# calavera:x:start\n${block("artifact-cache", "c/")}# calavera:x:end\n`;
+  const { items: inOrder } = await plan({ ".gitignore": nested.replaceAll("\n", "\r\n") });
+  assert.deepEqual(inOrder[0]?.removedLines, nested.trimEnd().split("\n"));
 });
+
+test("an item says what stays and why, and says nothing it does not need", async () => {
+  const stay = (/** @type {string} */ ids) =>
+    `The lines between the markers of ${ids} stay, because the tooling needs them.`;
+  /** @type {[Record<string, string>, string | undefined][]} */
+  const cases = [
+    [{ ".gitignore": `${block("x", "b")}${block("y", "c")}` }, stay("x, y")],
+    [{ ".gitignore": `a\n${block("artifact-cache", "c/")}` }, undefined],
+    [
+      { ".gitignore": block("x", "") },
+      `${stay("x")} Nothing else is in the file, so eject deletes it.`,
+    ],
+  ];
+  for (const [files, note] of cases) {
+    // Only a file with an artifact-cache block has a record to compare.
+    const hasCache = files[".gitignore"]?.includes("artifact-cache");
+    const { items } = await plan(files, hasCache ? {} : { cacheEdit: "Not asked." });
+    assert.equal(items[0]?.note, note);
+    assert.equal(items[0]?.edits, "unedited");
+    assert.equal("reason" in (items[0] ?? {}), false);
+    assert.equal("note" in (items[0] ?? {}), note !== undefined);
+  }
+});
+
+test("the artifact-cache markers in a hook script are marker lines like any other", async () => {
+  const { items } = await plan({ ".vite-hooks/pre-commit": block("artifact-cache", "b") });
+  assert.equal(items[0]?.kind, "hook-script");
+  assert.equal(items[0]?.contents, "b\n");
+});
+
+test("a hook script that holds only markers becomes empty", async () => {
+  const { items } = await plan({
+    ".vite-hooks/pre-commit": "# calavera:x:start\n# calavera:x:end",
+  });
+  assert.equal(items[0]?.contents, "");
+});
+
+test(
+  "a .vite-hooks that is a file holds no scripts, and one eject cannot read stops it",
+  { skip: process.getuid?.() === 0 },
+  async () => {
+    assert.deepEqual((await plan({ ".vite-hooks": block("x", "b") })).items, []);
+    await using holder = await mkdtempDisposable(join(tmpdir(), "calavera-eject-markers-"));
+    const hooks = join(holder.path, ".vite-hooks");
+    await mkdir(hooks);
+    await chmod(hooks, 0o000);
+    try {
+      await assert.rejects(hookScriptPaths(holder.path), { code: "EACCES" });
+    } finally {
+      await chmod(hooks, 0o700);
+    }
+  },
+);
 
 test("a .gitignore that is blank without Calavera's text is deleted, but not a hook script or a link", async () => {
   const cache = block("artifact-cache", ".calavera/cache/");
@@ -126,14 +184,16 @@ test("a broken artifact-cache block, or another marker inside it, stops eject", 
   await assert.rejects(
     plan({
       ".gitignore":
-        "# calavera:x:start\n# calavera:artifact-cache:start\n# calavera:x:end\n# calavera:artifact-cache:end\n",
+        "# calavera:x:start\n# calavera:artifact-cache:start\nb\n# calavera:x:end\n# calavera:artifact-cache:end\n",
     }),
-    /line 3 is a marker of another block inside the Calavera block for artifact-cache/,
+    /line 4 is a marker of another block inside the Calavera block for artifact-cache/,
   );
 });
 
 test("a file that is not UTF-8 is reported with its marker lines and never rewritten", async () => {
-  const bytes = Buffer.concat([Buffer.from([0xff, 0x0a]), Buffer.from(block("x", "b"))]);
+  // The markers of an earlier ejected block are plain text, so their lines are not named.
+  const text = `${block("x", "b")}${block("ejected", "z")}`;
+  const bytes = Buffer.concat([Buffer.from([0xff, 0x0a]), Buffer.from(text)]);
   const { items, reported } = await plan({ ".vite-hooks/pre-commit": bytes });
   assert.deepEqual(items, []);
   assert.match(
@@ -144,13 +204,20 @@ test("a file that is not UTF-8 is reported with its marker lines and never rewri
 
 test("a file that leads out of the folder is left for the folder it leads to", async () => {
   const { items, reported, away } = await plan(
-    { ".gitignore": block("x", "b") },
+    {
+      ".gitignore": `${block("x", "b")}${block("ejected", "z")}`,
+      ".vite-hooks/pre-commit": block("x", "b"),
+    },
     { leadsOut: true },
   );
   assert.deepEqual([items, reported], [[], []]);
   assert.deepEqual(
     away.map(({ path }) => path),
-    [".gitignore"],
+    [".gitignore", ".vite-hooks/pre-commit"],
+  );
+  assert.match(
+    away[0]?.reason ?? "",
+    /^\.gitignore leads outside the project folder .* Delete the markers on lines 1 and 3, and/,
   );
 });
 
@@ -166,6 +233,7 @@ test("a .gitignore that is a folder or a link to nothing, and files without mark
       ".gitignore": block("ejected", "z"),
       ".vite-hooks/pre-commit": "vp staged\n",
       ".vite-hooks/_/pre-commit": block("x", "b"),
+      ".vite-hooks/post-commit": Buffer.from([0xff, 0x0a]),
     }),
     nothing,
   );
