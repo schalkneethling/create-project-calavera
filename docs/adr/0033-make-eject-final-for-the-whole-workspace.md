@@ -1,6 +1,6 @@
 # ADR-0033: `eject` Removes Everything It Lists, in Every Folder of the Workspace
 
-- **Status:** Proposed (2026-12-24); the owner answered five of the seven questions on 2026-12-25, and questions 1 and 6 are open
+- **Status:** Accepted (2026-12-26, Schalk Neethling, on #1602)
 - **Date:** 2026-12-24
 - **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1602
 - **Code references:** Code is cited by file and symbol, not by line number.
@@ -279,7 +279,7 @@ The test that an edited whole-file `AGENTS.md` is kept and reported, even after 
 
 ### Tests that ADR-0030 does not name
 
-`AGENTS.md` forbids changing a safety test to make a change pass, so each of these needs the owner's approval. The owner approved the first nine on 2026-12-25 (question 7); the last one depends on question 1:
+`AGENTS.md` forbids changing a safety test to make a change pass, so each of these needs the owner's approval. The owner approved all of them (questions 1 and 7):
 
 | Test in `packages/cli/scripts/`                                                                                          | Asserts today                                              | Would assert                                                                                                   | Property that still holds                      |
 | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
@@ -313,14 +313,14 @@ These lists come from reading the tests, not from running them against the new c
 
 Vite+ has no equivalent, because this is Calavera's own lifecycle (ADR-0030, "Litmus test").
 
-## Questions for the owner
+## What the owner decided
 
 ADR-0030 already settles these, so this ADR does not ask about them: `--yes` removes edited items; the whole workspace leaves at once; an edited section in `AGENTS.md` goes; the markers go; the backups in `.calavera/.transactions` go after the list warns about them; the cache keeps its simpler check; submodules stay outside.
 
-### Open
+### Settled by the owner on 2026-12-26
 
-- **Question 1: a file in `.calavera/tmp/` that Calavera did not write.** May `eject` remove the folder whole, after the list names that file? _Recommendation: yes._ Such a file is rare. Two ways lead to one: a person or an agent saves a scratch file there because Git ignores the folder, or a program whose `TMPDIR` points there, which releases before #1599 advised for Bun, leaves one. ADR-0030, Decision 9, already says that `eject` removes the folder, and removing it whole needs no rule for its contents. The first version of this ADR recommended keeping the file.
-- **Question 6: the transaction lock (#1425).** May this item make `eject` stop while another Calavera command runs, with the check of Decision 7? _Recommendation: yes._ The first version had `eject` take the lock in every folder. The check alone needs no writable `.calavera/`, no order of taking and releasing locks, and no change to a test, and it leaves only the short gap that Decision 7 names.
+- **Question 1: a file in `.calavera/tmp/` that Calavera did not write.** `eject` removes the folder whole, after the list names that file. Such a file is rare. Two ways lead to one: a person or an agent saves a scratch file there because Git ignores the folder, or a program whose `TMPDIR` points there, which releases before #1599 advised for Bun, leaves one. ADR-0030, Decision 9, already says that `eject` removes the folder, and removing it whole needs no rule for its contents. The first version of this ADR recommended keeping the file.
+- **Question 6: the transaction lock (#1425).** `eject` stops while another Calavera command runs, with the check of Decision 7. The first version had `eject` take the lock in every folder. The check alone needs no writable `.calavera/`, no order of taking and releasing locks, and no change to a test, and it leaves only the short gap that Decision 7 names.
 
 ### Settled by the owner on 2026-12-25
 
