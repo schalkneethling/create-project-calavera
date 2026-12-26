@@ -104,12 +104,13 @@ import {
   checkedRecipePath,
   foldersWithPendingTransaction,
   footprintIn,
-  isManagedWorkspace,
+  holdsRecord,
+  EJECT_WORDS,
   planEject,
   recoverPendingTransactions,
   recoveredClauses,
   recoveredPrefix,
-  refuseRunningCommands,
+  refuseProblems,
   removeItems,
   scriptRunsCalavera,
 } from "./eject.js";
@@ -8265,18 +8266,18 @@ export async function ejectProject(options, runtime = {}) {
   assertEjectConfig(options.config);
   const start = await realpath(process.cwd());
   const workspace = await findProjectFolders(start);
-  const recipePath = await checkedRecipePath(start, options.config, {
-    folders: workspace.folders,
-    readRecipe,
-  });
-  // ADR-0033, Decision 2: a workspace that Calavera does not manage is ignored.
-  const isManaged = recipePath !== undefined || (await isManagedWorkspace(workspace.folders));
-  const { root, folders, outside } = isManaged
+  // Without that file, `eject` cannot know which folders belong to the project.
+  if (workspace.unreadable[0] !== undefined) throw workspace.unreadable[0];
+  const checkRecipe = () =>
+    checkedRecipePath(start, options.config, { folders: workspace.folders, readRecipe });
+  const recipePath = await checkRecipe();
+  // ADR-0033, Decision 2: a workspace without a record of Calavera's is ignored.
+  const hasFootprint = recipePath !== undefined || (await holdsRecord(workspace.folders));
+  const { root, folders, outside } = hasFootprint
     ? workspace
-    : { root: start, folders: [start], outside: [] };
-  await refuseRunningCommands(folders);
+    : { ...workspace, root: start, folders: [start], outside: [] };
   // Read before anything is removed, so no failure here can hide what the run removed.
-  const elsewhere = await ejectFootprintElsewhere({ root, folders: workspace.folders, outside });
+  const elsewhere = await ejectFootprintElsewhere({ ...workspace, root, outside });
 
   /** @param {string} folder */
   const nameOf = (folder) => relative(root, folder).split(sep).join("/") || ".";
@@ -8332,6 +8333,7 @@ export async function ejectProject(options, runtime = {}) {
   const prefix = recoveredPrefix(folders, recovered);
   const list = () =>
     planEject(folders, {
+      words: EJECT_WORDS,
       sources: {
         mcpLaunchCommands: mcpLaunchCommands(),
         guidanceTexts: (folder) => agentBootstrapTexts(projectFormatterLoader(folder)),
@@ -8356,7 +8358,10 @@ export async function ejectProject(options, runtime = {}) {
     }
   };
   await afterRollback(async () => {
+    // The rollback can put something else where the recipe was.
+    if (recovered.size > 0) await checkRecipe();
     plans = await list();
+    refuseProblems(plans);
   });
 
   const count = plans.reduce((total, { items }) => total + items.length, 0);
@@ -8371,7 +8376,7 @@ export async function ejectProject(options, runtime = {}) {
   );
   const stillManaged =
     keptRecords.length > 0
-      ? ` eject keeps ${keptRecords.join(" and ")}, for the reason below, so Calavera still manages the project. Fix that, then run eject again.`
+      ? ` eject keeps ${keptRecords.join(" and ")}, for the reason below, so a part of Calavera stays in the project. Fix that, then run eject again.`
       : "";
 
   if (count === 0 && keptRecords.length === 0) {
@@ -8411,18 +8416,15 @@ export async function ejectProject(options, runtime = {}) {
     }
   }
 
-  // These checks cover every folder before anything goes in any of them. A running command is named
-  // before the second list, which it would also change, and once more so that nothing but the removal
-  // follows that check.
+  // These checks cover every folder before anything goes in any of them.
   await afterRollback(async () => {
     await assertUnchanged(plans);
-    await refuseRunningCommands(folders);
     assertSameList(plans, await list());
-    await refuseRunningCommands(folders);
   });
   /** @type {Map<import("./eject.js").EjectPlan, EjectResultItem[]>} */
   const done = new Map();
-  for (const plan of plans) done.set(plan, ejectOutcomeItems(plan, await removeItems(plan)));
+  for (const plan of plans)
+    done.set(plan, ejectOutcomeItems(plan, await removeItems(plan, EJECT_WORDS)));
 
   // Counted from the list, so the message never counts what the person cannot see.
   const outcomes = [...done.values()].flat().map(({ outcome }) => outcome);
@@ -8450,7 +8452,7 @@ export async function ejectProject(options, runtime = {}) {
  * @returns {EjectResultItem}
  */
 function ejectResultItem(item, outcome, error) {
-  const { seen: _seen, ...visible } = item;
+  const { seen: _seen, unreadable: _unreadable, ...visible } = item;
   if (item.kind === "mcp-entry" || item.kind === "hook-script") delete visible.contents;
   return { ...visible, outcome, ...(error === undefined ? {} : { error }) };
 }

@@ -25,9 +25,11 @@ import {
   rename,
   rm,
   rmdir,
+  stat,
+  unlink,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import {
@@ -71,7 +73,6 @@ import {
   readState,
   recoverArtifactTransaction,
   refuseLinkedArtifactFolders,
-  refuseRunningCommand,
   rolledBackTransactionClause,
 } from "./artifact-lifecycle.js";
 import {
@@ -128,6 +129,7 @@ import {
   namesUnder,
   writeTransientIgnore,
 } from "./transient-folder.js";
+import { RECORD_FILES } from "./workspace-folders.js";
 
 const CALAVERA_ROOT = ".calavera";
 // The folder that holds the MCP setup notes. `eject` removes it once removing the notes has left
@@ -170,6 +172,7 @@ const CANNOT_DETECT = "edits cannot be detected";
  * @typedef {object} EjectItem One footprint item `eject` removes.
  * @property {EjectItemKind} kind
  * @property {string} path The file or folder to delete, or the file to edit.
+ * @property {string} [unreadable] Why the item stays, when Calavera cannot read all of it.
  * @property {"delete" | "edit"} action An edit removes only Calavera's text from a file that stays.
  * @property {"unedited" | "edited" | "cannot-detect" | "not-checked"} edits What the item's check
  *   found. `not-checked` is Calavera's own record, cache, or transient folder, which has no check.
@@ -203,9 +206,24 @@ const CANNOT_DETECT = "edits cannot be detected";
  * @property {string} path
  * @property {string} reason What `eject` found, why it keeps it, and what the person can do.
  *
+ * @typedef {object} EjectProblem A harness file that cannot be read or parsed, so nothing says whether
+ *   it holds an entry of Calavera's. The list returns it, and the caller decides what it means:
+ *   `eject` stops (`refuseProblems`).
+ * @property {string} path
+ * @property {string} reason What is wrong, as a sentence without its period.
+ * @property {string} remedy What the person can do, as a sentence without its period.
+ * @property {Error} cause An error without any text of the file, which can hold a token.
+ *
+ * @typedef {object} CommandWords How a message names the command that lists or removes, so a command
+ *   other than `eject` speaks for itself.
+ * @property {string} command Its name.
+ * @property {string} stopped How a stop starts: that the command stopped, and before what.
+ * @property {string} again The last step of a remedy, as an instruction that starts in lowercase.
+ *
  * @typedef {object} PlannedPart What one planner found in a project folder.
  * @property {EjectItem[]} [items]
  * @property {EjectReport[]} [reported]
+ * @property {EjectProblem[]} [problems]
  * @property {EjectReport[]} [away] Text of Calavera's that a path leading out of the folder reaches.
  *   It is reported unless another folder of the project lists the same file.
  *
@@ -216,7 +234,8 @@ const CANNOT_DETECT = "edits cannot be detected";
  * @property {string[]} kept Files in `.calavera/` and `.agents/calavera/` that `eject` does not
  *   name, so it keeps them and the folders that hold them.
  * @property {string[]} keptRecords The records among the reported paths: the state, the lock, or the
- *   recipe. While one stays, the folder is still managed by Calavera.
+ *   recipe. While one stays, `eject` has not finished.
+ * @property {EjectProblem[]} problems
  *
  * @typedef {object} AgentGuidanceTexts The texts the bootstrap writes now, formatted by the
  *   project's formatter, from `agentBootstrapTexts` in `index.js`.
@@ -237,23 +256,108 @@ const CANNOT_DETECT = "edits cannot be detected";
 
 /** The kinds whose path is a folder. A folder at the path of any other kind is not Calavera's. */
 const FOLDER_KINDS = new Set(["cache", "transient", "base-skill", "package-folder"]);
-/** The records that say a folder is managed by Calavera (ADR-0030, Decision 4). */
+/** The records whose presence means that Calavera's footprint is there (ADR-0033, Decision 2). */
 const RECORD_KINDS = new Set(["state", "lock", "recipe"]);
+
+/** @type {CommandWords} */
+export const EJECT_WORDS = {
+  command: "eject",
+  stopped: "eject stopped before removing anything",
+  again: "run eject again",
+};
+
+/** @param {unknown} error */
+function codeOf(error) {
+  return /** @type {NodeJS.ErrnoException} */ (error).code;
+}
+
+/**
+ * Whether `error` says that a permission kept Calavera from reading something.
+ *
+ * @param {unknown} error
+ */
+function isAccessError(error) {
+  return codeOf(error) === "EACCES" || codeOf(error) === "EPERM";
+}
+
+/**
+ * Runs `read` again when an entry disappears while it is read, because another command deletes it, or
+ * because `rm` failed and still finishes the deletes it started. Each time, there is less to read, so
+ * a few times are enough.
+ *
+ * @template T
+ * @param {() => Promise<T>} read
+ * @returns {Promise<T>}
+ */
+async function whileEntriesDisappear(read) {
+  for (let left = 20; ; left -= 1) {
+    try {
+      return await read();
+    } catch (error) {
+      if (codeOf(error) !== "ENOENT" || left === 0) throw error;
+    }
+  }
+}
 
 /** @param {unknown} error */
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** The value the check compares for an item that Calavera cannot read all of. */
+const UNREADABLE = "unreadable";
+
 /**
- * What the check before removal compares for an item (ADR-0033, Decision 4).
+ * What the check before removal compares for an item (ADR-0033, Decision 4), with the error when a
+ * permission kept Calavera from reading all of it. The value is then `UNREADABLE`, so an item that
+ * could be read only at one of the two times counts as changed.
  *
  * @param {string} root
  * @param {EjectItemKind} kind
  * @param {string} path
+ * @returns {Promise<{ seen: string, error?: NodeJS.ErrnoException }>}
  */
-function seenFor(root, kind, path) {
-  return seenAt(root, path, { identityOnly: kind === "cache" || kind === "empty-folder" });
+async function seenFor(root, kind, path) {
+  try {
+    const seen = await seenAt(root, path, {
+      identityOnly: kind === "cache" || kind === "empty-folder",
+    });
+    // The contents of the cache are not compared, but `own` reads them for a repository.
+    if (kind === "cache" && (await entryKind(resolve(root, path))) === "folder") {
+      await repositoryBelow(root, path);
+    }
+    return { seen };
+  } catch (error) {
+    if (!isAccessError(error)) throw error;
+    return { seen: UNREADABLE, error: /** @type {NodeJS.ErrnoException} */ (error) };
+  }
+}
+
+/**
+ * The item for an entry that is Calavera's by its path and that Calavera cannot read all of. The list
+ * names it, `removeItems` keeps it and removes the rest, and a second run finishes once it can be read
+ * (ADR-0033, Decision 4).
+ *
+ * @param {EjectItemKind} kind
+ * @param {string} path
+ * @param {NodeJS.ErrnoException} error
+ * @param {CommandWords} words
+ * @returns {EjectItem}
+ */
+function unreadableItem(kind, path, error, { command }) {
+  const problem = FOLDER_KINDS.has(kind)
+    ? `Calavera could not list every entry of ${path} (${error.message}), so ${CANNOT_DETECT} for what it could not list.`
+    : `Calavera could not read ${path} (${error.message}), so ${CANNOT_DETECT}.`;
+  return {
+    kind,
+    path,
+    action: "delete",
+    edits: "cannot-detect",
+    reason: problem,
+    note: `${command} leaves it unless you make it readable first.`,
+    seen: UNREADABLE,
+    unreadable: `Calavera cannot read all of ${path} (${error.code}), so ${command} leaves it. Make it readable, with everything in it, or remove it yourself.`,
+  };
 }
 
 /**
@@ -357,9 +461,10 @@ async function payloadHashOf(payloadPath) {
  * @param {string} root
  * @param {import("./state.js").CalaveraState | undefined} state
  * @param {string | undefined} stateProblem
+ * @param {CommandWords} words
  * @returns {Promise<Pick<EjectItem, "edits" | "reason">>}
  */
-async function baseSkillEdits(root, state, stateProblem) {
+async function baseSkillEdits(root, state, stateProblem, { command }) {
   const record = state?.aiArtifacts.find(({ path }) => path === BASE_SKILL_PATH);
   const folder = resolve(root, BASE_SKILL_PATH);
   /** @type {string} */
@@ -384,7 +489,7 @@ async function baseSkillEdits(root, state, stateProblem) {
       edits: "edited",
       reason: withNote(
         stateProblem ??
-          `${STATE_PATH} holds no record of the base Calavera skill, so eject cannot tell whether you edited it.`,
+          `${STATE_PATH} holds no record of the base Calavera skill, so ${command} cannot tell whether you edited it.`,
       ),
     };
   }
@@ -411,15 +516,16 @@ async function baseSkillEdits(root, state, stateProblem) {
  * @param {import("./state.js").CalaveraState | undefined} state
  * @param {string | undefined} stateProblem
  * @param {string} lines The lines between the markers.
+ * @param {CommandWords} words
  */
-function cacheBlockEdit(state, stateProblem, lines) {
+function cacheBlockEdit(state, stateProblem, lines, { command }) {
   const record = state?.gitignoreBlocks.find(
     ({ integration }) => integration === ARTIFACT_CACHE_BLOCK,
   );
   if (record === undefined) {
     return (
       stateProblem ??
-      `${STATE_PATH} holds no record of the ${ARTIFACT_CACHE_BLOCK} block, so eject cannot tell whether you edited it.`
+      `${STATE_PATH} holds no record of the ${ARTIFACT_CACHE_BLOCK} block, so ${command} cannot tell whether you edited it.`
     );
   }
   return record.lines.join("\n") === lines
@@ -436,11 +542,12 @@ function cacheBlockEdit(state, stateProblem, lines) {
  * @param {string} path
  * @param {import("./eject-location.js").TextEntry} entry
  * @param {boolean} written Whether the text is one Calavera wrote.
+ * @param {CommandWords} words
  * @param {string} [editedReason] Why the text counts as edited; needed only when `written` is
  *   false.
  * @returns {EjectItem}
  */
-function textFileItem(kind, path, { linked, seen }, written, editedReason) {
+function textFileItem(kind, path, { linked, seen }, written, words, editedReason) {
   /** @type {EjectItem} */
   const item = { kind, path, action: "delete", edits: written ? "unedited" : "edited", seen };
   if (linked) {
@@ -448,20 +555,23 @@ function textFileItem(kind, path, { linked, seen }, written, editedReason) {
       ...item,
       edits: written ? "cannot-detect" : "edited",
       reason: written
-        ? linkReason(path)
-        : `${path} is a symbolic link. ${editedReason} ${ONLY_LINK}`,
+        ? linkReason(path, words)
+        : `${path} is a symbolic link. ${editedReason} ${onlyLink(words)}`,
     };
   }
   return written ? item : { ...item, reason: editedReason };
 }
 
-const ONLY_LINK = "eject removes only the link, not what it leads to.";
+/** @param {CommandWords} words */
+const onlyLink = ({ command }) => `${command} removes only the link, not what it leads to.`;
 
-/** @param {string} path */
-const linkReason = (path) =>
-  `${path} is a symbolic link, which no record covers; ${CANNOT_DETECT}. ${ONLY_LINK}`;
+/** @param {string} path @param {CommandWords} words */
+const linkReason = (path, words) =>
+  `${path} is a symbolic link, which no record covers; ${CANNOT_DETECT}. ${onlyLink(words)}`;
 
-const MARKER_ONLY_REASON = `${AGENT_BOOTSTRAP_GUIDANCE_FILE} holds guidance marked ${AGENT_BOOTSTRAP_MARKER}, such as guidance an earlier release wrote that was edited or merged by hand. eject cannot tell where it ends, so it leaves it; remove it yourself if you no longer want it.`;
+/** @param {CommandWords} words */
+const markerOnlyReason = ({ command }) =>
+  `${AGENT_BOOTSTRAP_GUIDANCE_FILE} holds guidance marked ${AGENT_BOOTSTRAP_MARKER}, such as guidance an earlier release wrote that was edited or merged by hand. ${command} cannot tell where it ends, so it leaves it; remove it yourself if you no longer want it.`;
 
 /**
  * Whether an edit of `path` would leave the project folder or reach into another Git repository.
@@ -530,9 +640,11 @@ function withoutGuidanceSection(found) {
  * @param {string} root
  * @param {() => Promise<AgentGuidanceTexts>} guidanceTexts
  * @param {boolean} createdAgentsFile Whether the state records that Calavera created the file.
+ * @param {CommandWords} words
  * @returns {Promise<PlannedPart>}
  */
-async function planAgentsGuidance(root, guidanceTexts, createdAgentsFile) {
+async function planAgentsGuidance(root, guidanceTexts, createdAgentsFile, words) {
+  const { command } = words;
   const path = AGENT_BOOTSTRAP_GUIDANCE_FILE;
   const entry = await readTextEntry(root, path);
   // `AGENTS.md` is the project's file, so anything there that is not a file holds no guidance.
@@ -546,7 +658,7 @@ async function planAgentsGuidance(root, guidanceTexts, createdAgentsFile) {
       away: [
         {
           path,
-          reason: `${path} ${LEADS_OUT}, so eject leaves the Calavera guidance section there. ${removeByHand}`,
+          reason: `${path} ${LEADS_OUT}, so ${command} leaves the Calavera guidance section there. ${removeByHand}`,
         },
       ],
     };
@@ -557,20 +669,18 @@ async function planAgentsGuidance(root, guidanceTexts, createdAgentsFile) {
       reported: [
         {
           path,
-          reason: `${path} is not UTF-8 text, so eject leaves the Calavera guidance section there. ${removeByHand}`,
+          reason: `${path} is not UTF-8 text, so ${command} leaves the Calavera guidance section there. ${removeByHand}`,
         },
       ],
     };
   }
-  const found = findMarkedBlock(path, text, AGENT_BOOTSTRAP_SECTION_BLOCK, "eject");
-  if ("reason" in found) {
-    throw new Error(`eject stopped before removing anything: ${found.reason}`);
-  }
+  const found = findMarkedBlock(path, text, AGENT_BOOTSTRAP_SECTION_BLOCK, command);
+  if ("reason" in found) throw new Error(`${words.stopped}: ${found.reason}`);
 
   const guidance = await guidanceTexts();
   if (found.startIndex === -1) {
     if (sameText(text, guidance.file) || findEarlierGuidance("guidance", text) !== undefined) {
-      return { items: [textFileItem("guidance-file", path, entry, true)] };
+      return { items: [textFileItem("guidance-file", path, entry, true, words)] };
     }
     const wholeFile = text.split(/\r?\n/, 1)[0] === AGENT_BOOTSTRAP_MARKER;
     return {
@@ -578,8 +688,8 @@ async function planAgentsGuidance(root, guidanceTexts, createdAgentsFile) {
         {
           path,
           reason: wholeFile
-            ? `${path} holds Calavera's guidance with changes, and it has no section markers, so eject cannot separate Calavera's text from yours. eject leaves the file; remove Calavera's guidance from it yourself if you no longer want it.`
-            : MARKER_ONLY_REASON,
+            ? `${path} holds Calavera's guidance with changes, and it has no section markers, so ${command} cannot separate Calavera's text from yours. ${command} leaves the file; remove Calavera's guidance from it yourself if you no longer want it.`
+            : markerOnlyReason(words),
         },
       ],
     };
@@ -604,7 +714,7 @@ async function planAgentsGuidance(root, guidanceTexts, createdAgentsFile) {
         ...(unedited
           ? {}
           : {
-              reason: `The Calavera guidance section in ${path} differs from every section Calavera wrote, so it was edited or reformatted. eject removes every line between its markers, your edits included.`,
+              reason: `The Calavera guidance section in ${path} differs from every section Calavera wrote, so it was edited or reformatted. ${command} removes every line between its markers, your edits included.`,
             }),
         // The person approves the loss of their own lines, so they see them.
         ...(deletesFile && unedited
@@ -615,7 +725,7 @@ async function planAgentsGuidance(root, guidanceTexts, createdAgentsFile) {
       },
     ],
     reported: contents.includes(AGENT_BOOTSTRAP_MARKER)
-      ? [{ path, reason: MARKER_ONLY_REASON }]
+      ? [{ path, reason: markerOnlyReason(words) }]
       : [],
   };
 }
@@ -631,23 +741,33 @@ async function planAgentsGuidance(root, guidanceTexts, createdAgentsFile) {
  * @param {string} path
  * @param {(text: string) => Promise<boolean>} written Whether a text is one Calavera wrote.
  * @param {string} editedReason
+ * @param {CommandWords} words
  * @returns {Promise<PlannedPart>}
  */
-async function planCalaveraGuidanceFile(root, kind, path, written, editedReason) {
+async function planCalaveraGuidanceFile(root, kind, path, written, editedReason, words) {
   const absolute = resolve(root, path);
   if ((await entryKind(absolute)) === undefined || !(await hasExactName(absolute))) return {};
-  const entry = await readTextEntry(root, path);
+  let entry;
+  try {
+    entry = await readTextEntry(root, path);
+  } catch (error) {
+    if (!isAccessError(error)) throw error;
+    const cause = /** @type {NodeJS.ErrnoException} */ (error);
+    return { items: [unreadableItem(kind, path, cause, words)] };
+  }
   if (entry === undefined) {
     return {
       reported: [
         {
           path,
-          reason: `${path} is not a file, so eject cannot check it against the text Calavera writes, and leaves it. Remove it yourself if Calavera's guidance is all it holds.`,
+          reason: `${path} is not a file, so ${words.command} cannot check it against the text Calavera writes, and leaves it. Remove it yourself if Calavera's guidance is all it holds.`,
         },
       ],
     };
   }
-  return { items: [textFileItem(kind, path, entry, await written(entry.text), editedReason)] };
+  return {
+    items: [textFileItem(kind, path, entry, await written(entry.text), words, editedReason)],
+  };
 }
 
 /**
@@ -656,20 +776,22 @@ async function planCalaveraGuidanceFile(root, kind, path, written, editedReason)
  * @param {string} root
  * @param {() => Promise<AgentGuidanceTexts>} guidanceTexts
  * @param {boolean} createdAgentsFile Whether the state records that Calavera created `AGENTS.md`.
+ * @param {CommandWords} words
  * @returns {Promise<PlannedPart[]>}
  */
-async function planGuidance(root, guidanceTexts, createdAgentsFile) {
+async function planGuidance(root, guidanceTexts, createdAgentsFile, words) {
   const written = async (/** @type {string} */ text) =>
     sameText(text, (await guidanceTexts()).file) ||
     findEarlierGuidance("guidance", text) !== undefined;
   return [
-    await planAgentsGuidance(root, guidanceTexts, createdAgentsFile),
+    await planAgentsGuidance(root, guidanceTexts, createdAgentsFile, words),
     await planCalaveraGuidanceFile(
       root,
       "calavera-guidance",
       AGENT_BOOTSTRAP_CALAVERA_FILE,
       written,
       `${AGENT_BOOTSTRAP_CALAVERA_FILE} differs from the guidance every Calavera release wrote, so it holds edits or is a file of your own.`,
+      words,
     ),
     await planCalaveraGuidanceFile(
       root,
@@ -677,6 +799,7 @@ async function planGuidance(root, guidanceTexts, createdAgentsFile) {
       AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE,
       written,
       `${AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE} differs from the guidance every Calavera release wrote, so it holds edits.`,
+      words,
     ),
     await planCalaveraGuidanceFile(
       root,
@@ -686,6 +809,7 @@ async function planGuidance(root, guidanceTexts, createdAgentsFile) {
         (await guidanceTexts()).mcp.some((notes) => sameText(text, notes)) ||
         findEarlierGuidance("mcp", text) !== undefined,
       `${AGENT_BOOTSTRAP_MCP_FILE} differs from the MCP setup notes every Calavera release wrote, so it holds edits.`,
+      words,
     ),
   ];
 }
@@ -701,9 +825,11 @@ async function planGuidance(root, guidanceTexts, createdAgentsFile) {
  * Anything other than a file at the path is reported and left, because `eject` cannot read it.
  *
  * @param {string} root
+ * @param {CommandWords} words
  * @returns {Promise<PlannedPart>}
  */
-async function planCodeRabbitConfig(root) {
+async function planCodeRabbitConfig(root, words) {
+  const { command } = words;
   const path = CODE_RABBIT_CONFIG_PATH;
   if ((await entryKind(resolve(root, path))) === undefined) return {};
   const entry = await readTextEntry(root, path);
@@ -712,7 +838,7 @@ async function planCodeRabbitConfig(root) {
       reported: [
         {
           path,
-          reason: `${path} is not a file, so eject cannot tell whether Calavera created it, and leaves it.`,
+          reason: `${path} is not a file, so ${command} cannot tell whether Calavera created it, and leaves it.`,
         },
       ],
     };
@@ -729,6 +855,7 @@ async function planCodeRabbitConfig(root) {
           path,
           entry,
           isCodeRabbitTextCalaveraWrote(text),
+          words,
           `${path} starts with the line Calavera writes when it creates the file, but its text differs from every text a Calavera release wrote, so it holds edits.`,
         ),
       ],
@@ -746,7 +873,7 @@ async function planCodeRabbitConfig(root) {
     reported: [
       {
         path,
-        reason: `${path} existed before Calavera added its review filters, so eject leaves the file as it is. ${where} the "${CODE_RABBIT_PACKAGES_FILTER}" filter Calavera added; remove it yourself if you no longer want it.`,
+        reason: `${path} existed before Calavera added its review filters, so ${command} leaves the file as it is. ${where} the "${CODE_RABBIT_PACKAGES_FILTER}" filter Calavera added; remove it yourself if you no longer want it.`,
       },
     ],
   };
@@ -761,14 +888,15 @@ const CODEX_TABLE_HEADER = "[mcp_servers.calavera]";
  * such a file, so it keeps the entry, as it keeps the guidance section in such an `AGENTS.md`.
  *
  * @param {string} path
+ * @param {CommandWords} words
  * @returns {PlannedPart}
  */
-function mcpEntryAway(path) {
+function mcpEntryAway(path, { command }) {
   return {
     away: [
       {
         path,
-        reason: `${path} ${LEADS_OUT}, so eject leaves any calavera MCP entry the file may hold. Remove the entry yourself if you no longer want it.`,
+        reason: `${path} ${LEADS_OUT}, so ${command} leaves any calavera MCP entry the file may hold. Remove the entry yourself if you no longer want it.`,
       },
     ],
   };
@@ -784,18 +912,28 @@ function mcpEntryKept(path, reason) {
 }
 
 /**
+ * @param {string} path
+ * @param {Omit<EjectProblem, "path">} problem
+ * @returns {PlannedPart}
+ */
+function mcpProblem(path, problem) {
+  return { problems: [{ path, ...problem }] };
+}
+
+/**
  * The report for a harness file that is not UTF-8 text, which `eject` never rewrites. Nothing when
  * the file does not name Calavera at all.
  *
  * @param {string} path
  * @param {string} text
+ * @param {CommandWords} words
  * @returns {PlannedPart}
  */
-function mcpEntryNotUtf8(path, text) {
+function mcpEntryNotUtf8(path, text, { command }) {
   return text.includes(MCP_EXECUTABLE)
     ? mcpEntryKept(
         path,
-        `${path} is not UTF-8 text, so eject does not rewrite it and leaves any calavera MCP entry there. Remove the entry yourself if you no longer want it.`,
+        `${path} is not UTF-8 text, so ${command} does not rewrite it and leaves any calavera MCP entry there. Remove the entry yourself if you no longer want it.`,
       )
     : {};
 }
@@ -864,14 +1002,16 @@ function jsonMcpEntriesIn(config, locations) {
  * @param {string} path
  * @param {JsonMcpLocation[]} locations
  * @param {() => Promise<import("./utils/project-formatter.js").ProjectFormatter>} loadFormatter
+ * @param {CommandWords} words
  * @param {string} [schema] The `$schema` Calavera writes into this file, if any.
  * @returns {Promise<PlannedPart>}
  */
-async function planJsonMcpEntry(root, path, locations, loadFormatter, schema) {
+async function planJsonMcpEntry(root, path, locations, loadFormatter, words, schema) {
+  const { command } = words;
   const entry = await readTextEntry(root, path);
   if (entry === undefined) return {};
   const { text, seen } = entry;
-  if (!isUtf8Text(entry.bytes)) return mcpEntryNotUtf8(path, text);
+  if (!isUtf8Text(entry.bytes)) return mcpEntryNotUtf8(path, text, words);
   // `--init` writes into a file that opens with a byte order mark (BOM), which neither JSON.parse
   // nor jsonc-parser reads, so both read the text without it (#1221). The rewrite through
   // `writeJSON` drops the BOM, so it counts as a change to text Calavera did not write.
@@ -901,31 +1041,30 @@ async function planJsonMcpEntry(root, path, locations, loadFormatter, schema) {
     // left untouched rather than a stop.
     const jsonc = parseJsonc(body, errors, { allowTrailingComma: true, allowEmptyContent: true });
     // eject never changes a file outside the project, so it has no need to read it.
-    if (!inside) return mcpEntryAway(path);
+    if (!inside) return mcpEntryAway(path, words);
     const [problem] = errors;
     if (problem !== undefined) {
-      throw new Error(
-        `eject stopped before removing anything: ${path} cannot be parsed as JSON, nor as JSON with comments (JSONC): ${printParseErrorCode(problem.error)} at offset ${problem.offset}. Correct the file, or remove the calavera MCP entry from it yourself, then run eject again.`,
+      return mcpProblem(path, {
+        reason: `${path} cannot be parsed as JSON, nor as JSON with comments (JSONC): ${printParseErrorCode(problem.error)} at offset ${problem.offset}`,
+        remedy: "Correct the file, or remove the calavera MCP entry from it yourself",
         // Never JSON.parse's own error: its message quotes the text around the error, which can
         // hold a token. This cause says only what went wrong and where.
-        {
-          cause: new Error(
-            `JSON with comments (JSONC) parse error ${printParseErrorCode(problem.error)} at ${positionOf(body, problem.offset)}`,
-          ),
-        },
-      );
+        cause: new Error(
+          `JSON with comments (JSONC) parse error ${printParseErrorCode(problem.error)} at ${positionOf(body, problem.offset)}`,
+        ),
+      });
     }
     const found = jsonMcpEntriesIn(jsonc, locations);
     if (found.length === 0) return {};
     const { entries, remedy } = named(found);
     return mcpEntryKept(
       path,
-      `${path} is JSON with comments (JSONC), not plain JSON. eject would rewrite the whole file to remove ${entries} and lose the comments, so it never rewrites this file. ${remedy}`,
+      `${path} is JSON with comments (JSONC), not plain JSON. ${command} would rewrite the whole file to remove ${entries} and lose the comments, so it never rewrites this file. ${remedy}`,
     );
   }
   const found = jsonMcpEntriesIn(config, locations);
   if (found.length === 0) return {};
-  if (!inside) return mcpEntryAway(path);
+  if (!inside) return mcpEntryAway(path, words);
   const edited = found.filter(
     ({ location, entry: calavera }) => !isCalaveraMcpEntry(calavera, location.entries),
   );
@@ -933,7 +1072,7 @@ async function planJsonMcpEntry(root, path, locations, loadFormatter, schema) {
   /** @type {EjectReport[]} */
   const reported = edited.map(({ location, entry: calavera }) => ({
     path,
-    reason: `The calavera entry under ${location.name} in ${path} ${pinsUnpublishedVersion(calavera, location.entries) ? UNPUBLISHED_PIN : "differs from the launch command Calavera writes for every package manager"}, so eject treats it as edited and leaves it. Remove it yourself if you no longer want it.`,
+    reason: `The calavera entry under ${location.name} in ${path} ${pinsUnpublishedVersion(calavera, location.entries) ? UNPUBLISHED_PIN : "differs from the launch command Calavera writes for every package manager"}, so ${command} treats it as edited and leaves it. Remove it yourself if you no longer want it.`,
   }));
   if (unedited.length === 0) return { reported };
   const formatter = await loadFormatter();
@@ -947,7 +1086,7 @@ async function planJsonMcpEntry(root, path, locations, loadFormatter, schema) {
         ...reported,
         {
           path,
-          reason: `${path} ${loss}. eject rewrites the whole file to remove ${entries}, so it leaves the file as it is rather than change that. ${remedy}`,
+          reason: `${path} ${loss}. ${command} rewrites the whole file to remove ${entries}, so it leaves the file as it is rather than change that. ${remedy}`,
         },
       ],
     };
@@ -1020,7 +1159,7 @@ async function planJsonMcpEntry(root, path, locations, loadFormatter, schema) {
   };
   if ((await writeJSON(config, path, formatter)) !== text) {
     // The rewrite changes text Calavera did not write, so the list says it.
-    item.note = `eject rewrites the whole of ${path} through the project's formatter (${formatter.description}), which also changes the layout of the rest of the file. eject does not print the rest of the file, because it can hold other servers' settings and tokens; review it with git diff after eject.`;
+    item.note = `${command} rewrites the whole of ${path} through the project's formatter (${formatter.description}), which also changes the layout of the rest of the file. ${command} does not print the rest of the file, because it can hold other servers' settings and tokens; review it with git diff afterward.`;
   }
   return { items: [item], reported };
 }
@@ -1072,13 +1211,14 @@ function removesOnlyTheEntry(text, contents) {
  * @param {string} path
  * @param {import("./utils/mcp-config.js").McpLaunchCommand[]} entries The launch command for
  *   each package manager, from `calaveraMcpEntries`.
+ * @param {CommandWords} words
  * @returns {Promise<PlannedPart>}
  */
-async function planCodexMcpEntry(root, path, entries) {
+async function planCodexMcpEntry(root, path, entries, words) {
   const entry = await readTextEntry(root, path);
   if (entry === undefined) return {};
   const { text, seen } = entry;
-  if (!isUtf8Text(entry.bytes)) return mcpEntryNotUtf8(path, text);
+  if (!isUtf8Text(entry.bytes)) return mcpEntryNotUtf8(path, text, words);
   const inside = !(await leadsOut(root, path));
   /** @type {Record<string, unknown>} */
   let config;
@@ -1086,23 +1226,24 @@ async function planCodexMcpEntry(root, path, entries) {
     config = parseToml(text);
   } catch (error) {
     // eject never changes a file outside the project, so it has no need to read it.
-    if (!inside) return mcpEntryAway(path);
-    throw new Error(
-      `eject stopped before removing anything: ${path} cannot be parsed as TOML${tomlPosition(error, " at ")}. Correct the file, then run eject again.`,
+    if (!inside) return mcpEntryAway(path, words);
+    return mcpProblem(path, {
+      reason: `${path} cannot be parsed as TOML${tomlPosition(error, " at ")}`,
+      remedy: "Correct the file",
       // Never smol-toml's own error: its message carries a code frame of the file's lines, which
       // can hold a token. This cause says only where the parser stopped.
-      { cause: new Error(`TOML parse error${tomlPosition(error, " at ")}`) },
-    );
+      cause: new Error(`TOML parse error${tomlPosition(error, " at ")}`),
+    });
   }
   const servers = serversWithEntry(config, "mcp_servers");
   if (servers === undefined) return {};
-  if (!inside) return mcpEntryAway(path);
+  if (!inside) return mcpEntryAway(path, words);
   const why = pinsUnpublishedVersion(servers.calavera, entries)
     ? UNPUBLISHED_PIN
     : "differs from the table Calavera writes for every package manager";
   const edited = mcpEntryKept(
     path,
-    `The ${CODEX_TABLE_HEADER} table in ${path} ${why}, so eject treats it as edited and leaves it. Remove it yourself if you no longer want it.`,
+    `The ${CODEX_TABLE_HEADER} table in ${path} ${why}, so ${words.command} treats it as edited and leaves it. Remove it yourself if you no longer want it.`,
   );
   const expected = entries.map(createCodexMcpTomlBlock);
   const writtenPin = writtenVersion(entries);
@@ -1256,42 +1397,50 @@ function tomlNeighborHidden(lines) {
 }
 
 /**
- * Plans the `calavera` entry in each MCP harness file (ADR-0017, Decision 2).
+ * Plans the `calavera` entry in each MCP harness file (ADR-0017, Decision 2). A file that cannot be
+ * read or parsed is returned as a problem.
  *
  * @param {string} root
  * @param {{ command: string, args: string[] }[]} launches The MCP launch command for each package
  *   manager.
  * @param {() => Promise<import("./utils/project-formatter.js").ProjectFormatter>} loadFormatter
  *   Called only when a JSON harness file holds an entry to remove.
+ * @param {CommandWords} words
  * @returns {Promise<PlannedPart[]>}
  */
-async function planMcpEntries(root, launches, loadFormatter) {
-  const parts = [];
-  for (const harness of MCP_HARNESSES) {
-    const path = /** @type {string} */ (projectMcpConfigPath(harness));
+async function planMcpEntries(root, launches, loadFormatter, words) {
+  /** @param {(typeof MCP_HARNESSES)[number]} harness @param {string} path */
+  const plan = (harness, path) => {
     if (harness === "codex") {
       const entries = /** @type {import("./utils/mcp-config.js").McpLaunchCommand[]} */ (
         calaveraMcpEntries(harness, launches)
       );
-      parts.push(await planCodexMcpEntry(root, path, entries));
-    } else if (harness === "opencode") {
-      parts.push(
-        await planJsonMcpEntry(
-          root,
-          path,
-          openCodeMcpLocations(launches),
-          loadFormatter,
-          OPENCODE_CONFIG_SCHEMA,
-        ),
-      );
-    } else {
-      /** @type {JsonMcpLocation} */
-      const location = {
-        name: "mcpServers",
-        keys: ["mcpServers"],
-        entries: calaveraMcpEntries(harness, launches),
-      };
-      parts.push(await planJsonMcpEntry(root, path, [location], loadFormatter));
+      return planCodexMcpEntry(root, path, entries, words);
+    }
+    /** @type {JsonMcpLocation[]} */
+    const locations =
+      harness === "opencode"
+        ? openCodeMcpLocations(launches)
+        : [
+            {
+              name: "mcpServers",
+              keys: ["mcpServers"],
+              entries: calaveraMcpEntries(harness, launches),
+            },
+          ];
+    const schema = harness === "opencode" ? OPENCODE_CONFIG_SCHEMA : undefined;
+    return planJsonMcpEntry(root, path, locations, loadFormatter, words, schema);
+  };
+  const parts = [];
+  for (const harness of MCP_HARNESSES) {
+    const path = /** @type {string} */ (projectMcpConfigPath(harness));
+    try {
+      parts.push(await plan(harness, path));
+    } catch (error) {
+      if (!isAccessError(error)) throw error;
+      const cause = /** @type {NodeJS.ErrnoException} */ (error);
+      const reason = `${path} cannot be read (${cause.code})`;
+      parts.push(mcpProblem(path, { reason, remedy: "Fix the permission", cause }));
     }
   }
   return parts;
@@ -1320,9 +1469,10 @@ async function planMcpEntries(root, launches, loadFormatter) {
  * A deleted symbolic link is removed as a link, so it changes no file it leads to.
  *
  * @param {DraftPlan[]} drafts
+ * @param {CommandWords} words
  * @returns {Promise<EjectPlan[]>}
  */
-async function settleSharedFiles(drafts) {
+async function settleSharedFiles(drafts, { command }) {
   /** @typedef {{ draft: DraftPlan, item: EjectItem, linked: boolean }} Planned */
   /** @type {Map<string, Planned[]>} */
   const byFile = new Map();
@@ -1360,7 +1510,7 @@ async function settleSharedFiles(drafts) {
     for (const { item } of changes) {
       dropped.set(
         item,
-        `${both} lead to the same file, so changing it through one path would undo or lose the change through the other. eject leaves ${item.path} as it is; remove Calavera's text from that file yourself if you no longer want it.`,
+        `${both} lead to the same file, so changing it through one path would undo or lose the change through the other. ${command} leaves ${item.path} as it is; remove Calavera's text from that file yourself if you no longer want it.`,
       );
     }
   }
@@ -1458,17 +1608,26 @@ const isTemporaryPlanPath = (path) =>
   dirname(path) === TRANSIENT_ROOT && isTemporaryPlanName(basename(path));
 
 /**
- * Lists the footprint of one project folder, without recovering a pending transaction or looking for
- * a running command. Nothing is written.
+ * Lists the footprint of one project folder, without recovering a pending transaction. Nothing is
+ * written.
  *
  * @param {string} root
- * @param {{ sources: EjectSources, recipe?: string }} options `recipe` is the path of a recipe with
+ * @param {{ sources: EjectSources, words: CommandWords, recipe?: string }} options `recipe` is the path of a recipe with
  *   another name, checked by `checkedRecipePath`.
  * @returns {Promise<DraftPlan>}
  */
-async function listFolder(root, { sources, recipe }) {
+async function listFolder(root, { sources, words, recipe }) {
+  const { command } = words;
   /** @type {DraftPlan} */
-  const draft = { root, items: [], reported: [], kept: [], keptRecords: [], away: [] };
+  const draft = {
+    root,
+    items: [],
+    reported: [],
+    kept: [],
+    keptRecords: [],
+    problems: [],
+    away: [],
+  };
   const { items, reported } = draft;
   /** @type {Promise<AgentGuidanceTexts> | undefined} */
   let texts;
@@ -1478,8 +1637,7 @@ async function listFolder(root, { sources, recipe }) {
   const loadFormatter = () => (formatter ??= sources.loadFormatter(root));
 
   /**
-   * Reports an entry that `eject` keeps, and records that the folder stays managed when the entry is
-   * one of its records.
+   * Reports an entry that `eject` keeps, and records it when it is one of the folder's records.
    *
    * @param {EjectItemKind} kind
    * @param {string} path
@@ -1499,46 +1657,46 @@ async function listFolder(root, { sources, recipe }) {
    * @param {() => Promise<Partial<EjectItem>>} [describe] What the list says about the entry. It runs
    *   after the value for the check is read, so a change made in between stops the run.
    */
-  const own = async (kind, path, describe = async () => ({})) => {
-    const found = await entryKind(resolve(root, path));
-    if (found === undefined) return;
-    const expected = FOLDER_KINDS.has(kind) ? "folder" : "file";
-    // A file in place of the base skill is listed as edited, as any other change of the skill is.
-    if (found !== "link" && found !== expected && !(kind === "base-skill" && found === "file")) {
-      if (kind === "package-folder") {
-        draft.kept.push(path);
+  const own = (kind, path, describe = async () => ({})) =>
+    whileEntriesDisappear(async () => {
+      const found = await entryKind(resolve(root, path));
+      if (found === undefined) return;
+      const expected = FOLDER_KINDS.has(kind) ? "folder" : "file";
+      // A file in place of the base skill is listed as edited, as any other change of the skill is.
+      if (found !== "link" && found !== expected && !(kind === "base-skill" && found === "file")) {
+        if (kind === "package-folder") {
+          draft.kept.push(path);
+          return;
+        }
+        keep(
+          kind,
+          path,
+          `${path} is ${found === "other" ? "not a regular file" : `a ${found}`}, and Calavera writes a ${expected} there, so ${command} leaves it.`,
+        );
         return;
       }
-      keep(
-        kind,
-        path,
-        `${path} is ${found === "other" ? "not a regular file" : `a ${found}`}, and Calavera writes a ${expected} there, so eject leaves it.`,
-      );
-      return;
-    }
-    const seen = await seenFor(root, kind, path);
-    if (found === "link") {
-      items.push({
-        kind,
-        path,
-        action: "delete",
-        edits: "cannot-detect",
-        reason: linkReason(path),
-        seen,
-      });
-      return;
-    }
-    const repository = found === "folder" ? await repositoryBelow(root, path) : undefined;
-    if (repository !== undefined) {
-      keep(
-        kind,
-        path,
-        `${repository} is a Git repository inside ${path}, which eject never removes, so it leaves the folder.`,
-      );
-      return;
-    }
-    items.push({ kind, path, action: "delete", edits: "not-checked", ...(await describe()), seen });
-  };
+      const { seen, error } = await seenFor(root, kind, path);
+      if (error !== undefined) {
+        items.push(unreadableItem(kind, path, error, words));
+        return;
+      }
+      if (found === "link") {
+        const reason = linkReason(path, words);
+        items.push({ kind, path, action: "delete", edits: "cannot-detect", reason, seen });
+        return;
+      }
+      const repository = found === "folder" ? await repositoryBelow(root, path) : undefined;
+      if (repository !== undefined) {
+        keep(
+          kind,
+          path,
+          `${repository} is a Git repository inside ${path}, which ${command} never removes, so it leaves the folder.`,
+        );
+        return;
+      }
+      const described = await describe();
+      items.push({ kind, path, action: "delete", edits: "not-checked", ...described, seen });
+    });
   const recipeEdits = async () => ({
     edits: /** @type {const} */ ("cannot-detect"),
     reason: `The project's recipe; ${CANNOT_DETECT}.`,
@@ -1556,31 +1714,33 @@ async function listFolder(root, { sources, recipe }) {
       path: CALAVERA_ROOT,
       action: "delete",
       edits: "cannot-detect",
-      reason: `${CALAVERA_ROOT} is a symbolic link to ${await readlink(resolve(root, CALAVERA_ROOT))}. eject removes only the link and reads nothing through it, so the folder it leads to stays.`,
-      seen: await seenFor(root, "calavera-link", CALAVERA_ROOT),
+      reason: `${CALAVERA_ROOT} is a symbolic link to ${await readlink(resolve(root, CALAVERA_ROOT))}. ${command} removes only the link and reads nothing through it, so the folder it leads to stays.`,
+      ...(await seenFor(root, "calavera-link", CALAVERA_ROOT)),
     });
   } else if (calaveraKind === "folder") {
-    ({ state, stateProblem } = await listCalaveraFolder(root, own, draft));
+    ({ state, stateProblem } = await listCalaveraFolder(root, own, draft, words));
   } else if (calaveraKind !== undefined) {
     draft.kept.push(CALAVERA_ROOT);
   }
 
   await own("recipe", CONFIG_FILE, recipeEdits);
   if (recipe !== undefined) await own("recipe", recipe, recipeEdits);
-  await own("base-skill", BASE_SKILL_PATH, () => baseSkillEdits(root, state, stateProblem));
+  await own("base-skill", BASE_SKILL_PATH, () => baseSkillEdits(root, state, stateProblem, words));
 
   /** @type {PlannedPart[]} */
   const parts = [
     ...(await planMarkers(root, {
       leadsOut: (path) => leadsOut(root, path),
-      cacheEdit: (lines) => cacheBlockEdit(state, stateProblem, lines),
+      cacheEdit: (lines) => cacheBlockEdit(state, stateProblem, lines, words),
+      words,
     })),
-    ...(await planGuidance(root, guidanceTexts, state?.createdAgentsFile === true)),
-    ...(await planMcpEntries(root, sources.mcpLaunchCommands, loadFormatter)),
-    await planCodeRabbitConfig(root),
+    ...(await planGuidance(root, guidanceTexts, state?.createdAgentsFile === true, words)),
+    ...(await planMcpEntries(root, sources.mcpLaunchCommands, loadFormatter, words)),
+    await planCodeRabbitConfig(root, words),
   ];
   items.push(...parts.flatMap((part) => part.items ?? []));
   reported.push(...parts.flatMap((part) => part.reported ?? []));
+  draft.problems.push(...parts.flatMap((part) => part.problems ?? []));
 
   const notesFolder = await namesIn(root, MCP_NOTES_ROOT);
   if (items.some(({ kind }) => kind === "mcp-notes")) {
@@ -1604,7 +1764,7 @@ async function listFolder(root, { sources, recipe }) {
     items.splice(items.indexOf(item), 1);
     draft.away.push({
       path: item.path,
-      reason: `${item.path} ${LEADS_OUT}, so eject leaves it. Remove it yourself if you no longer want it.`,
+      reason: `${item.path} ${LEADS_OUT}, so ${command} leaves it. Remove it yourself if you no longer want it.`,
       real,
       record: RECORD_KINDS.has(item.kind),
     });
@@ -1628,7 +1788,7 @@ async function listEmptyFolder(root, path, items) {
     path,
     action: "delete",
     edits: "not-checked",
-    seen: await seenFor(root, "empty-folder", path),
+    ...(await seenFor(root, "empty-folder", path)),
   });
 }
 
@@ -1640,9 +1800,10 @@ async function listEmptyFolder(root, path, items) {
  * @param {string} root
  * @param {(kind: EjectItemKind, path: string, describe?: () => Promise<Partial<EjectItem>>) => Promise<void>} own
  * @param {DraftPlan} draft
+ * @param {CommandWords} words
  * @returns {Promise<{ state: import("./state.js").CalaveraState | undefined, stateProblem: string | undefined }>}
  */
-async function listCalaveraFolder(root, own, draft) {
+async function listCalaveraFolder(root, own, draft, words) {
   const { items } = draft;
   const names = await namesIn(root, CALAVERA_ROOT);
   if (names.length === 0) await listEmptyFolder(root, CALAVERA_ROOT, items);
@@ -1669,10 +1830,11 @@ async function listCalaveraFolder(root, own, draft) {
   const lockFiles = names.filter(isTransactionLockFile).map((name) => `${CALAVERA_ROOT}/${name}`);
   for (const path of lockFiles) {
     await own("transaction-lock", path, async () => ({
-      reason: "A Calavera command that stopped left it.",
+      reason:
+        "A Calavera command holds it while it runs, and leaves it behind when something stops it.",
     }));
   }
-  await listTransientFolder(root, own, draft);
+  await listTransientFolder(root, own, draft, words);
 
   const packagesKind = await entryKind(resolve(root, PACKAGE_PATH));
   if (packagesKind === "link") {
@@ -1716,41 +1878,34 @@ async function listCalaveraFolder(root, own, draft) {
 
 /**
  * Lists `.calavera/tmp/`, which goes whole, with the apply plan and its temporary files as items of
- * their own. A folder where the plan would be is not Calavera's, and one that cannot be read may hold
- * anything, so `eject` then keeps `.calavera/tmp/` and reports it.
+ * their own. A folder where the plan would be is not Calavera's, so `.calavera/tmp/` is then kept and
+ * reported.
  *
  * @param {string} root
  * @param {(kind: EjectItemKind, path: string, describe?: () => Promise<Partial<EjectItem>>) => Promise<void>} own
  * @param {DraftPlan} draft
+ * @param {CommandWords} words
  */
-async function listTransientFolder(root, own, { reported }) {
+async function listTransientFolder(root, own, { items, reported }, { command }) {
   const planKind = await entryKind(resolve(root, APPLY_PLAN_PATH)).catch(() => undefined);
   if (planKind === "folder" || planKind === "other") {
     reported.push({
       path: TRANSIENT_ROOT,
-      reason: `${APPLY_PLAN_PATH} is not a file, and Calavera writes a file there, so eject leaves ${TRANSIENT_ROOT} and all it holds. Remove it yourself if you no longer want it.`,
+      reason: `${APPLY_PLAN_PATH} is not a file, and Calavera writes a file there, so ${command} leaves ${TRANSIENT_ROOT} and all it holds. Remove it yourself if you no longer want it.`,
     });
     return;
   }
-  try {
-    await own("transient", TRANSIENT_ROOT, async () => {
-      const foreign = await foreignTransientEntries(root);
-      return foreign.length === 0
-        ? {}
-        : {
-            edits: "cannot-detect",
-            reason: `It also holds what Calavera did not write, which goes with it: ${foreign.join(", ")}.`,
-          };
-    });
-  } catch (error) {
-    const { code } = /** @type {NodeJS.ErrnoException} */ (error);
-    if (code !== "EACCES" && code !== "EPERM") throw error;
-    reported.push({
-      path: TRANSIENT_ROOT,
-      reason: `Calavera cannot read all of ${TRANSIENT_ROOT} (${code}), so eject leaves it. Remove it yourself if you no longer want it.`,
-    });
-    return;
-  }
+  await own("transient", TRANSIENT_ROOT, async () => {
+    const foreign = await foreignTransientEntries(root);
+    return foreign.length === 0
+      ? {}
+      : {
+          edits: "cannot-detect",
+          reason: `It also holds what Calavera did not write, which goes with it: ${foreign.join(", ")}.`,
+        };
+  });
+  // A folder that stays whole keeps the plan in it.
+  if (items.some(({ path, unreadable }) => path === TRANSIENT_ROOT && unreadable)) return;
   for (const name of await namesIn(root, TRANSIENT_ROOT)) {
     const path = `${TRANSIENT_ROOT}/${name}`;
     const isPlan = path === APPLY_PLAN_PATH;
@@ -1796,6 +1951,22 @@ export async function checkedRecipePath(root, config, { folders, readRecipe }) {
       cause === undefined ? undefined : { cause },
     );
   const absolute = resolve(root, config);
+  // `resolve` reads `link/..` and a trailing slash as text, and the system does not, so the two can
+  // lead to different files. The one that was checked must be the one that goes.
+  const [asText, asGiven] = await Promise.all(
+    [absolute, isAbsolute(config) ? config : `${root}${sep}${config}`].map((path) =>
+      // `stat` first, because `realpath` on macOS ignores a slash after a file.
+      stat(path).then(
+        () => realpath(path),
+        () => undefined,
+      ),
+    ),
+  );
+  if (asText !== undefined && asText !== asGiven) {
+    throw refuse(
+      "leads somewhere else than its text says, because of a symbolic link before .. or a slash after a file",
+    );
+  }
   const kind = await entryKind(absolute);
   const isDefault = absolute === join(root, CONFIG_FILE);
   if (kind === undefined && isDefault) return undefined;
@@ -1814,7 +1985,10 @@ export async function checkedRecipePath(root, config, { folders, readRecipe }) {
   if (other !== undefined) {
     throw refuse(`lies in ${other}, another folder of this workspace; run eject there to pass it`);
   }
-  if ((await readTextEntry(root, absolute)) === undefined) throw refuse("does not name a file");
+  const entry = await readTextEntry(root, absolute).catch((error) => {
+    throw refuse(`cannot be read (${codeOf(error)})`, error);
+  });
+  if (entry === undefined) throw refuse("does not name a file");
   let recipe;
   try {
     recipe = await readRecipe(absolute);
@@ -1874,18 +2048,6 @@ async function inFolder(folders, folder, step) {
 }
 
 /**
- * Stops when another Calavera command runs in a folder of the project, or when a transaction lock
- * does not say whether one does (ADR-0033, Decision 7). It takes no lock.
- *
- * @param {string[]} folders Every folder of the project, its root last.
- */
-export async function refuseRunningCommands(folders) {
-  for (const folder of await withCalaveraFolder(folders)) {
-    await inFolder(folders, folder, () => refuseRunningCommand(folder));
-  }
-}
-
-/**
  * The folders of the project that have a pending artifact transaction.
  *
  * @param {string[]} folders
@@ -1901,14 +2063,15 @@ export async function foldersWithPendingTransaction(folders) {
 }
 
 /**
- * Whether Calavera manages a workspace: whether any of its folders holds a state, a lock, or a recipe
- * (ADR-0030, Decision 4), or a pending transaction, whose recovery can bring one of them back.
+ * Whether any folder of a workspace holds a state, a lock, or a recipe, or a pending transaction, whose
+ * recovery can bring one of them back (ADR-0033, Decision 2). It asks whether there is something to
+ * remove, not whether Calavera manages the project.
  *
  * @param {string[]} folders Every folder of the workspace.
  */
-export async function isManagedWorkspace(folders) {
+export async function holdsRecord(folders) {
   for (const folder of folders) {
-    for (const path of [STATE_PATH, LOCK_PATH, CONFIG_FILE, TRANSACTION_PATH]) {
+    for (const path of RECORD_FILES) {
       if ((await entryKind(join(folder, path))) !== undefined) return true;
     }
   }
@@ -1970,15 +2133,15 @@ export async function recoverPendingTransactions(folders) {
 
 /**
  * Lists the footprint of each folder of a project (ADR-0033). It writes nothing, recovers no pending
- * transaction, and looks for no running command, so an apply that holds the transaction lock can call
- * it for its own folder.
+ * transaction, and does not look at the transaction lock, so an apply that holds it can call it for
+ * its own folder.
  *
  * @param {string[]} folders Every folder of the project, its root last.
- * @param {{ sources: EjectSources, recipe?: { root: string, path: string } }} options `recipe` is the
+ * @param {{ sources: EjectSources, words: CommandWords, recipe?: { root: string, path: string } }} options `recipe` is the
  *   recipe that `checkedRecipePath` accepted, in the folder `root`.
  * @returns {Promise<EjectPlan[]>} One plan for each folder, in the order of `folders`.
  */
-export async function planEject(folders, { sources, recipe }) {
+export async function planEject(folders, { sources, words, recipe }) {
   /** @type {DraftPlan[]} */
   const drafts = [];
   for (const folder of folders) {
@@ -1986,22 +2149,40 @@ export async function planEject(folders, { sources, recipe }) {
     drafts.push(
       await inFolder(folders, folder, async () => {
         try {
-          return await listFolder(folder, { sources, ...named });
+          return await listFolder(folder, { sources, words, ...named });
         } catch (error) {
-          const { code } = /** @type {NodeJS.ErrnoException} */ (error);
-          if (code !== "EACCES" && code !== "EPERM") throw error;
+          if (!isAccessError(error)) throw error;
           throw Object.assign(
             new Error(
-              `eject stopped before removing anything, because it cannot read everything it would remove: ${messageOf(error)}. Fix the permission, then run eject again.`,
+              `${words.stopped}, because it cannot read everything it would remove: ${messageOf(error)}. Fix the permission, then ${words.again}.`,
               { cause: error },
             ),
-            { code },
+            { code: codeOf(error) },
           );
         }
       }),
     );
   }
-  return settleSharedFiles(drafts);
+  return settleSharedFiles(drafts, words);
+}
+
+/**
+ * Stops for the first harness file that the list could not check. `eject` cannot say that Calavera is
+ * gone while one of them may still start its MCP server (ADR-0033, Decision 8).
+ *
+ * @param {EjectPlan[]} plans One for each folder of the project, its root last.
+ */
+export function refuseProblems(plans) {
+  const folders = plans.map(({ root }) => root);
+  for (const { root, problems } of plans) {
+    const [problem] = problems;
+    if (problem === undefined) continue;
+    const name = folderName(folders, root);
+    throw new Error(
+      `${name === "" ? "" : `In ${name}: `}${EJECT_WORDS.stopped}: ${problem.reason}. ${problem.remedy}, then ${EJECT_WORDS.again}.`,
+      { cause: problem.cause },
+    );
+  }
 }
 
 /**
@@ -2072,12 +2253,13 @@ async function removeIfEmpty(path) {
  *
  * @param {string} root
  * @param {string} path
+ * @param {CommandWords} words
  */
-async function removePackageFolder(root, path) {
+async function removePackageFolder(root, path, { command, again }) {
   const staging = await entryKind(join(root, TRANSIENT_ROOT));
   if (staging === "file" || staging === "other") {
     throw new Error(
-      `${TRANSIENT_ROOT} is not a folder, and eject moves a package folder there before it deletes it. Move or delete ${TRANSIENT_ROOT}, then run eject again.`,
+      `${TRANSIENT_ROOT} is not a folder, and ${command} moves a package folder there before it deletes it. Move or delete ${TRANSIENT_ROOT}, then ${again}.`,
     );
   }
   // #1599: nothing is staged through a linked folder, which could lead outside the project.
@@ -2103,7 +2285,7 @@ export async function changedItems({ root, items }) {
   for (const { kind, path, seen } of items) {
     try {
       if ((await entryKind(resolve(root, path))) === undefined) continue;
-      if ((await seenFor(root, kind, path)) === seen) continue;
+      if ((await seenFor(root, kind, path)).seen === seen) continue;
     } catch {
       // What can no longer be read is not what the list showed.
     }
@@ -2200,12 +2382,16 @@ function lastRecordOf(items) {
 }
 
 /**
- * Removes one item. A path that leads out of the project folder by now is refused.
+ * Removes one item. A path that leads out of the project folder by now is refused, and so is an item
+ * that the list could not read all of. Only an item that was listed as a folder is removed with what it
+ * holds: `unlink` never deletes a folder that took the place of a file.
  *
  * @param {string} root
  * @param {EjectItem} item
+ * @param {CommandWords} words
  */
-async function removeItem(root, item) {
+async function removeItem(root, item, words) {
+  if (item.unreadable !== undefined) throw new Error(item.unreadable);
   if (!(await locationOf(root, item.path, item.action)).inside) {
     throw new Error(`${item.path} ${LEADS_OUT}.`);
   }
@@ -2214,11 +2400,14 @@ async function removeItem(root, item) {
     await writeFile(target, /** @type {string} */ (item.contents));
   } else if (item.kind === "empty-folder") {
     await rmdir(target);
+  } else if (!FOLDER_KINDS.has(item.kind)) {
+    await unlink(target).catch((error) => {
+      if (codeOf(error) !== "ENOENT") throw error;
+    });
   } else if (item.kind === "package-folder" && (await lstat(target)).isDirectory()) {
-    await removePackageFolder(root, item.path);
+    await removePackageFolder(root, item.path, words);
   } else {
-    // Only an item that was listed as a folder is removed with what it holds.
-    await rm(target, { recursive: FOLDER_KINDS.has(item.kind), force: true });
+    await rm(target, { recursive: true, force: true });
   }
 }
 
@@ -2233,9 +2422,11 @@ async function removeItem(root, item) {
  * failure in one folder does not stop the next.
  *
  * @param {Pick<EjectPlan, "root" | "items">} plan
+ * @param {CommandWords} words
  * @returns {Promise<EjectOutcome>}
  */
-export async function removeItems({ root, items }) {
+export async function removeItems({ root, items }, words) {
+  const runAgain = words.again.charAt(0).toUpperCase() + words.again.slice(1);
   /** @type {EjectOutcome} */
   const outcome = { removed: [], failed: [], skipped: [] };
   /** @type {Set<EjectItemKind>} The kinds whose removal failed. Every skip follows from one. */
@@ -2263,16 +2454,16 @@ export async function removeItems({ root, items }) {
     const blocker = dependsOn(item).find((kind) => failedKinds.has(kind));
     const reason =
       blocker !== undefined
-        ? `Kept, because removing the ${blocker} item it depends on failed. Run eject again once that is fixed.`
+        ? `Kept, because removing the ${blocker} item it depends on failed. ${runAgain} once that is fixed.`
         : item === lastRecord && failedKinds.size > 0
-          ? "Kept, because another item could not be removed, and the next eject needs a record of what is left. Run eject again once that is fixed."
+          ? `Kept, because another item could not be removed, and the next ${words.command} needs a record of what is left. ${runAgain} once that is fixed.`
           : undefined;
     if (reason !== undefined) {
       outcome.skipped.push({ item, reason });
       return;
     }
     try {
-      if (!(await isGone(item))) await removeItem(root, item);
+      if (!(await isGone(item))) await removeItem(root, item, words);
       outcome.removed.push(item);
     } catch (error) {
       fail(item, error);

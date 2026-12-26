@@ -71,8 +71,9 @@ function withoutIndexes(lines, indexes) {
 /**
  * @param {string} path
  * @param {string} text
+ * @param {import("./eject.js").CommandWords} words
  */
-function planMarkerLines(path, text) {
+function planMarkerLines(path, text, { command, stopped, again }) {
   const lines = text.split("\n");
   /** @type {Set<number>} */
   const goes = new Set();
@@ -83,13 +84,13 @@ function planMarkerLines(path, text) {
   /** @type {string | undefined} */
   let cacheLines;
   for (const id of markerIdsIn(text)) {
-    const found = findBlock(path, text, id, "eject");
+    const found = findBlock(path, text, id, command);
     const wholeBlock = path === GITIGNORE_PATH && id === ARTIFACT_CACHE_BLOCK;
     if ("reason" in found) {
-      if (wholeBlock) throw new Error(`eject stopped before removing anything: ${found.reason}`);
+      if (wholeBlock) throw new Error(`${stopped}: ${found.reason}`);
       const at = lines.flatMap((line, index) => (idsIn(line).includes(id) ? [index + 1] : []));
       broken.push(
-        `The markers of the Calavera block for ${id} in ${path} are changed, repeated, or incomplete, so eject cannot tell where the block ends and keeps all of it. Delete the marker on ${lineList(at)} yourself.`,
+        `The markers of the Calavera block for ${id} in ${path} are changed, repeated, or incomplete, so ${command} cannot tell where the block ends and keeps all of it. Delete the marker on ${lineList(at)} yourself.`,
       );
       continue;
     }
@@ -105,7 +106,7 @@ function planMarkerLines(path, text) {
       .findIndex((line) => idsIn(line).length > 0);
     if (other !== -1) {
       throw new Error(
-        `eject stopped before removing anything: ${path}: line ${found.startIndex + other + 2} is a marker of another block inside the Calavera block for ${id}, which eject removes whole. Move the marker out of the block, or delete it, and run eject again.`,
+        `${stopped}: ${path}: line ${found.startIndex + other + 2} is a marker of another block inside the Calavera block for ${id}, which ${command} removes whole. Move the marker out of the block, or delete it, and ${again}.`,
       );
     }
   }
@@ -118,12 +119,13 @@ function planMarkerLines(path, text) {
  * @param {string} root
  * @param {string} path
  * @param {"gitignore" | "hook-script"} kind
- * @param {{ leadsOut: () => Promise<boolean>, cacheEdit?: (lines: string) => string | undefined }} options
+ * @param {{ leadsOut: () => Promise<boolean>, words: import("./eject.js").CommandWords, cacheEdit?: (lines: string) => string | undefined }} options
  *   `cacheEdit` says why the lines of the `artifact-cache` block count as edited, or nothing when
  *   they match their record.
  * @returns {Promise<import("./eject.js").PlannedPart>}
  */
-async function planMarkerFile(root, path, kind, { leadsOut, cacheEdit }) {
+async function planMarkerFile(root, path, kind, { leadsOut, words, cacheEdit }) {
+  const { command } = words;
   const entry = await readTextEntry(root, path);
   // A link that leads nowhere, or a folder, holds no text of Calavera's.
   if (entry === undefined || markerIdsIn(entry.text).size === 0) return {};
@@ -138,7 +140,7 @@ async function planMarkerFile(root, path, kind, { leadsOut, cacheEdit }) {
       away: [
         {
           path,
-          reason: `${path} leads outside the project folder or into another Git repository, so eject leaves the Calavera markers there. Delete the markers on ${at}, and the ${ARTIFACT_CACHE_BLOCK} block if it has one, yourself.`,
+          reason: `${path} leads outside the project folder or into another Git repository, so ${command} leaves the Calavera markers there. Delete the markers on ${at}, and the ${ARTIFACT_CACHE_BLOCK} block if it has one, yourself.`,
         },
       ],
     };
@@ -149,12 +151,12 @@ async function planMarkerFile(root, path, kind, { leadsOut, cacheEdit }) {
       reported: [
         {
           path,
-          reason: `${path} is not UTF-8 text, so eject does not rewrite it. Delete the Calavera markers on ${at}, and the ${ARTIFACT_CACHE_BLOCK} block if it has one, yourself.`,
+          reason: `${path} is not UTF-8 text, so ${command} does not rewrite it. Delete the Calavera markers on ${at}, and the ${ARTIFACT_CACHE_BLOCK} block if it has one, yourself.`,
         },
       ],
     };
   }
-  const { lines, goes, stays, broken, cacheLines } = planMarkerLines(path, entry.text);
+  const { lines, goes, stays, broken, cacheLines } = planMarkerLines(path, entry.text, words);
   const reported = broken.map((reason) => ({ path, reason }));
   if (goes.size === 0) return { reported };
   const contents = withoutIndexes(lines, goes);
@@ -166,7 +168,7 @@ async function planMarkerFile(root, path, kind, { leadsOut, cacheEdit }) {
           `The lines between the markers of ${stays.join(", ")} stay, because the tooling needs them.`,
         ]
       : []),
-    ...(deletesFile ? ["Nothing else is in the file, so eject deletes it."] : []),
+    ...(deletesFile ? [`Nothing else is in the file, so ${command} deletes it.`] : []),
   ];
   return {
     items: [
@@ -192,18 +194,21 @@ async function planMarkerFile(root, path, kind, { leadsOut, cacheEdit }) {
  * Plans the marker lines in the project folder's `.gitignore` and Git hook scripts.
  *
  * @param {string} root
- * @param {{ leadsOut: (path: string) => Promise<boolean>, cacheEdit: (lines: string) => string | undefined }} options
+ * @param {{ leadsOut: (path: string) => Promise<boolean>, cacheEdit: (lines: string) => string | undefined, words: import("./eject.js").CommandWords }} options
  * @returns {Promise<import("./eject.js").PlannedPart[]>}
  */
-export async function planMarkers(root, { leadsOut, cacheEdit }) {
+export async function planMarkers(root, { leadsOut, cacheEdit, words }) {
   const parts = [
     await planMarkerFile(root, GITIGNORE_PATH, "gitignore", {
       leadsOut: () => leadsOut(GITIGNORE_PATH),
       cacheEdit,
+      words,
     }),
   ];
   for (const path of await hookScriptPaths(root)) {
-    parts.push(await planMarkerFile(root, path, "hook-script", { leadsOut: () => leadsOut(path) }));
+    parts.push(
+      await planMarkerFile(root, path, "hook-script", { leadsOut: () => leadsOut(path), words }),
+    );
   }
   return parts;
 }

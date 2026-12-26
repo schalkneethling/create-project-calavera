@@ -3029,7 +3029,8 @@ export async function recoverArtifactTransaction({ readOnly = false, root = "." 
   if (!(await fileExists(journalPath))) return null;
   if (readOnly) {
     // #611: a journal that a running command is committing needs no recovery, only time.
-    await refuseRunningCommand(root);
+    const holder = await transactionLockHolder(resolve(root, TRANSACTION_LOCK_PATH));
+    if (holder?.running) throw new Error(runningLockRefusal(holder));
     throw new Error("A pending artifact transaction requires recovery before a dry run.");
   }
   // #611: only the command that holds the lock rolls a journal back, so a journal that another
@@ -3627,17 +3628,6 @@ export async function takeOverEndedLock(lockPath, holder) {
  */
 function takeoverClaimPath(lockPath, text) {
   return `${lockPath}.${createHash("sha256").update(text).digest("hex")}.takeover`;
-}
-
-/**
- * Stops while another running command holds the transaction lock of the project at `root`, or while
- * the lock does not say which command does. It takes no lock itself (ADR-0033, Decision 7).
- *
- * @param {string} [root] The project folder.
- */
-export async function refuseRunningCommand(root = ".") {
-  const holder = await transactionLockHolder(resolve(root, TRANSACTION_LOCK_PATH));
-  if (holder?.running) throw new Error(runningLockRefusal(holder));
 }
 
 /** The names that `createFileExclusively` and `takeoverClaimPath` give the files beside the lock. */

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { EJECT_WORDS } from "../src/eject.js";
 import { hookScriptPaths, planMarkers } from "../src/eject-markers.js";
 
 /**
@@ -26,6 +27,7 @@ async function plan(files, { leadsOut = false, cacheEdit, prepare } = {}) {
   const parts = await planMarkers(root, {
     leadsOut: async () => leadsOut,
     cacheEdit: () => cacheEdit,
+    words: EJECT_WORDS,
   });
   return {
     items: parts.flatMap(({ items = [] }) => items),

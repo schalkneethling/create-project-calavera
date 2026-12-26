@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtempDisposable, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import test from "node:test";
 
 import { findProjectFolders, memberPatternsIn } from "../src/workspace-folders.js";
@@ -135,6 +135,7 @@ test("a folder in another Git repository is outside, and nothing above a reposit
           { directory: join(top, "repo/a"), reason },
           { directory: join(top, "repo/z"), reason },
         ],
+        unreadable: [],
       });
       assert.deepEqual((await projectOf(top, "repo/z")).folders, ["repo/z"]);
     },
@@ -167,7 +168,7 @@ test("a linked folder and a folder above the root are outside, with the reason",
   );
 });
 
-test("a workspace file that cannot be parsed stops the search with its path and place, without its text", async () => {
+test("a workspace file that cannot be read or parsed is returned with its path and place, without its text", async () => {
   /** @type {[string, string, RegExp][]} */
   const cases = [
     ["package.json", '{ "token": SECRET }', /line 1/],
@@ -176,18 +177,65 @@ test("a workspace file that cannot be parsed stops the search with its path and 
     ["pnpm-workspace.yaml", "packages: *SECRET\n", /YAML error of an unknown kind\.$/],
   ];
   for (const [file, text, place] of cases) {
-    await inTree({ ".": ["a"], a: null }, async (root) => {
+    await inTree({ ".": ["a"], a: ["b"], "a/b": null }, async (root) => {
       await writeFile(join(root, file), text);
-      for (const start of [".", "a"]) {
-        await assert.rejects(findProjectFolders(join(root, start)), (error) => {
-          assert.ok(error instanceof Error);
-          assert.ok(error.message.includes(join(root, file)), error.message);
-          assert.match(error.message, place);
-          assert.doesNotMatch(error.message, /SECRET/);
-          assert.ok(error.cause instanceof Error);
-          return true;
-        });
+      for (const start of [".", "a", "a/b"]) {
+        const { folders, unreadable } = await findProjectFolders(join(root, start));
+        // The search goes on without that file.
+        const expected = start === "." ? ["."] : ["a/b", "a"];
+        assert.deepEqual(
+          folders.map((folder) => relative(root, folder) || "."),
+          expected,
+        );
+        assert.equal(unreadable.length, 1);
+        const [error] = unreadable;
+        assert.ok(error instanceof Error);
+        assert.ok(error.message.includes(join(root, file)), error.message);
+        assert.match(error.message, place);
+        assert.doesNotMatch(error.message, /SECRET/);
+        assert.ok(error.cause instanceof Error);
       }
     });
   }
+});
+
+test("a folder without a package.json is a member when it holds a record, or when the caller is about to create the file", async () => {
+  await inTree({ ".": ["packages/*", "!packages/skip"], "packages/a": null }, async (root) => {
+    for (const [folder, record] of [
+      ["state", ".calavera/state.json"],
+      ["lock", ".calavera/artifacts.lock.json"],
+      ["recipe", "calavera.config.json"],
+      ["skip", "calavera.config.json"],
+      ["other", ".calavera/notes.md"],
+    ]) {
+      const path = join(
+        root,
+        "packages",
+        /** @type {string} */ (folder),
+        /** @type {string} */ (record),
+      );
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, "{}");
+    }
+    const folders = ["packages/a", "packages/lock", "packages/recipe", "packages/state", "."];
+    for (const start of folders) {
+      assert.deepEqual((await projectOf(root, start)).folders, folders, start);
+    }
+
+    assert.deepEqual((await projectOf(root, "packages/other")).folders, ["packages/other"]);
+    /** @param {string} start */
+    const withManifest = async (start) =>
+      (await findProjectFolders(join(root, start), { createsManifest: true })).folders.map(
+        (folder) => relative(root, folder) || ".",
+      );
+    assert.deepEqual(
+      await withManifest("packages/other"),
+      [...folders, "packages/other"].sort((a, b) =>
+        a === "." ? 1 : b === "." ? -1 : a < b ? -1 : 1,
+      ),
+    );
+    assert.deepEqual(await withManifest("packages/skip"), ["packages/skip"]);
+    await mkdir(join(root, "elsewhere"));
+    assert.deepEqual(await withManifest("elsewhere"), ["elsewhere"]);
+  });
 });

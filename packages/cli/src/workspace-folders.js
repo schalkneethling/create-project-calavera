@@ -7,25 +7,33 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 
 import { parse as parseYAML } from "yaml";
 
-import { firstLinkedFolder } from "./artifact-lifecycle.js";
+import {
+  LOCK_PATH,
+  STATE_PATH,
+  TRANSACTION_PATH,
+  firstLinkedFolder,
+} from "./artifact-lifecycle.js";
+import { CONFIG_FILE } from "./project-local-commands.js";
 import { findRepositoryRoot } from "./repository-root.js";
 import { isPathBelow, parseJSON } from "./utils/fs.js";
 import { isPlainObject } from "./utils/guards.js";
 
 const PNPM_WORKSPACE_FILE = "pnpm-workspace.yaml";
+/**
+ * The files whose presence means that a folder holds something of Calavera's (ADR-0033, Decision 2): the
+ * state, the lock, the recipe, and a pending transaction, whose recovery can bring one of them back.
+ */
+export const RECORD_FILES = [STATE_PATH, LOCK_PATH, CONFIG_FILE, TRANSACTION_PATH];
+/** A folder that a pattern matches is a member when it holds one of these. */
+const MEMBER_FILES = ["package.json", ...RECORD_FILES];
 
 /**
- * The `package.json` of each workspace member, relative to the workspace root `directory`.
- * Members are found as npm's `@npmcli/map-workspaces` and pnpm find them: each pattern names
- * directories holding a `package.json`; a pattern starting with an odd number of `!` excludes
- * directories, and a leading `./` or `/` is ignored. `node_modules` is never searched. Unlike npm,
- * an exclusion applies whatever its position in the list.
+ * The folders that workspace patterns include and exclude, as glob patterns relative to the workspace
+ * root.
  *
- * @param {string} directory
  * @param {string[]} patterns
- * @returns {AsyncGenerator<string>}
  */
-export async function* workspaceMemberManifests(directory, patterns) {
+function folderGlobs(patterns) {
   /** @type {string[]} */
   const included = [];
   /** @type {string[]} */
@@ -39,11 +47,54 @@ export async function* workspaceMemberManifests(directory, patterns) {
       .replace(/\/+$/, "");
     (negation.length % 2 === 1 ? excluded : included).push(cleaned);
   }
+  return { included, excluded };
+}
 
+/**
+ * The `package.json` of each workspace member, relative to the workspace root `directory`.
+ * Members are found as npm's `@npmcli/map-workspaces` and pnpm find them: each pattern names
+ * directories holding a `package.json`; a pattern starting with an odd number of `!` excludes
+ * directories, and a leading `./` or `/` is ignored. `node_modules` is never searched. Unlike npm,
+ * an exclusion applies whatever its position in the list.
+ *
+ * @param {string} directory
+ * @param {string[]} patterns
+ * @returns {AsyncGenerator<string>}
+ */
+export async function* workspaceMemberManifests(directory, patterns) {
+  const { included, excluded } = folderGlobs(patterns);
   yield* glob(
     included.map((pattern) => `${pattern}/package.json`),
     { cwd: directory, exclude: excluded },
   );
+}
+
+/**
+ * The folders that the patterns match, as absolute paths: each one that holds one of `MEMBER_FILES`,
+ * and `created` when they match it.
+ *
+ * @param {string} directory
+ * @param {string[]} patterns
+ * @param {string | undefined} created A folder that gets its `package.json` later.
+ * @returns {Promise<Set<string>>}
+ */
+async function workspaceMembers(directory, patterns, created) {
+  const { included, excluded } = folderGlobs(patterns);
+  const options = { cwd: directory, exclude: excluded };
+  /** @type {Set<string>} */
+  const members = new Set();
+  const files = included.flatMap((pattern) => MEMBER_FILES.map((file) => `${pattern}/${file}`));
+  for await (const path of glob(files, options)) {
+    const absolute = resolve(directory, path);
+    const file = MEMBER_FILES.find((name) => absolute.endsWith(join(sep, name)));
+    if (file !== undefined) members.add(absolute.slice(0, -join(sep, file).length));
+  }
+  if (created !== undefined && isPathBelow(directory, created)) {
+    for await (const path of glob(included, options)) {
+      if (resolve(directory, path) === created) members.add(created);
+    }
+  }
+  return members;
 }
 
 /**
@@ -59,9 +110,12 @@ export function memberPatternsIn(listed) {
   return patterns.length > 0 ? patterns : undefined;
 }
 
+/** A workspace file that exists and cannot be read or parsed. */
+class WorkspaceFileError extends Error {}
+
 /**
- * The parsed text of a workspace file, or undefined when there is none. A file that exists and
- * cannot be read or parsed stops the search, because the folders of the project are then unknown.
+ * The parsed text of a workspace file, or undefined when there is none. Throws a `WorkspaceFileError`
+ * for a file that exists and cannot be read or parsed.
  *
  * @param {string} path
  * @param {(text: string) => unknown} parse
@@ -73,7 +127,7 @@ async function readWorkspaceFile(path, parse) {
   } catch (error) {
     const { code, message } = /** @type {NodeJS.ErrnoException} */ (error);
     if (code === "ENOENT") return undefined;
-    throw new Error(
+    throw new WorkspaceFileError(
       `Calavera cannot tell which folders belong to this workspace, because ${path} cannot be read or parsed: ${message}`,
       { cause: error },
     );
@@ -141,17 +195,25 @@ async function outsideReason(root, member) {
  * @property {string[]} folders Every folder, in the order of their paths, with `root` last.
  * @property {{ directory: string, reason: string }[]} outside The folders a workspace root of the
  *   project lists that are not part of it, each with the reason.
+ * @property {Error[]} unreadable The workspace files that exist and cannot be read or parsed, each with
+ *   its path in the message. The folders they list are missing here, so the caller decides whether it
+ *   can go on.
  */
 
 /**
  * Finds the folders of the project that `directory` belongs to. A folder is a member of a root only
  * when it lies below that root, no symbolic link leads to it, and both are in the same Git
- * repository.
+ * repository, and when it holds a `package.json` or a record of Calavera's.
  *
  * @param {string} directory
+ * @param {{ createsManifest?: boolean }} [options] `createsManifest` when the caller is about to create
+ *   the `package.json` of `directory`, which can make it a member.
  * @returns {Promise<ProjectFolders>}
  */
-export async function findProjectFolders(directory) {
+export async function findProjectFolders(directory, { createsManifest = false } = {}) {
+  const start = await realpath(directory);
+  /** @type {Error[]} */
+  const unreadable = [];
   /** @type {Map<string, Promise<Set<string>>>} The members of each folder read so far. */
   const read = new Map();
   /** @type {Map<string, Map<string, string>>} For each root, the folders it lists that are outside. */
@@ -163,13 +225,16 @@ export async function findProjectFolders(directory) {
     const members = (async () => {
       /** @type {Set<string>} */
       const found = new Set();
-      const patterns = await memberPatterns(root);
+      const patterns = await memberPatterns(root).catch((error) => {
+        if (!(error instanceof WorkspaceFileError)) throw error;
+        unreadable.push(error);
+      });
       if (!patterns) return found;
       /** @type {Map<string, string>} */
       const outside = new Map();
       rejected.set(root, outside);
-      for await (const manifest of workspaceMemberManifests(root, patterns)) {
-        const member = resolve(root, dirname(manifest));
+      const created = createsManifest ? start : undefined;
+      for (const member of await workspaceMembers(root, patterns, created)) {
         const real = await realpath(member);
         const reason = await outsideReason(root, member);
         if (reason === undefined) found.add(real);
@@ -181,7 +246,6 @@ export async function findProjectFolders(directory) {
     return members;
   };
 
-  const start = await realpath(directory);
   const folders = new Set([start]);
   // A Set visits what is added while the loop runs, so this follows the relation to its end.
   for (const folder of folders) {
@@ -205,5 +269,6 @@ export async function findProjectFolders(directory) {
       .filter(([folder]) => !folders.has(folder))
       .sort(([a], [b]) => byPath(a, b))
       .map(([folder, reason]) => ({ directory: folder, reason })),
+    unreadable,
   };
 }

@@ -7,8 +7,10 @@ import { realpath } from "node:fs/promises";
 
 import {
   assertUnchanged,
+  EJECT_WORDS,
   planEject as planFolders,
   recoverPendingTransactions,
+  refuseProblems,
   removeItems,
 } from "../src/eject.js";
 
@@ -20,6 +22,7 @@ export async function planEject({ guidance, loadFormatter, dryRun, recipe }) {
   const root = await realpath(process.cwd());
   const recovered = dryRun ? new Map() : await recoverPendingTransactions([root]);
   const [plan] = await planFolders([root], {
+    words: EJECT_WORDS,
     sources: {
       mcpLaunchCommands: guidance.mcpLaunchCommands,
       guidanceTexts: async () => guidance,
@@ -28,6 +31,7 @@ export async function planEject({ guidance, loadFormatter, dryRun, recipe }) {
     ...(recipe === undefined ? {} : { recipe: { root, path: recipe } }),
   });
   if (plan === undefined) throw new Error("planEject returns one plan for each folder");
+  refuseProblems([plan]);
   const rolledBackTransaction = recovered.get(root);
   return { ...plan, ...(rolledBackTransaction ? { rolledBackTransaction } : {}) };
 }
@@ -35,8 +39,8 @@ export async function planEject({ guidance, loadFormatter, dryRun, recipe }) {
 /** @param {import("../src/eject.js").EjectItem[]} items */
 export async function executeEject(items) {
   const root = await realpath(process.cwd());
-  await assertUnchanged([{ root, items, reported: [], kept: [], keptRecords: [] }]);
-  return removeItems({ root, items });
+  await assertUnchanged([{ root, items, reported: [], kept: [], keptRecords: [], problems: [] }]);
+  return removeItems({ root, items }, EJECT_WORDS);
 }
 
 /**

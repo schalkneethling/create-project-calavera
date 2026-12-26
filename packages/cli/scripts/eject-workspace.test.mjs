@@ -2,7 +2,7 @@
 // Issue #1602, ADR-0033: `eject` is final and covers the whole workspace. These tests cover what the
 // command does across folders: which folders belong to the project (Decision 2), what it never
 // touches (Decision 3), the check before removal in every folder (Decision 4), the last record of
-// each folder (Decision 5), the marker lines (Decision 6), and a running command (Decision 7).
+// each folder (Decision 5), the marker lines (Decision 6), and the transaction lock (Decision 7).
 // `eject-command.test.mjs` covers the command in a project of one folder.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -20,7 +20,6 @@ import fsPromises, {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { readlinkSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -28,7 +27,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { CODE_RABBIT_CONFIG_FIRST_LINE } from "../src/ai/artifacts.js";
-import { removeItems, STEP_ORDER } from "../src/eject.js";
+import { EJECT_WORDS, removeItems, STEP_ORDER } from "../src/eject.js";
 import { planGitignoreBlocks } from "../src/ignore-lines.js";
 import { planViteHookBlock } from "../src/ai/vite-hook-blocks.js";
 import { agentBootstrap, ejectProject, parseArgs } from "../src/index.js";
@@ -193,7 +192,7 @@ test("the list says what .calavera holds, and names what Calavera did not write 
         "transaction-lock",
         LOCK_LEFTOVER,
         "not-checked",
-        "A Calavera command that stopped left it.",
+        "A Calavera command holds it while it runs, and leaves it behind when something stops it.",
       ],
       [
         "transient",
@@ -425,6 +424,201 @@ test("a footprint that arrives in any folder while the prompt waits stops the ru
   }
 });
 
+// ---- Decision 4: what eject cannot read ----
+
+const needsModes = {
+  skip: process.platform === "win32" || process.getuid?.() === 0 ? "needs POSIX modes" : false,
+};
+
+/**
+ * An entry of each kind that is Calavera's by its path. For a folder, `hidden` is a folder inside it
+ * that nobody can read.
+ *
+ * @type {{ path: string, hidden?: string }[]}
+ */
+const UNREADABLE = [
+  { path: ".calavera/tmp", hidden: ".calavera/tmp" },
+  { path: ".calavera/tmp", hidden: ".calavera/tmp/private" },
+  { path: ".calavera/.staging", hidden: ".calavera/.staging/private" },
+  { path: ".calavera/.transactions", hidden: ".calavera/.transactions/private" },
+  { path: ".calavera/cache", hidden: ".calavera/cache/private" },
+  { path: PACKAGE_FOLDER, hidden: `${PACKAGE_FOLDER}/private` },
+  { path: ".agents/skills/calavera", hidden: ".agents/skills/calavera/private" },
+  { path: ".calavera/state.json" },
+  { path: ".calavera/artifacts.lock.json" },
+  { path: "calavera.config.json" },
+  { path: "CALAVERA.md" },
+  { path: "AGENTS.calavera.md" },
+  { path: ".agents/calavera/mcp.md" },
+];
+
+/** A workspace whose member has every item, and whose root and other member have a few. */
+async function workspaceWithFullMember() {
+  await mkdir("packages/app", { recursive: true });
+  process.chdir("packages/app");
+  await fullFootprint();
+  process.chdir("../..");
+  await manifest(".", ["packages/*"]);
+  await manifest("packages/app");
+  await manifest("packages/lib");
+  await smallFootprint(".");
+  await smallFootprint("packages/lib");
+}
+
+for (const { path, hidden } of UNREADABLE) {
+  test(
+    `eject keeps ${path} when it cannot read ${hidden ?? "it"}, removes the rest, and a second run finishes`,
+    needsModes,
+    async () => {
+      await inWorkspace(async (root) => {
+        await workspaceWithFullMember();
+        const locked = join(root, "packages/app", hidden ?? path);
+        if (hidden !== undefined) await write(join(locked, "mine.md"), "mine\n");
+        const restored = hidden === undefined ? 0o644 : 0o755;
+        await chmod(locked, 0o000);
+        /** @type {EjectResult} */
+        let result;
+        try {
+          const dryRun = await eject(root, ["--dry-run"]);
+          const listedItem = dryRun.folders
+            .find(({ directory }) => directory === "packages/app")
+            ?.items.find((item) => item.path === path);
+          assert.equal(listedItem?.edits, "cannot-detect");
+          assert.match(
+            listedItem?.reason ?? "",
+            /^Calavera could not .* \(EACCES.*edits cannot be/,
+          );
+          assert.match(
+            listedItem?.note ?? "",
+            /^eject leaves it unless you make it readable first/,
+          );
+          result = await eject(root);
+        } finally {
+          await chmod(locked, restored);
+        }
+        assert.equal(result.status, "failed");
+        assert.match(result.message, /run eject again from any folder of the workspace/);
+        const outcomes = Object.fromEntries(
+          result.folders.map(({ directory, items }) => [
+            directory,
+            items.filter(({ outcome }) => outcome !== "removed"),
+          ]),
+        );
+        assert.deepEqual([outcomes["."], outcomes["packages/lib"]], [[], []]);
+        const kept = outcomes["packages/app"] ?? [];
+        const failed = kept.filter(({ outcome }) => outcome === "failed");
+        assert.ok(
+          failed.some((item) => item.path === path),
+          JSON.stringify(kept),
+        );
+        const { error } = failed.find((item) => item.path === path) ?? {};
+        assert.equal(
+          error,
+          `Calavera cannot read all of ${path} (EACCES), so eject leaves it. Make it readable, with everything in it, or remove it yourself.`,
+        );
+        // Only what depends on the entry stays with it, and the last record of its folder.
+        const expected = new Set([path, ".calavera/state.json"]);
+        if (path === ".calavera/cache") expected.add(".gitignore");
+        if (path === PACKAGE_FOLDER) expected.add(".calavera/artifacts.lock.json");
+        // Package folders are staged in this one.
+        if (hidden === ".calavera/tmp") {
+          expected.add(PACKAGE_FOLDER).add(".calavera/artifacts.lock.json");
+        }
+        assert.deepEqual(kept.map((item) => item.path).toSorted(), [...expected].toSorted());
+        if (hidden !== undefined) {
+          assert.equal(await readFile(join(locked, "mine.md"), "utf8"), "mine\n");
+        }
+
+        const second = await eject(join(root, "packages/lib"));
+        assert.equal(second.status, "ejected");
+        assert.deepEqual(Object.keys(listed(second)), ["packages/app"]);
+        assert.equal((await eject(root)).status, "nothing-to-do");
+      });
+    },
+  );
+}
+
+for (const [label, before, after] of /** @type {const} */ ([
+  ["becomes unreadable", 0o755, 0o000],
+  ["becomes readable", 0o000, 0o755],
+])) {
+  for (const path of [".calavera/tmp", ".calavera/cache", ".agents/skills/calavera"]) {
+    test(`a folder in ${path} that ${label} after the list stops the run`, needsModes, async () => {
+      await inWorkspace(async (root) => {
+        await workspaceWithFullMember();
+        const locked = join(root, "packages/app", path, "private");
+        await write(join(locked, "mine.md"), "mine\n");
+        const unchanged = await snapshotDirectory(".");
+        await chmod(locked, before);
+        try {
+          await assert.rejects(
+            approve(root, () => chmod(locked, after)),
+            (/** @type {Error} */ error) =>
+              error.message.includes(`because packages/app/${path} changed since eject listed`),
+          );
+        } finally {
+          await chmod(locked, 0o755);
+        }
+        assert.deepEqual(await snapshotDirectory("."), unchanged);
+      });
+    });
+  }
+}
+
+test("an entry that disappears while eject reads it is listed as it is then", async (t) => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await smallFootprint(".");
+    const gone = join(root, ".calavera/tmp/eject-abc123/package/payload");
+    await write(join(gone, "file"), "x\n");
+    const original = fsPromises.readdir;
+    let reads = 0;
+    const mock = t.mock.method(fsPromises, "readdir", async (/** @type {any[]} */ ...args) => {
+      if (resolve(String(args[0])) === gone) {
+        reads += 1;
+        // Another process deletes the folder between two reads.
+        await rm(gone, { recursive: true });
+      }
+      return /** @type {Function} */ (original)(...args);
+    });
+    syncBuiltinESMExports();
+    /** @type {EjectResult} */
+    let result;
+    try {
+      result = await eject(root, ["--dry-run"]);
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(reads, 1);
+    assert.deepEqual(listed(result), { ".": [...SMALL_PATHS, ".calavera/tmp"].toSorted() });
+  });
+});
+
+test("a file listed as one file is never removed as a folder that takes its place", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await smallFootprint(".");
+    const items = ["state", "recipe", "calavera-guidance"].map((kind) => ({
+      kind: /** @type {import("../src/eject.js").EjectItemKind} */ (kind),
+      path:
+        { state: ".calavera/state.json", recipe: "calavera.config.json" }[kind] ?? "CALAVERA.md",
+      action: /** @type {const} */ ("delete"),
+      edits: /** @type {const} */ ("not-checked"),
+      seen: "",
+    }));
+    for (const { path } of items) {
+      await rm(path);
+      await write(join(path, "mine.md"), "mine\n");
+    }
+    const outcome = await removeItems({ root, items }, EJECT_WORDS);
+    assert.deepEqual(outcome.removed, []);
+    for (const { path } of items) {
+      assert.equal(await readFile(join(path, "mine.md"), "utf8"), "mine\n");
+    }
+  });
+});
+
 // ---- Decision 2: which folders belong to the project ----
 
 /** The workspace of ADR-0033, Decision 2, with a footprint in every folder. */
@@ -526,6 +720,23 @@ test("a workspace that Calavera does not manage is ignored, and the folder eject
     const managed = await eject(join(root, "packages/app"));
     assert.deepEqual(listed(managed), {
       "packages/lib": ["CALAVERA.md", "calavera.config.json"],
+      ".": ["CALAVERA.md"],
+    });
+  });
+});
+
+test("a member folder without a package.json is covered when it holds a record of Calavera's", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".", ["packages/*"]);
+    await smallFootprint(".");
+    await smallFootprint("packages/bare");
+    // Without a record, a folder that a pattern matches is only a folder.
+    await writeFile("packages/notes.md", "mine\n");
+    await write("packages/plain/CALAVERA.md", "# Mine\n");
+    const fromRoot = listed(await eject(root, ["--dry-run"]));
+    assert.deepEqual(fromRoot, { "packages/bare": SMALL_PATHS, ".": SMALL_PATHS });
+    assert.deepEqual(listed(await eject(join(root, "packages/bare"), ["--dry-run"])), fromRoot);
+    assert.deepEqual(listed(await eject(join(root, "packages/plain"), ["--dry-run"])), {
       ".": ["CALAVERA.md"],
     });
   });
@@ -710,10 +921,10 @@ test("a parent folder that becomes a link out of the project after the check is 
     const before = await snapshotDirectory(outside);
 
     // The check would stop here, so this calls what runs after it.
-    const outcome = await removeItems({
-      root,
-      items: items.map((item) => ({ ...item, seen: "" })),
-    });
+    const outcome = await removeItems(
+      { root, items: items.map((item) => ({ ...item, seen: "" })) },
+      EJECT_WORDS,
+    );
     assert.deepEqual(
       outcome.failed.map(({ item }) => item.path),
       [".agents/skills/calavera"],
@@ -842,7 +1053,7 @@ test("a folder in place of the state is kept, and the run fails because the proj
       assert.equal(result.status, "failed");
       assert.match(
         result.message,
-        /eject keeps packages\/app\/\.calavera\/state\.json, for the reason below, so Calavera still manages the project/,
+        /eject keeps packages\/app\/\.calavera\/state\.json, for the reason below, so a part of Calavera stays in the project/,
       );
       assert.equal(await readFile("packages/app/.calavera/state.json/mine.md", "utf8"), "mine\n");
     },
@@ -948,10 +1159,10 @@ test("a failure in one folder keeps the last record of that folder only, and a s
   await inWorkspace(async (root) => {
     await nestedWorkspace();
     const blocked = join(root, "packages/app/CALAVERA.md");
-    const original = fsPromises.rm;
+    const original = fsPromises.unlink;
     const mock = t.mock.method(
       fsPromises,
-      "rm",
+      "unlink",
       async (/** @type {Parameters<typeof original>} */ ...args) => {
         if (resolve(String(args[0])) === blocked) throw new Error("the disk refused");
         return original(...args);
@@ -1012,54 +1223,20 @@ test("a linked .calavera goes last, and stays when another removal fails", async
   });
 });
 
-// ---- Decision 7: a running command ----
+// ---- Decision 7: the transaction lock ----
 
-/** The lock of a command that runs: the process that started this test file. */
-function runningLock() {
-  /** @type {string | null} Only Linux has it. */
-  let pidNamespace = null;
-  try {
-    pidNamespace = readlinkSync("/proc/self/ns/pid");
-  } catch {
-    // Not Linux.
-  }
-  return `${JSON.stringify({
-    pid: process.ppid,
-    hostname: hostname(),
-    platform: process.platform,
-    pidNamespace,
-    startedAt: new Date().toISOString(),
-  })}\n`;
-}
-
-test("a command that runs in another folder stops eject before the list", async () => {
+test("eject lists and removes the lock of a command that still runs, and does not wait for it", async () => {
   await inWorkspace(async (root) => {
     await nestedWorkspace();
-    await write(join("packages/app", LOCK_FILE), runningLock());
-    const before = await snapshotDirectory(".");
-    for (const args of [["--yes"], ["--dry-run"], []]) {
-      await assert.rejects(
-        eject(join(root, "packages/lib"), args),
-        /^Error: In packages\/app: Another Calavera command, process \d+/,
-      );
-    }
-    assert.deepEqual(await snapshotDirectory("."), before);
-  });
-});
-
-test("a command that starts in another folder while the prompt waits stops eject after approval", async () => {
-  await inWorkspace(async (root) => {
-    await nestedWorkspace();
-    /** @type {Record<string, string>} */
-    let before = {};
-    await assert.rejects(
-      approve(root, async () => {
-        await write(join("packages/app", LOCK_FILE), runningLock());
-        before = await snapshotDirectory(".");
-      }),
-      /In packages\/app: Another Calavera command, process \d+/,
-    );
-    assert.deepEqual(await snapshotDirectory("."), before);
+    const lock = join("packages/app", LOCK_FILE);
+    // The process that started this test file runs, so its lock is not a leftover.
+    const running = { pid: process.ppid, hostname: hostname(), platform: process.platform };
+    await write(lock, `${JSON.stringify({ ...running, startedAt: new Date().toISOString() })}\n`);
+    const dryRun = await eject(join(root, "packages/lib"), ["--dry-run"]);
+    const app = dryRun.folders.find(({ directory }) => directory === "packages/app");
+    assert.equal(app?.items.find(({ path }) => path === LOCK_FILE)?.kind, "transaction-lock");
+    assert.equal((await eject(join(root, "packages/lib"))).status, "ejected");
+    assert.equal(Object.hasOwn(await snapshotDirectory("."), lock), false);
   });
 });
 

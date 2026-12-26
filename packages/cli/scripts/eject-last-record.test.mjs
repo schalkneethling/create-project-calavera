@@ -180,14 +180,16 @@ const phase = async () => (await deriveProjectPhase({ config: RECIPE })).phase;
  */
 async function whileRefusing(t, path, callback) {
   const refused = resolve(path);
-  const mocks = /** @type {const} */ (["rm", "rmdir", "rename", "writeFile"]).map((name) => {
-    const original = /** @type {Function} */ (fsPromises[name]);
-    return t.mock.method(fsPromises, name, (/** @type {any[]} */ ...args) =>
-      resolve(String(args[0])) === refused
-        ? Promise.reject(Object.assign(new Error(`EACCES: refused, ${name}`), { code: "EACCES" }))
-        : original(...args),
-    );
-  });
+  const mocks = /** @type {const} */ (["rm", "unlink", "rmdir", "rename", "writeFile"]).map(
+    (name) => {
+      const original = /** @type {Function} */ (fsPromises[name]);
+      return t.mock.method(fsPromises, name, (/** @type {any[]} */ ...args) =>
+        resolve(String(args[0])) === refused
+          ? Promise.reject(Object.assign(new Error(`EACCES: refused, ${name}`), { code: "EACCES" }))
+          : original(...args),
+      );
+    },
+  );
   syncBuiltinESMExports();
   try {
     return await callback();
