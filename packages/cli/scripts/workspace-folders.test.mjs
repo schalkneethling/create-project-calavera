@@ -245,6 +245,27 @@ test("a folder without a package.json is a member when it holds a record, or whe
       await withManifest("packages/other"),
       ignoresCase ? ["packages/other", "."] : ["packages/other"],
     );
+    // Links that a pattern matches: one that leads nowhere, and one that leads to the folder.
+    await symlink("gone", join(root, "packages/broken"));
+    await symlink("other", join(root, "packages/alias"));
+    for (const [pattern, expected] of /** @type {const} */ ([
+      [
+        "packages/*",
+        [
+          "packages/a",
+          "packages/lock",
+          "packages/other",
+          "packages/recipe",
+          "packages/skip",
+          "packages/state",
+          ".",
+        ],
+      ],
+      ["packages/alias", ["packages/other"]],
+    ])) {
+      await writeFile(join(root, "package.json"), JSON.stringify({ workspaces: [pattern] }));
+      assert.deepEqual(await withManifest("packages/other"), expected);
+    }
     await mkdir(join(root, "elsewhere"));
     assert.deepEqual(await withManifest("elsewhere"), ["elsewhere"]);
   });

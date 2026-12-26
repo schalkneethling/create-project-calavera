@@ -8265,25 +8265,29 @@ export async function ejectProject(options, runtime = {}) {
   const refuse = !options.dryRun && !options.assumeYes && !interactive;
   assertEjectConfig(options.config);
   const start = await realpath(process.cwd());
-  const findWorkspace = async () => {
-    const found = await findProjectFolders(start);
-    const [cause] = found.unreadable;
-    if (cause === undefined) return found;
-    // Without that file, `eject` cannot know which folders belong to the project.
-    throw new Error(
-      `${EJECT_WORDS.stopped}. ${cause.message.replace(/\.$/, "")}. Repair the file, then ${EJECT_WORDS.again}.`,
-      { cause },
-    );
+  /** The folders that this run covers, and the recipe that `--config` adds. */
+  const findCovered = async () => {
+    const workspace = await findProjectFolders(start);
+    const [cause] = workspace.unreadable;
+    if (cause !== undefined) {
+      // Without that file, `eject` cannot know which folders belong to the project.
+      throw new Error(
+        `${EJECT_WORDS.stopped}. ${cause.message.replace(/\.$/, "")}. Repair the file, then ${EJECT_WORDS.again}.`,
+        { cause },
+      );
+    }
+    const recipePath = await checkedRecipePath(start, options.config, {
+      folders: workspace.folders,
+      readRecipe,
+    });
+    // ADR-0033, Decision 2: a workspace without a record of Calavera's is ignored.
+    const hasFootprint = recipePath !== undefined || (await holdsRecord(workspace.folders));
+    const covered = hasFootprint
+      ? workspace
+      : { ...workspace, root: start, folders: [start], outside: [] };
+    return { workspace, recipePath, ...covered };
   };
-  const workspace = await findWorkspace();
-  const checkRecipe = () =>
-    checkedRecipePath(start, options.config, { folders: workspace.folders, readRecipe });
-  const recipePath = await checkRecipe();
-  // ADR-0033, Decision 2: a workspace without a record of Calavera's is ignored.
-  const hasFootprint = recipePath !== undefined || (await holdsRecord(workspace.folders));
-  const { root, folders, outside } = hasFootprint
-    ? workspace
-    : { ...workspace, root: start, folders: [start], outside: [] };
+  const { workspace, recipePath, root, folders, outside } = await findCovered();
   // Read before anything is removed, so no failure here can hide what the run removed.
   const elsewhere = await ejectFootprintElsewhere({ ...workspace, root, outside });
 
@@ -8365,9 +8369,11 @@ export async function ejectProject(options, runtime = {}) {
       });
     }
   };
+  let coveredAtList = folders;
   await afterRollback(async () => {
-    // The rollback can put something else where the recipe was.
-    if (recovered.size > 0) await checkRecipe();
+    // The rollback can put something else where the recipe was, and it removes a journal, which can be
+    // all that made a folder a member. That folder stays on the list.
+    if (recovered.size > 0) coveredAtList = (await findCovered()).folders;
     plans = await list();
     refuseProblems(plans);
   });
@@ -8433,7 +8439,7 @@ export async function ejectProject(options, runtime = {}) {
   // These checks cover every folder before anything goes in any of them.
   await afterRollback(async () => {
     await assertUnchanged(plans);
-    if (!isDeepStrictEqual((await findWorkspace()).folders, workspace.folders)) {
+    if (!isDeepStrictEqual((await findCovered()).folders, coveredAtList)) {
       throw new Error(
         `${EJECT_WORDS.stopped}, because the folders of the workspace changed since eject listed what it would remove. Run eject again to see the new list.`,
       );

@@ -15,7 +15,7 @@ import {
 } from "./artifact-lifecycle.js";
 import { CONFIG_FILE } from "./project-local-commands.js";
 import { findRepositoryRoot } from "./repository-root.js";
-import { isPathBelow, parseJSON } from "./utils/fs.js";
+import { JSONParseError, isPathBelow, parseJSON } from "./utils/fs.js";
 import { isPlainObject } from "./utils/guards.js";
 
 const PNPM_WORKSPACE_FILE = "pnpm-workspace.yaml";
@@ -92,8 +92,8 @@ async function workspaceMembers(directory, patterns, created) {
   if (created !== undefined && isPathBelow(directory, created)) {
     for await (const path of glob(included, options)) {
       // The real path, because a file system that ignores case matches other spellings too.
-      const match = await realpath(resolve(directory, path));
-      if (match === created) members.add(created);
+      const match = resolve(directory, path);
+      if ((await realpath(match).catch(() => undefined)) === created) members.add(match);
     }
   }
   return members;
@@ -129,8 +129,10 @@ async function readWorkspaceFile(path, parse) {
   } catch (error) {
     const { code, message } = /** @type {NodeJS.ErrnoException} */ (error);
     if (code === "ENOENT") return undefined;
+    // The JSON error names the path again and ends with a remedy, which the caller gives.
+    const problem = error instanceof JSONParseError ? error.problem : message;
     throw new WorkspaceFileError(
-      `Calavera cannot tell which folders belong to this workspace, because ${path} cannot be read or parsed: ${message}`,
+      `Calavera cannot tell which folders belong to this workspace, because ${path} cannot be read or parsed: ${problem}`,
       { cause: error },
     );
   }

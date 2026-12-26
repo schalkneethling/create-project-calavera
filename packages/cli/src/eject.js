@@ -1872,10 +1872,8 @@ async function listCalaveraFolder(root, own, draft, words) {
         if (!isAccessError(error)) throw error;
         items.push(unreadableItem("package-folder", path, error, words));
       });
-    /** @param {string} id */
-    const listPackage = async (id) => {
-      const idPath = `${PACKAGE_PATH}/${id}`;
-      const idKind = await entryKind(resolve(root, idPath));
+    /** @param {string} idPath @param {string} id @param {Awaited<ReturnType<typeof entryKind>>} idKind */
+    const listPackage = async (idPath, id, idKind) => {
       const versions = await namesIn(root, idPath);
       if (idKind !== "folder") await own("package-folder", idPath);
       else if (versions.length === 0) await listEmptyFolder(root, idPath, items);
@@ -1896,7 +1894,14 @@ async function listCalaveraFolder(root, own, draft, words) {
     await listOrKeep(PACKAGE_PATH, async () => {
       const ids = await namesIn(root, PACKAGE_PATH);
       if (ids.length === 0) await listEmptyFolder(root, PACKAGE_PATH, items);
-      for (const id of ids) await listOrKeep(`${PACKAGE_PATH}/${id}`, () => listPackage(id));
+      // First every kind, so a folder that can be listed and not entered is one item.
+      const kinds = await Promise.all(
+        ids.map((id) => entryKind(resolve(root, `${PACKAGE_PATH}/${id}`))),
+      );
+      for (const [index, id] of ids.entries()) {
+        const idPath = `${PACKAGE_PATH}/${id}`;
+        await listOrKeep(idPath, () => listPackage(idPath, id, kinds[index]));
+      }
     });
   } else if (packagesKind !== undefined) {
     draft.kept.push(PACKAGE_PATH);
@@ -2529,8 +2534,8 @@ export async function removeItems({ root, items }, words) {
   );
   /** @param {string} folder */
   const removeEmptied = async (folder) => {
-    // A folder without an item in it was not emptied by this run.
-    if (!items.some(({ path }) => isPathInside(folder, path))) return;
+    // A folder without an item in it was not emptied by this run, and a listed one is an item itself.
+    if (!items.some(({ path }) => path !== folder && isPathInside(folder, path))) return;
     try {
       if ((await locationOf(root, folder, "delete")).inside)
         await removeIfEmpty(join(root, folder));
@@ -2540,7 +2545,7 @@ export async function removeItems({ root, items }, words) {
     }
   };
   // Before the last record, which stays when one of them does, so the next run finds the folder.
-  for (const folder of [...idFolders, PACKAGE_PATH, STAGING_ROOT, MCP_NOTES_ROOT]) {
+  for (const folder of [...idFolders, PACKAGE_PATH, MCP_NOTES_ROOT]) {
     await removeEmptied(folder);
   }
   if (lastRecord !== undefined) await remove(lastRecord);

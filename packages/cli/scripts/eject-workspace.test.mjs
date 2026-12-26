@@ -875,6 +875,82 @@ test("a workspace folder that arrives while the prompt waits stops the run", asy
   });
 });
 
+test("a record that arrives in a member while the prompt waits stops a run in one folder", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".", ["packages/*"]);
+    await manifest("packages/app");
+    // Without a record in the workspace, the run covers only the folder it starts in.
+    await write("CALAVERA.md", "# Edited\n");
+    assert.deepEqual(listed(await eject(root, ["--dry-run"])), { ".": ["CALAVERA.md"] });
+    await assert.rejects(
+      approve(root, () => smallFootprint("packages/app")),
+      /because the folders of the workspace changed since eject listed/,
+    );
+    assert.equal(await readFile("CALAVERA.md", "utf8"), "# Edited\n");
+  });
+});
+
+test("a member that only a pending transaction makes one stays in the run that rolls it back", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".", ["packages/*"]);
+    await smallFootprint(".");
+    const folder = join(root, "packages/bare/.calavera");
+    await mkdir(join(folder, ".transactions/t1"), { recursive: true });
+    await write(
+      join(folder, "artifact-transaction.json"),
+      `${JSON.stringify({ schemaVersion: 1, transactionRoot: join(folder, ".transactions/t1"), operations: [] })}\n`,
+    );
+    assert.equal((await eject(root)).status, "ejected");
+    await assert.rejects(fsPromises.lstat(folder), { code: "ENOENT" });
+  });
+});
+
+for (const mode of [0o444, 0o600]) {
+  test(
+    `a packages folder with mode ${mode.toString(8)}, which can be listed and not entered, is kept`,
+    needsModes,
+    async () => {
+      await inWorkspace(async (root) => {
+        await manifest(".", ["packages/*"]);
+        await manifest("packages/app");
+        await smallFootprint("packages/app");
+        await smallFootprint(".");
+        const folder = "packages/app/.calavera/packages";
+        await write(join(folder, "skill-x/1.0.0/package.json"), "{}\n");
+        await chmod(folder, mode);
+        /** @type {EjectResult} */
+        let result;
+        try {
+          result = await eject(root);
+        } finally {
+          await chmod(folder, 0o755);
+        }
+        const kept = result.folders.flatMap(({ items }) =>
+          items.filter(({ outcome }) => outcome !== "removed").map(({ path }) => path),
+        );
+        assert.deepEqual(kept.toSorted(), [".calavera/packages", ".calavera/state.json"]);
+        assert.equal((await eject(root)).status, "ejected");
+      });
+    },
+  );
+}
+
+test("an empty folder that cannot be removed is counted once", needsModes, async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await smallFootprint(".");
+    await mkdir(".agents/calavera", { recursive: true });
+    await chmod(".agents", 0o555);
+    try {
+      const { message, folders } = await eject(root);
+      assert.match(message, / 2 items could not be removed/);
+      assert.equal(folders[0]?.items.filter(({ outcome }) => outcome === "failed").length, 1);
+    } finally {
+      await chmod(".agents", 0o755);
+    }
+  });
+});
+
 test("a workspace file eject cannot use stops it with a remedy", async () => {
   await inWorkspace(async (root) => {
     await manifest(".");
@@ -888,6 +964,16 @@ test("a workspace file eject cannot use stops it with a remedy", async () => {
       return true;
     });
     assert.deepEqual(await snapshotDirectory("."), before);
+
+    // One remedy, although the JSON parser gives one of its own.
+    await rm("pnpm-workspace.yaml");
+    await writeFile("package.json", "{ bad");
+    await assert.rejects(eject(root), (/** @type {Error} */ error) => {
+      assert.match(error.message, /line 1, column \d+\. Repair the file, then run eject again\.$/);
+      assert.equal(error.message.split("package.json").length, 2);
+      assert.doesNotMatch(error.message, /run the command again/);
+      return true;
+    });
   });
 });
 
