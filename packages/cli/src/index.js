@@ -4234,9 +4234,10 @@ async function applyRecipeHere(
 
   // ADR-0015, Decision 5: the wiring of every selected skill is planned before anything is
   // written. Wiring that rewrites a JSON file uses the same formatter as the managed files.
-  /** @param {Map<string, string>} sources */
-  const planWiring = (sources) =>
+  /** @param {Map<string, string>} sources @param {string} [stopped] */
+  const planWiring = (sources, stopped) =>
     planArtifactWiring({
+      stopped,
       recipe,
       artifacts: resolveAiArtifacts(recipe, sources)
         .filter(({ type }) => type === "skill")
@@ -4298,12 +4299,15 @@ async function applyRecipeHere(
     writtenArtifacts.add(LOCK_PATH).add(STATE_FILE);
   }
   // Planned again from the sources apply installs from, and still before any skill is written.
-  const wiringPlan = await planWiring(artifactPlan.sources).catch(async (error) => {
+  const wiringPlan = await planWiring(
+    artifactPlan.sources,
+    installs ? "after installing the artifacts" : undefined,
+  ).catch(async (error) => {
     throw await errorAfterCleanups(error, [artifactPlan.dispose]);
   });
   const changedWiring = wiringPlan.files.filter(({ type }) => type !== "unchanged");
   if (force) {
-    for (const { path } of changedWiring) checkedTexts.set(path, await textIfPresent(path));
+    for (const { path, original } of changedWiring) checkedTexts.set(path, original);
   }
   // #1408: an auto-install that committed has already written .coderabbit.yaml and the state with
   // its record of the filters it added, so apply plans the file from that record. The state read
@@ -4658,7 +4662,7 @@ async function applyRecipeHere(
     // Writing the record first would instead record text the files never received.
     for (const { path } of changedWiring) await assertUnchanged(path);
     await writeArtifactWiring(wiringPlan.files);
-    for (const { path } of wiringPlan.files) writtenArtifacts.add(path);
+    for (const { path } of changedWiring) writtenArtifacts.add(path);
     if (packageJSONWrites || !packageJSONUnchanged) await assertUnchanged("package.json");
     // #1085: package.json is written right before the state, whose record of a package.json
     // Calavera created holds the hash of this text, so no other write can fail between the two.

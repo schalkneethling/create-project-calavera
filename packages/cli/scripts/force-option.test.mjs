@@ -771,6 +771,39 @@ for (const [path, before, ai, integrations] of /** @type {const} */ ([
 }
 
 /**
+ * Runs `callback` while the first call of the `fs` function `name` that `isTrigger` accepts is
+ * followed by `edit`. Returns whether there was one.
+ *
+ * @param {"readFile" | "rename" | "writeFile"} name
+ * @param {(...args: string[]) => boolean} isTrigger
+ * @param {(write: typeof writeFile) => Promise<void>} edit
+ * @param {() => Promise<void>} callback
+ */
+async function editAfterCall(name, isTrigger, edit, callback) {
+  const { default: fsPromises } = await import("node:fs/promises");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const functions = /** @type {Record<string, any>} */ (/** @type {unknown} */ (fsPromises));
+  const { [name]: original, writeFile: write } = functions;
+  let edited = false;
+  functions[name] = async (/** @type {any[]} */ ...args) => {
+    const result = await original(...args);
+    if (!edited && isTrigger(...args.map(String))) {
+      edited = true;
+      await edit(write);
+    }
+    return result;
+  };
+  syncBuiltinESMExports();
+  try {
+    await callback();
+  } finally {
+    functions[name] = original;
+    syncBuiltinESMExports();
+  }
+  return edited;
+}
+
+/**
  * Runs `callback` while the first write to a path that `isTrigger` accepts is followed by `edit`.
  *
  * @param {(path: string) => boolean} isTrigger
@@ -778,27 +811,7 @@ for (const [path, before, ai, integrations] of /** @type {const} */ ([
  * @param {() => Promise<void>} callback
  */
 async function editAfterWrite(isTrigger, edit, callback) {
-  const { default: fsPromises } = await import("node:fs/promises");
-  const { syncBuiltinESMExports } = await import("node:module");
-  const original = fsPromises.writeFile;
-  let edited = false;
-  fsPromises.writeFile = /** @type {any} */ (
-    async (/** @type {any} */ path, /** @type {any[]} */ ...rest) => {
-      await /** @type {any} */ (original)(path, ...rest);
-      if (!edited && isTrigger(String(path))) {
-        edited = true;
-        await edit(original);
-      }
-    }
-  );
-  syncBuiltinESMExports();
-  try {
-    await callback();
-  } finally {
-    fsPromises.writeFile = original;
-    syncBuiltinESMExports();
-  }
-  assert.ok(edited, "the edit never happened");
+  assert.ok(await editAfterCall("writeFile", isTrigger, edit, callback), "the edit never happened");
 }
 
 test("an edit to package.json after apply started to write is kept", async () => {
@@ -943,6 +956,75 @@ for (const [path, before, edited] of /** @type {const} */ ([
     });
   });
 }
+
+// Apply plans the wiring three times: before the question, after it, and after the install. A later
+// read is the check right before the write.
+for (const planned of [1, 2, 3]) {
+  test(`an edit to .claude/settings.json right after apply reads it to plan the wiring is kept (read ${planned})`, async () => {
+    const path = ".claude/settings.json";
+    await inProject({ [CONFIG]: "mine\n", [path]: "{}\n" }, async () => {
+      const recipe = recipeWith([GUARD], ["editorconfig"]);
+      await dryRun(recipe);
+      let reads = 0;
+      const edited = await editAfterCall(
+        "readFile",
+        (read) => read.endsWith(path) && ++reads === planned,
+        (write) => write(path, '{ "model": "mine" }\n'),
+        async () => {
+          if (planned < 3) await apply(recipe);
+          else await assert.rejects(apply(recipe), /before replacing \.claude\/settings\.json/);
+        },
+      );
+      assert.ok(edited, "the edit never happened");
+      assert.match(await readFile(path, "utf8"), /"model": "mine"/);
+    });
+  });
+}
+
+test("a stop does not name a wiring file that apply left unchanged as written", async () => {
+  await inProject({ ".claude/settings.json": "{}\n" }, async () => {
+    await apply(recipeWith([GUARD], ["editorconfig"]), {});
+    await writeFile(CONFIG, "mine\n");
+    const recipe = recipeWith([GUARD], ["editorconfig", "knip"]);
+    await dryRun(recipe);
+    await editAfterWrite(
+      (path) => path === CONFIG,
+      (write) => write("package.json", json({ name: "edited" })),
+      async () => {
+        await assert.rejects(apply(recipe), (/** @type {Error} */ error) => {
+          assert.match(error.message, /before replacing package\.json/);
+          const written = error.message.split("Already written in this run: ")[1];
+          assert.ok(written?.includes(CONFIG), error.message);
+          assert.doesNotMatch(written, /\.claude\/settings\.json|\.vite-hooks/);
+          return true;
+        });
+      },
+    );
+  });
+});
+
+test("wiring that starts to conflict while the install commits stops apply, and the error says the artifacts are installed", async () => {
+  await inProject({ [CONFIG]: "mine\n", ".claude/settings.json": "{}\n" }, async () => {
+    const recipe = recipeWith([GUARD], ["editorconfig"]);
+    await dryRun(recipe);
+    const edited = await editAfterCall(
+      "rename",
+      (_from, to) => to?.endsWith("artifacts.lock.json"),
+      (write) => write(".claude/settings.json", '{ "a": 1,, }\n'),
+      async () => {
+        await assert.rejects(apply(recipe), (/** @type {Error} */ error) => {
+          assert.match(error.message, /stopped after installing the artifacts/);
+          assert.doesNotMatch(error.message, /before writing anything/);
+          assert.match(error.message, /\.claude\/settings\.json/);
+          return true;
+        });
+      },
+    );
+    assert.ok(edited, "the edit never happened");
+    assert.equal(await exists(".agents/skills/protected-branch-guard/SKILL.md"), true);
+    assert.equal(await readFile(CONFIG, "utf8"), "mine\n");
+  });
+});
 
 test("an unlocked artifact behind a link that leads outside the project replaces the link and keeps what it leads to", async () => {
   await inProject({}, async (root) => {
