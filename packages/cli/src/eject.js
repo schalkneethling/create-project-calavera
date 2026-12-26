@@ -1751,8 +1751,6 @@ async function listTransientFolder(root, own, { reported }) {
     });
     return;
   }
-  const inFolder = (await entryKind(resolve(root, TRANSIENT_ROOT))) === "folder";
-  if (!inFolder) return;
   for (const name of await namesIn(root, TRANSIENT_ROOT)) {
     const path = `${TRANSIENT_ROOT}/${name}`;
     const isPlan = path === APPLY_PLAN_PATH;
@@ -2305,9 +2303,8 @@ export async function removeItems({ root, items }) {
   );
   // Nothing below a linked `.calavera` is Calavera's to remove.
   const isLinked = (await entryKind(join(root, CALAVERA_ROOT))) === "link";
-  const emptied = isLinked ? [] : [...idFolders, PACKAGE_PATH, STAGING_ROOT, CALAVERA_ROOT];
-  if (outcome.removed.some(({ kind }) => kind === "mcp-notes")) emptied.push(MCP_NOTES_ROOT);
-  for (const folder of new Set(emptied)) {
+  const inCalavera = isLinked ? [] : [...idFolders, PACKAGE_PATH, STAGING_ROOT, CALAVERA_ROOT];
+  for (const folder of new Set([...inCalavera, MCP_NOTES_ROOT])) {
     try {
       await removeIfEmpty(join(root, folder));
     } catch (error) {

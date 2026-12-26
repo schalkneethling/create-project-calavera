@@ -28,7 +28,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { CODE_RABBIT_CONFIG_FIRST_LINE } from "../src/ai/artifacts.js";
-import { STEP_ORDER } from "../src/eject.js";
+import { removeItems, STEP_ORDER } from "../src/eject.js";
 import { planGitignoreBlocks } from "../src/ignore-lines.js";
 import { planViteHookBlock } from "../src/ai/vite-hook-blocks.js";
 import { agentBootstrap, ejectProject, parseArgs } from "../src/index.js";
@@ -162,8 +162,10 @@ test("the list says what .calavera holds, and names what Calavera did not write 
       await write(path, "x\n");
     }
     await mkdir(`${plan}.2.tmp`);
+    await mkdir(".calavera/tmp/eject-def456");
     const list = async () => {
       const folder = (await eject(root, ["--dry-run"])).folders[0];
+      assert.deepEqual(folder?.reported, []);
       return {
         kept: folder?.kept,
         items: (folder?.items ?? [])
@@ -210,11 +212,18 @@ test("the list says what .calavera holds, and names what Calavera did not write 
       ],
     ]);
 
-    // Without a file of the person's, the folder is Calavera's own, its .gitignore included.
+    // The .gitignore that Calavera writes there is not named, and hides nothing else.
+    await writeFile(".calavera/tmp/.gitignore", "*\n");
+    const withOwnIgnore = (await list()).items.find(([, path]) => path === ".calavera/tmp");
+    assert.match(
+      String(withOwnIgnore?.at(-1)),
+      /goes with it: \.calavera\/tmp\/mine\/.*notes\.md\.$/,
+    );
+
+    // Without a file of the person's, the folder is Calavera's own.
     for (const name of ["notes.md", "mine", "apply-plan.json.2.tmp"]) {
       await rm(`.calavera/tmp/${name}`, { recursive: true });
     }
-    await writeFile(".calavera/tmp/.gitignore", "*\n");
     // Nothing but empty folders is left of the packages.
     await rm(".calavera/packages", { recursive: true });
     await mkdir(".calavera/packages");
@@ -691,6 +700,29 @@ for (const path of [
   });
 }
 
+test("a parent folder that becomes a link out of the project after the check is not followed", async () => {
+  await inWorkspace(async (root, outside) => {
+    await write(".agents/skills/calavera/SKILL.md", "# Skill\n");
+    await writeFile("calavera.config.json", "{}\n");
+    const items = (await eject(root, ["--dry-run"])).folders[0]?.items ?? [];
+    await rename(".agents", join(outside, "agents"));
+    await symlink(join(outside, "agents"), ".agents");
+    const before = await snapshotDirectory(outside);
+
+    // The check would stop here, so this calls what runs after it.
+    const outcome = await removeItems({
+      root,
+      items: items.map((item) => ({ ...item, seen: "" })),
+    });
+    assert.deepEqual(
+      outcome.failed.map(({ item }) => item.path),
+      [".agents/skills/calavera"],
+    );
+    assert.match(outcome.failed[0]?.error.message ?? "", /leads outside the project folder/);
+    assert.deepEqual(await snapshotDirectory(outside), before);
+  });
+});
+
 test("--config stops for anything that is not a recipe of this folder, and nothing changes", async () => {
   await inWorkspace(async (root, outside) => {
     await manifest(".", ["packages/*"]);
@@ -702,6 +734,7 @@ test("--config stops for anything that is not a recipe of this folder, and nothi
     await write("vendor/recipe.json", '{ "integrations": [] }\n');
     assert.equal(git("vendor", ["init", "-q"]).status, 0);
     await symlink(outside, "linked");
+    await symlink(".calavera", "alias");
     const before = [await snapshotDirectory("."), await snapshotDirectory(outside)];
     /** @type {[string, RegExp][]} */
     const cases = [
@@ -713,6 +746,7 @@ test("--config stops for anything that is not a recipe of this folder, and nothi
       ["linked/calavera.config.json", /leads outside the project folder/],
       ["../outside/calavera.config.json", /leads outside the project folder/],
       [".calavera/state.json", /lies in \.calavera/],
+      ["alias/state.json", /lies in \.calavera/],
       ["packages/app/calavera.config.json", /another folder of this workspace/],
       ["package.json", /names a package\.json/],
     ];

@@ -400,9 +400,16 @@ test("eject names the folder of each rollback in a workspace", async () => {
       if (member === "app") await writePendingTransaction();
     }
     process.chdir(project);
+    await writePendingTransaction();
     const result = await ejectProject(parseArgs(["eject", "--yes"]), { interactive: false });
-    const inApp = ROLLED_BACK.replace("Calavera", "eject").replace(/\.$/, " (in packages/app).");
-    assert.ok(result.message.startsWith(inApp), result.message);
+    /** @param {string} name */
+    const rolledBackIn = (name) =>
+      ROLLED_BACK.replace("Calavera", "eject").replace(/\.$/, ` (in ${name}).`);
+    const inApp = rolledBackIn("packages/app");
+    assert.ok(
+      result.message.startsWith(`${inApp} ${rolledBackIn("the workspace root")} Removed`),
+      result.message,
+    );
     assert.deepEqual(
       result.folders.map(({ directory, rolledBackTransaction }) => [
         directory,
@@ -410,7 +417,7 @@ test("eject names the folder of each rollback in a workspace", async () => {
       ]),
       [
         ["packages/app", REPORT],
-        [".", undefined],
+        [".", REPORT],
       ],
     );
 
