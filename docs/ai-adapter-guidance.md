@@ -29,8 +29,9 @@ A skill whose manifest declares wiring is the one exception (ADR-0015). For
 `.claude/settings.json` and a marked block to `.vite-hooks/pre-commit`,
 `.vite-hooks/prepare-commit-msg`, and `.vite-hooks/pre-push`. The dry run shows each
 group and each line first. Apply keeps every other key, group, and line, replaces only
-what it recorded writing, and stops with a conflict when you have edited its part. It
-never writes `.claude/settings.local.json`.
+what it recorded writing, and stops with a conflict when you have edited its part. When a
+hook script already holds the guard's line outside a Calavera block, apply adds no block
+there, and the line stays yours. It never writes `.claude/settings.local.json`.
 
 When the recipe no longer selects the skill, apply removes the blocks and groups it
 recorded, and the dry run lists each removal first. An edited block or group is a

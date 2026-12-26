@@ -220,6 +220,42 @@ const toolConfigs = {
           .describe(
             "Selected artifacts without a lock entry, which apply installs and locks before it applies the recipe.",
           ),
+        wiringChanges: z
+          .array(
+            z.looseObject({
+              skippedLines: z
+                .array(z.looseObject({ line: z.string() }))
+                .optional()
+                .describe(
+                  "The hook line, when the script already holds it outside Calavera's blocks. Apply leaves it to the user and writes no block for it.",
+                ),
+            }),
+          )
+          .describe("Each hook line and Claude Code hook group apply writes, keeps, or removes."),
+        ignoreChanges: z
+          .array(
+            z.looseObject({
+              skippedLines: z
+                .array(
+                  z.looseObject({
+                    line: z.string(),
+                    negatedBy: z
+                      .string()
+                      .optional()
+                      .describe(
+                        "The later line, ! and the same pattern, that negates this one, so Git does not ignore the path.",
+                      ),
+                  }),
+                )
+                .optional()
+                .describe(
+                  "The lines .gitignore already holds outside Calavera's blocks. Apply does not add them again.",
+                ),
+            }),
+          )
+          .describe(
+            "The lines each integration, and the artifact cache, adds to or removes from .gitignore and .htmlvalidateignore.",
+          ),
         planPath: z
           .string()
           .optional()

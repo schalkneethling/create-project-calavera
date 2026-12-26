@@ -59,6 +59,8 @@ reports/mutation/
 
 Blocks are appended in catalog order. Apply does not remove a line from a block because the person's own lines already list it, because the block must stay exactly what apply recorded for an edit to be detectable. A pattern listed twice in `.gitignore` is harmless.
 
+> **Note (2026-12-26, #1602):** ADR-0033, Decision 6, changes the last paragraph. Apply leaves out of the block, and out of its record, each line that `.gitignore` holds outside Calavera's blocks, and writes no block when no line is missing. A line that is already in Calavera's own block stays there. An edit is still detectable, because the record holds the lines of the block, not the lines the catalog declares. The rule covers the `artifact-cache` block of Amendment 1 too, so a line the person moves from a block to their own lines is not a conflict.
+
 ### 3. The state record
 
 `.calavera/state.json` gains `gitignoreBlocks`, a list of `{ "integration": "<id>", "lines": ["<line>", ...] }`, one entry for each block in the file after apply. It is the only way apply can tell its own unchanged block from one the person edited. `.htmlvalidateignore` needs no new record, because the managed-file hash already covers the whole file.

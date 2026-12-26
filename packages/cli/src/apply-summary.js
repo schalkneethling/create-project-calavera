@@ -280,6 +280,7 @@ function fileLines(result) {
   }
   /** @type {SummaryLine[]} */
   const lines = [];
+  const detail = (/** @type {string} */ text) => info(`${DETAIL}${text}`);
 
   for (const change of result.changes) {
     if (change.category === "ai" || wiringPaths.has(change.path)) continue;
@@ -297,7 +298,7 @@ function fileLines(result) {
       lines.push(info(`${DETAIL}${leftOutFiltersSentence(change.leftOutFilters, dryRun)}`));
     }
     for (const ignoreChange of ignoreChangesByPath.get(change.path) ?? []) {
-      lines.push(info(`${DETAIL}${ignoreChangeLine(ignoreChange, dryRun)}`));
+      lines.push(...ignoreChangeLines(ignoreChange, dryRun).map(detail));
     }
     ignoreChangesByPath.delete(change.path);
   }
@@ -318,7 +319,7 @@ function fileLines(result) {
     lines.push(info(`${ITEM}${path}`));
     listed.add(path);
     for (const ignoreChange of changes) {
-      lines.push(info(`${DETAIL}${ignoreChangeLine(ignoreChange, dryRun)}`));
+      lines.push(...ignoreChangeLines(ignoreChange, dryRun).map(detail));
     }
   }
 
@@ -357,6 +358,9 @@ function fileChangeLine(change, dryRun) {
   return `${tense(dryRun, "Would write", "Wrote")} ${path}`;
 }
 
+/** @param {string[]} values */
+const quoted = (values) => values.map(quoteScriptValue).join(", ");
+
 /**
  * One integration's part of an ignore file. Apply prints it under the file's own line, so the path
  * is not named again. A summary without that file line, such as the `artifacts` dry run, passes
@@ -366,16 +370,20 @@ function fileChangeLine(change, dryRun) {
  * @param {boolean} dryRun
  * @param {{ namePath?: boolean }} [options]
  */
-export function ignoreChangeLine(
-  { path, integration, type, lines, previousLines, removedLines },
+function ignoreChangeLine(
+  { path, integration, type, lines, previousLines, removedLines, skippedLines },
   dryRun,
   { namePath = false } = {},
 ) {
-  const quoted = (/** @type {string[]} */ values) => values.map(quoteScriptValue).join(", ");
   const inPath = (/** @type {string} */ preposition) => (namePath ? ` ${preposition} ${path}` : "");
   if (removedLines !== undefined) {
     if (integration === undefined) {
       return `${tense(dryRun, "Would remove", "Removed")} lines no selected integration declares${inPath("from")}: ${quoted(removedLines)}`;
+    }
+    // The file holds every line of the block elsewhere, as the lines below this one say.
+    if (skippedLines !== undefined) {
+      const block = `${tense(dryRun, "Would remove", "Removed")} the ${removedLines.length === 0 ? "empty " : ""}${integration} block${inPath("from")}`;
+      return removedLines.length === 0 ? block : `${block}: ${quoted(removedLines)}`;
     }
     const because =
       integration === ARTIFACT_CACHE_BLOCK
@@ -391,6 +399,39 @@ export function ignoreChangeLine(
     return `${tense(dryRun, "Would replace", "Replaced")} ${what}${inPath("in")}: ${quoted(previousLines)} with ${quoted(lines ?? [])}`;
   }
   return `${tense(dryRun, "Would add", "Added")} ${what}${inPath("to")}: ${quoted(lines ?? [])}`;
+}
+
+/**
+ * The lines that say what happens to one owner's part of an ignore file, and which of its lines the
+ * file already holds outside Calavera's blocks (ADR-0033, Decision 6). A line that a later one
+ * negates gets a line of its own, because Git then does not ignore that path. Takes what
+ * `ignoreChangeLine` takes.
+ *
+ * @param {IgnoreChange} change
+ * @param {boolean} dryRun
+ * @param {{ namePath?: boolean }} [options]
+ * @returns {string[]}
+ */
+export function ignoreChangeLines(change, dryRun, { namePath = false } = {}) {
+  const { path, integration, type, lines = [], skippedLines = [] } = change;
+  // With every line skipped and no block to drop, the skipped lines say all there is to say.
+  const own =
+    type === "unchanged" && lines.length === 0 && skippedLines.length > 0
+      ? []
+      : [ignoreChangeLine(change, dryRun, { namePath })];
+  const there = `${namePath ? `Already in ${path}` : "Already there"}, so ${lines.length === 0 ? `it needs no ${integration} block` : `the ${integration} block leaves it out`}`;
+  const plain = skippedLines.filter(({ negatedBy }) => negatedBy === undefined);
+  return [
+    ...own,
+    ...(plain.length > 0 ? [`${there}: ${quoted(plain.map(({ line }) => line))}`] : []),
+    ...skippedLines.flatMap(({ line, negatedBy }) =>
+      negatedBy === undefined
+        ? []
+        : [
+            `${there}, but the later line ${quoteScriptValue(negatedBy)} negates it: ${quoted([line])}`,
+          ],
+    ),
+  ];
 }
 
 /**
@@ -478,10 +519,10 @@ function artifactLines(result) {
   const named = new Set();
   // The settings file is one line after the artifacts, with every artifact's groups under it, so
   // an artifact's own lines hold only its Vite+ hook blocks (#1145).
-  const hookBlockLines = (/** @type {WiringChange[]} */ changes) =>
+  const viteHookLines = (/** @type {WiringChange[]} */ changes) =>
     changes
       .filter(({ kind }) => kind === "vite-hook")
-      .flatMap((change) => hookBlockLine(change, dryRun));
+      .flatMap((change) => hookBlockLines(change, dryRun));
 
   // An artifact's catalog ID names it in the lock entries, inputs, and wiring, also for an item the
   // recipe selects by its legacy type and src (#1119).
@@ -520,7 +561,7 @@ function artifactLines(result) {
     for (const { name, ...input } of inputs) {
       lines.push(info(`${DETAIL}${name} = ${formatInputValue(input)}`));
     }
-    lines.push(...hookBlockLines(wiring));
+    lines.push(...viteHookLines(wiring));
   }
 
   const deselected = [
@@ -528,7 +569,7 @@ function artifactLines(result) {
   ];
   for (const id of deselected) {
     lines.push(info(`${ITEM}${id}, which the recipe no longer selects`));
-    lines.push(...hookBlockLines(result.wiringChanges.filter(({ artifact }) => artifact === id)));
+    lines.push(...viteHookLines(result.wiringChanges.filter(({ artifact }) => artifact === id)));
   }
   lines.push(...settingsFileLines(result.wiringChanges, dryRun));
 
@@ -667,30 +708,49 @@ function artifactHeadline(id, locked, written, unchanged, dryRun) {
 }
 
 /**
- * The line for one artifact's block in a Vite+ hook, under the artifact's own line, so the
+ * The lines for one artifact's block in a Vite+ hook, under the artifact's own line, so the
  * artifact is not named again; the approval covers the exact text.
  *
  * @param {WiringChange} change
  * @param {boolean} dryRun
- * @returns {SummaryLine}
+ * @returns {SummaryLine[]}
  */
-function hookBlockLine({ path, type, block, removedBlock, deselected }, dryRun) {
+function hookBlockLines({ path, type, block, removedBlock, skippedLines, deselected }, dryRun) {
   const detail = (/** @type {string} */ text) => info(`${DETAIL}${text}`);
+  // ADR-0033, Decision 6: the script holds the line as the person's own, so a recorded block goes.
+  if (skippedLines !== undefined) {
+    const removed = tense(dryRun, "Would remove", "Removed");
+    const dropped =
+      removedBlock === undefined
+        ? []
+        : removedBlock === ""
+          ? [detail(`${removed} its empty block from ${path}`)]
+          : [detail(`${removed} its block from ${path}: ${quoteScriptValue(removedBlock)}`)];
+    return [
+      ...dropped,
+      detail(
+        `${path} already holds its line outside a Calavera block, so it needs no block: ${quoted(skippedLines.map(({ line }) => line))}`,
+      ),
+    ];
+  }
   if (removedBlock !== undefined) {
     const because = deselected
       ? "because the recipe no longer selects it"
       : "because it no longer wires that hook";
-    return detail(
-      `${tense(dryRun, "Would remove", "Removed")} its block from ${path}, ${because}: ${quoteScriptValue(removedBlock)}`,
-    );
+    return [
+      detail(
+        `${tense(dryRun, "Would remove", "Removed")} its block from ${path}, ${because}: ${quoteScriptValue(removedBlock)}`,
+      ),
+    ];
   }
-  if (type === "unchanged")
-    return detail(`${path} already holds its block: ${quoteScriptValue(block)}`);
+  if (type === "unchanged") {
+    return [detail(`${path} already holds its block: ${quoteScriptValue(block)}`)];
+  }
   const action =
     type === "write"
       ? tense(dryRun, "Would write", "Wrote")
       : tense(dryRun, "Would update", "Updated");
-  return detail(`${action} its block in ${path}: ${quoteScriptValue(block)}`);
+  return [detail(`${action} its block in ${path}: ${quoteScriptValue(block)}`)];
 }
 
 /**

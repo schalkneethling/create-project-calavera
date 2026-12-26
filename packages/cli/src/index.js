@@ -86,7 +86,7 @@ import { integrationCatalog, removedToolchainIntegrations } from "./catalog.js";
 import {
   applySummaryLines,
   formatArtifactRegistry,
-  ignoreChangeLine,
+  ignoreChangeLines,
   VP_RUNNER_NOTE_PREFIX,
 } from "./apply-summary.js";
 import {
@@ -8751,9 +8751,10 @@ function printResult(result, asJSON = false, { dryRun: commandDryRun = false, no
 function printArtifactCacheBlock(result) {
   if (result.dryRun) {
     for (const change of /** @type {IgnoreChange[]} */ (result.ignoreChanges ?? [])) {
-      // No file line above it, so the line names the file (#1135).
-      if (change.type !== "unchanged") {
-        logger.info(ignoreChangeLine(change, true, { namePath: true }));
+      // No file line above it, so the line names the file (#1135). A block that is in place needs
+      // no line, but the lines Calavera leaves to the person do (ADR-0033, Decision 6).
+      if (change.type !== "unchanged" || change.skippedLines !== undefined) {
+        for (const line of ignoreChangeLines(change, true, { namePath: true })) logger.info(line);
       }
     }
   }
