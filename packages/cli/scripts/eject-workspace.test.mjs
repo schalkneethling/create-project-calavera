@@ -721,6 +721,117 @@ test("an item eject cannot read is not counted as one it would remove", needsMod
   });
 });
 
+test(
+  "the counts keep items apart that eject cannot read, and name the workspace root",
+  needsModes,
+  async () => {
+    await inWorkspace(async (root) => {
+      await manifest(".", ["packages/*"]);
+      await manifest("packages/app");
+      await smallFootprint(".");
+      await write(".calavera/tmp/apply-plan.json", "{}\n");
+      assert.doesNotMatch((await eject(root, ["--dry-run"])).message, /cannot read/);
+      await chmod(".calavera/state.json", 0o000);
+      await chmod("CALAVERA.md", 0o000);
+      try {
+        const dryRun = await eject(root, ["--dry-run"]);
+        assert.match(
+          dryRun.message,
+          /eject would remove 4 items in 1 folder\. It cannot read 2 items, and leaves them\. The list/,
+        );
+        // An item that cannot be read hides no other one.
+        assert.ok(listed(dryRun)["."]?.includes(".calavera/tmp/apply-plan.json"));
+        assert.match((await eject(root)).message, /run eject again in the workspace root\.$/);
+      } finally {
+        await chmod(".calavera/state.json", 0o644);
+        await chmod("CALAVERA.md", 0o644);
+      }
+    });
+    await inWorkspace(async (root) => {
+      await manifest(".");
+      await write(".calavera/state.json", "{}\n");
+      await chmod(".calavera/state.json", 0o000);
+      try {
+        assert.match((await eject(root)).message, /Fix the cause, then run eject again\.$/);
+      } finally {
+        await chmod(".calavera/state.json", 0o644);
+      }
+    });
+  },
+);
+
+test("an error other than a missing permission stops the run", async (t) => {
+  for (const path of [".calavera/state.json", "CALAVERA.md", ".mcp.json", ".calavera/packages"]) {
+    await inWorkspace(async (root) => {
+      await manifest(".");
+      await smallFootprint(".");
+      await write(".calavera/packages/skill-x/1.0.0/package.json", "{}\n");
+      await write(".mcp.json", "{}\n");
+      const before = await snapshotDirectory(".");
+      const mocks = /** @type {const} */ (["readFile", "readdir"]).map((name) => {
+        const original = /** @type {Function} */ (fsPromises[name]);
+        return t.mock.method(fsPromises, name, async (/** @type {any[]} */ ...args) => {
+          if (resolve(String(args[0])) === join(root, path)) {
+            throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+          }
+          return original(...args);
+        });
+      });
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(eject(root), { code: "EIO" }, path);
+      } finally {
+        for (const mock of mocks) mock.mock.restore();
+        syncBuiltinESMExports();
+      }
+      assert.deepEqual(await snapshotDirectory("."), before);
+    });
+  }
+});
+
+test("a blank AGENTS.md that no record names as Calavera's stays", async () => {
+  for (const [state, text, goes] of /** @type {const} */ ([
+    ["{}", "", false],
+    ["{}", "\n\n", false],
+    ['{ "createdAgentsFile": true }', "\n\n", true],
+    ['{ "createdAgentsFile": true }', "# Mine\n", false],
+  ])) {
+    await inWorkspace(async (root) => {
+      await manifest(".");
+      await write(".calavera/state.json", state);
+      await writeFile("AGENTS.md", text);
+      const result = await eject(root);
+      assert.equal(result.status, "ejected");
+      assert.equal("AGENTS.md" in (await snapshotDirectory(".")), !goes);
+      const item = result.folders[0]?.items.find(({ path }) => path === "AGENTS.md");
+      assert.equal(item?.edits, goes ? "unedited" : undefined);
+    });
+  }
+});
+
+test("a change inside the cache while the prompt waits does not stop the run", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await write(".calavera/cache/npm/index", "x\n");
+    const result = await approve(root, () => write(".calavera/cache/npm/more", "y\n"));
+    assert.equal(result.status, "ejected");
+    assert.deepEqual(await snapshotDirectory("."), await onlyManifest());
+  });
+});
+
+test("--config makes the run cover a workspace that holds no other record", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".", ["packages/*"]);
+    await manifest("packages/app");
+    await write("tooling.json", '{ "integrations": [] }\n');
+    await write("packages/app/CALAVERA.md", "# Edited\n");
+    assert.deepEqual(listed(await eject(root, ["--dry-run", "--config", "tooling.json"])), {
+      "packages/app": ["CALAVERA.md"],
+      ".": ["tooling.json"],
+    });
+  });
+});
+
 test("an empty folder behind a folder that leads away is reported and stays", async () => {
   await inWorkspace(async (root, outside) => {
     await manifest(".");
@@ -855,6 +966,17 @@ test("a harness file that breaks while the prompt waits stops the run", async ()
       /^Error: eject stopped before removing anything: \.mcp\.json cannot be parsed as JSON/,
     );
     assert.deepEqual(await snapshotDirectory("."), before);
+  });
+  // In a workspace, the message names the folder.
+  await inWorkspace(async (root) => {
+    await manifest(".", ["packages/*"]);
+    await manifest("packages/app");
+    await smallFootprint(".");
+    await writeFile("packages/app/.mcp.json", "{ bad");
+    await assert.rejects(
+      eject(root),
+      /^Error: In packages\/app: eject stopped before removing anything: \.mcp\.json cannot be/,
+    );
   });
 });
 

@@ -9,6 +9,7 @@ import {
   mkdtempDisposable,
   readFile,
   realpath,
+  rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -157,6 +158,84 @@ test("each item can be compared and removed on its own", async () => {
     assert.equal(await readFile("CALAVERA.md", "utf8"), "# Mine\n");
   });
 });
+
+test("removing one item leaves the empty folders that hold no item of it", async () => {
+  await inProject(async (root) => {
+    await write("calavera.config.json", "{}\n");
+    for (const path of [".calavera/packages", ".agents/calavera"]) {
+      await mkdir(path, { recursive: true });
+    }
+    const items = (await listOne(root)).items.filter(({ kind }) => kind === "recipe");
+    await removeItems({ root, items }, APPLY_WORDS);
+    assert.deepEqual(Object.keys(await snapshotDirectory(".")).toSorted(), [
+      ".agents/",
+      ".agents/calavera/",
+      ".calavera/",
+      ".calavera/packages/",
+      "package.json",
+    ]);
+  });
+});
+
+test("an item whose folder the person deleted after the list counts as removed", async () => {
+  await inProject(async (root) => {
+    await write(".agents/calavera/mcp.md", "# Edited\n");
+    const { items } = await listOne(root);
+    await rm(".agents", { recursive: true });
+    const outcome = await removeItems({ root, items }, APPLY_WORDS);
+    assert.deepEqual(
+      outcome.removed.map(({ path }) => path),
+      [".agents/calavera/mcp.md"],
+    );
+    assert.deepEqual(outcome.failed, []);
+  });
+});
+
+test("a harness file that is not UTF-8 is reported and never planned", async () => {
+  await inProject(async (root) => {
+    const latin = Buffer.from([0xe9]);
+    const json = MCP_ENTRY.replace("{", '{ "name": "%",').split("%");
+    await writeFile(
+      ".mcp.json",
+      Buffer.concat([Buffer.from(json[0] ?? ""), latin, Buffer.from(json[1] ?? "")]),
+    );
+    await mkdir(".codex");
+    await writeFile(
+      ".codex/config.toml",
+      Buffer.concat([
+        Buffer.from('name = "'),
+        latin,
+        Buffer.from('"\n[mcp_servers.calavera]\nargs = ["create-project-calavera-mcp"]\n'),
+      ]),
+    );
+    const { items, reported, problems } = await listOne(root);
+    assert.deepEqual([items, problems], [[], []]);
+    assert.deepEqual(reported.map(({ path }) => path).toSorted(), [
+      ".codex/config.toml",
+      ".mcp.json",
+    ]);
+    for (const { reason } of reported) assert.match(reason, /is not UTF-8 text/);
+  });
+});
+
+test(
+  "a path that cannot be inspected stops the list in the caller's words",
+  needsModes,
+  async () => {
+    await inProject(async (root) => {
+      await write(".agents/skills/calavera/SKILL.md", "# Skill\n");
+      await chmod(".agents/skills", 0o000);
+      try {
+        await assert.rejects(
+          listOne(root),
+          /^Error: apply stopped before writing anything, because it cannot read everything it would remove: EACCES.*\. Fix the permission, then run the last step\.$/,
+        );
+      } finally {
+        await chmod(".agents/skills", 0o755);
+      }
+    });
+  },
+);
 
 /**
  * Projects that together make the list and the removal give each of their reasons.
