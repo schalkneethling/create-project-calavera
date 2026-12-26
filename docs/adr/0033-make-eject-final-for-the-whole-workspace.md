@@ -49,7 +49,7 @@ The rows about `--config`, the folder at the state's path, the encoding, and the
 | A file or folder in `.calavera/` that Calavera did not write                                                                             | Kept and listed                                                                 | Unchanged                                                                                 |
 | A `.gitignore`, as a regular file, that is blank once Calavera's text is gone                                                            | Kept, empty                                                                     | Deleted, and the list says so (question 3)                                                |
 | Empty folders an interrupted run left, such as `.calavera/packages/<id>/`                                                                | Kept and listed, or left without a word                                         | Listed and removed (Decision 5)                                                           |
-| The transaction lock's leftovers of a stopped command (`artifact-transaction.lock` and the temporary files beside it)                    | Kept and listed as the person's                                                 | Removed as Calavera's own (Decision 7)                                                    |
+| The transaction lock (`artifact-transaction.lock`) and the temporary files beside it                                                     | Kept and listed as the person's                                                 | Removed as Calavera's own (Decision 7)                                                    |
 | An edited whole-file `AGENTS.md` from an earlier release, guidance with only a marker, an MCP entry that is the person's, `package.json` | Kept and reported                                                               | Unchanged                                                                                 |
 
 `selectEjectItems` and the fields it needs are deleted. There is no selection anymore: the list is what goes.
@@ -86,10 +86,11 @@ Run in `repo`, `app`, `one`, or `lib`, `eject` covers those four folders. Run in
 
 ADR-0030, Decision 4, walks up to the nearest folder that `isWorkspaceRoot` recognizes. This ADR refines that in one case (question 5): when the nearest root does not list the folder but a higher one does, the higher one counts. Otherwise the root would include the member while the member would not include the root. Item 6 finds the mode of a project with the same function, so the two never disagree about which folders belong to it.
 
-**A parent workspace that Calavera does not manage is ignored** (owner decision, 2026-12-25). `eject` lists nothing there and changes nothing there. "Managed" has the meaning of ADR-0030, Decision 4: a workspace is managed when any of its folders is. A pending transaction counts too, because its recovery can bring a state back. A root without records of its own therefore still counts when another of its members has some, because an integration can be applied from each member and leave nothing at the root. When no folder of the workspace is managed, `eject` covers only the folder it runs in.
+**A parent workspace without anything of Calavera's is ignored** (owner decision, 2026-12-25). `eject` lists nothing there and changes nothing there. A workspace counts when any of its folders holds a state, a lock, or a recipe. A pending transaction counts too, because its recovery can bring a state back. This asks whether there is something to remove, not whether Calavera manages the project, which item 6 decides from the state alone. A root without records of its own therefore still counts when another of its members has some, because an integration can be applied from each member and leave nothing at the root. When no folder of the workspace holds a record, `eject` covers only the folder it runs in.
 
-A folder counts as a member of a root only when all of these hold:
+A folder counts as a member of a root only when a pattern of the root names it and all of these hold:
 
+- **It holds a `package.json` or one of the records above.** A folder that Calavera set up and that has no `package.json` would otherwise be left out without a word. Other folders that a pattern matches are only folders.
 - **It is below that root.** A `../shared` pattern finds no member.
 - **No link leads to it.** No folder between the root and the member, the member included, is a symbolic link. `firstLinkedFolder` in `packages/cli/src/artifact-lifecycle.js` tests this folder by folder, because comparing paths as text would mistake `Packages/app` for a link on a file system that ignores case. Folders are then made unique by their real paths.
 - **It is in the same Git repository as that root.** `findRepositoryRoot` in `packages/cli/src/repository-root.js` gives the same answer for both. A submodule, a linked worktree, and a nested clone each have a `.git` of their own, so they are outside. Run inside a submodule, `eject` therefore covers the submodule and never the repository around it.
@@ -114,13 +115,15 @@ These rules hold for each folder of the project. They are the answer to "can it 
 - **One file is written once.** `withoutSharedFiles` compares the real paths of the edits of all folders, not only of one. Edits of different kinds that lead to one file are kept and reported, as today.
 - **A `.gitignore` that is a link to nothing, or a folder, holds no text of Calavera's.** It is no item and no error. Today `eject` stops with a bare `ENOENT` or `EISDIR`.
 
-When `eject` keeps the state, the lock, or the recipe under one of these rules, the project is still managed. The run then ends as `failed` with exit status 1 and names that record, because `ejected` would be false.
+When `eject` keeps the state, the lock, or the recipe under one of these rules, a part of Calavera stays in the project. The run then ends as `failed` with exit status 1 and names that record, because `ejected` would be false.
 
 **The recipe.** `calavera.config.json` is an item in every folder. `--config <path>` adds one more file, in the folder `eject` runs in. `eject` stops before anything else unless all of these hold:
 
 - the path passes the test of the location, and does not lie in `.calavera/` or in another folder of the project;
 - it is a regular file, or a link to one;
 - `recipeFromJSON` in `packages/cli/src/index.js` accepts the content, which has the field `integrations` or `ai`.
+
+The system must also read the path as its text says. For `link/../recipe.json`, the system follows the link before it goes up, and a check of the text alone would approve one file and delete another. A path with a slash after a file, such as `calavera.config.json/`, names no file at all. Both are refused, and the remedy is to pass the path of the recipe. The path is checked a second time after a pending transaction was rolled back, because the rollback can put something else there.
 
 The refusal of `package.json` stays. Two spellings of one path, such as `./calavera.config.json`, are one item. On a file system that ignores case, a name that differs only in case, such as `Package.json`, gets the same refusal, and a file such as `calavera.md` is not `CALAVERA.md`. `calavera.config.json` itself needs no test of its content, because its name is Calavera's.
 
@@ -140,7 +143,17 @@ After approval, `eject` reads every item of every folder again. When one item ch
 
 For every item, the check also reads the kind of entry, the target of a link, and the real path, as `entryIdentity` does today. A parent folder swapped for a link to identical content therefore counts as a change.
 
-One function computes the value for the third row. It extends what `packageCopyHash` hashes with links, empty folders, and kinds. An entry it cannot read stops the run, except in `.calavera/tmp/`: when `eject` cannot read that folder, it keeps and reports it, as today.
+One function computes the value for the third row. It extends what `packageCopyHash` hashes with links, empty folders, and kinds.
+
+**An entry that `eject` cannot read** does not stop the run, because independent steps never stop the chain. The rule is the same for every item that is Calavera's by its path, `.calavera/tmp/` included:
+
+1. The list shows the item with the note that its edits cannot be detected.
+2. `eject` leaves that item whole and removes everything else.
+3. The run ends as `failed`, names the item and the remedy, and keeps the last record of that folder, so a second run finishes.
+
+An item that could be read at only one of the two times, when it was listed or at the check, counts as changed and stops the run. A file whose contents decide whether it is Calavera's, such as `.gitignore`, still stops the run when it cannot be read, and so does a path that `eject` cannot inspect at all.
+
+**A single file is removed as a file.** `eject` deletes it with `unlink`, which refuses a folder. A folder that takes the place of a listed file after the check is therefore never deleted.
 
 The state, the lock, and the plan can change or arrive through Calavera itself, for example when another command runs while the prompt waits. The check catches that as it catches any other change.
 
@@ -191,14 +204,10 @@ This changes one sentence of ADR-0016, Decision 2, which says that apply does no
 
 `apply`, `apply_recipe`, and the `artifacts` commands that write create `.calavera/artifact-transaction.lock` when they start and delete it when they end (#611). The file names the running process, so a second one of them stops instead of writing at the same time. `eject` ignores that file today ([#1425](https://github.com/schalkneethling/create-project-calavera/issues/1425)). It can therefore delete the state, the lock, and the package folders while an agent's `apply_recipe` still installs, and the apply then fails or leaves files that no record covers.
 
-`eject` checks the file and does not create one of its own (question 6):
+`eject` does not look for a running command, because the case is too rare (question 6). Whoever meets it runs `eject` a second time, and #1425 stays open.
 
-- It looks for a running command in every folder of the project twice: before it lists anything, and in the check before removal (Decision 4). When it finds one, it changes nothing and stops with the message and the remedy the lock gives today, with the folder. A dry run and a refused run make the first check only.
-- A command that starts and ends while the prompt waits changes or creates the files it writes, so the checks before removal find that too.
-- What a stopped command left, the lock file and the temporary files beside it, is Calavera's own. `eject` lists and removes it.
-- The check belongs to the command `eject`, not to the functions that list and remove. [#1604](https://github.com/schalkneethling/create-project-calavera/issues/1604) can therefore call those inside an apply that holds the lock.
-
-One gap stays: a command that starts after the second check, while `eject` is already removing, is not stopped. `clean`, `agent-init`, and the doctors stay in #1425.
+- The lock file and the temporary files beside it are Calavera's own. `eject` lists and removes them, whoever holds the lock.
+- A command that writes while the prompt waits changes or creates files, so the checks before removal usually find it (Decision 4).
 
 A pending transaction is recovered in each folder before that folder is planned, and the recovery takes the lock while it runs, as today. A dry run and a refused run stop instead and name every folder that has one. A recovery that fails stops the whole run before any removal. Folders that were already recovered stay recovered, and the message names them.
 
@@ -208,22 +217,27 @@ The recovery, `planEject`, and `executeEject` read their paths relative to the c
 
 Each stop comes before anything is removed in any folder. Each message names the folder, and running `eject` again is always the last step of the remedy.
 
-| Stop                                                                                               | Remedy                                                                          | New                     |
-| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------- |
-| No `--yes`, and `--json` or no terminal                                                            | Read the printed list, then pass `--yes`                                        | No                      |
-| `--config` names `package.json`                                                                    | Pass the recipe's path, or leave `--config` out                                 | No                      |
-| `--config` names something that Decision 3 does not accept as a recipe                             | The same                                                                        | Yes                     |
-| A workspace file cannot be read or parsed                                                          | Repair the file                                                                 | Yes                     |
-| Another Calavera command is running, or a transaction lock cannot be read                          | The one the lock gives: wait for the command, or delete a lock no command holds | Yes                     |
-| The project's formatter cannot be loaded, in a folder with guidance or a `calavera` MCP entry      | Install the dependencies                                                        | Only where it is needed |
-| A pending transaction in a dry run or a refused run                                                | Run without `--dry-run`, in a terminal or with `--yes`                          | Names the folders       |
-| A recovery fails                                                                                   | The remedy the recovery gives today                                             | No                      |
-| A broken marker of `artifact-cache` or of the guidance section, or another marker inside the first | Repair or delete the marker lines                                               | Partly                  |
-| A harness file cannot be parsed                                                                    | Repair the file                                                                 | No                      |
-| A path cannot be inspected                                                                         | Fix the permission                                                              | No                      |
-| An item changed after the list                                                                     | Read the new list                                                               | All folders             |
+| Stop                                                                                               | Remedy                                                 | New                     |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ----------------------- |
+| No `--yes`, and `--json` or no terminal                                                            | Read the printed list, then pass `--yes`               | No                      |
+| `--config` names `package.json`                                                                    | Pass the recipe's path, or leave `--config` out        | No                      |
+| `--config` names something that Decision 3 does not accept as a recipe                             | The same                                               | Yes                     |
+| A workspace file cannot be read or parsed                                                          | Repair the file                                        | Yes                     |
+| The project's formatter cannot be loaded, in a folder with guidance or a `calavera` MCP entry      | Install the dependencies                               | Only where it is needed |
+| A pending transaction in a dry run or a refused run                                                | Run without `--dry-run`, in a terminal or with `--yes` | Names the folders       |
+| A recovery fails                                                                                   | The remedy the recovery gives today                    | No                      |
+| A broken marker of `artifact-cache` or of the guidance section, or another marker inside the first | Repair or delete the marker lines                      | Partly                  |
+| A harness file cannot be read or parsed                                                            | Repair the file                                        | No                      |
+| A path cannot be inspected, or a file whose contents decide cannot be read                         | Fix the permission                                     | No                      |
+| An item changed after the list                                                                     | Read the new list                                      | All folders             |
 
 Everything else that `eject` cannot remove is kept and reported, and does not stop the run.
+
+**What another command needs from these parts.** [#1604](https://github.com/schalkneethling/create-project-calavera/issues/1604) cleans up after a not-managed apply with the functions that list and remove, for one folder and one item at a time:
+
+- The list returns a harness file that it cannot read or parse, with the reason and the remedy. The search for the folders of the project returns a workspace file in the same way. `eject` stops for either one, and another caller can go on without it.
+- The caller passes the words that name the command, such as `eject stopped before removing anything`, so no message of an apply speaks of `eject`.
+- `findProjectFolders` takes the option `createsManifest`, for a caller that is about to create the `package.json` of the folder it starts in. That folder then counts as a member when a pattern names it.
 
 ### 9. The output
 
@@ -256,6 +270,8 @@ The release note says:
 > The `# calavera:<id>` marker lines in `.gitignore` and `.vite-hooks/` go too, and the lines between them stay. `apply` no longer adds a line that such a file already holds.
 >
 > `eject --json` groups its result by folder in `folders`, and `matchesRecords`, `keptRecord`, and the outcome `left` are gone.
+>
+> The skills, subagents, and hooks you installed stay, edited or not, with their wiring. The only skill `eject` removes is Calavera's own.
 
 The README, `docs/architecture/versioned-artifacts.md`, the skill, and `--help` change with the code. ADR-0015, ADR-0016, and ADR-0017 get dated notes that point here.
 
@@ -296,6 +312,8 @@ The test that an edited whole-file `AGENTS.md` is kept and reported, even after 
 
 Three other tests of a person's file at or in `.calavera/tmp/` keep their assertion about the file, and only stop calling `selectEjectItems`: "--yes keeps a file a person has at .calavera/tmp", "eject --yes keeps a file that arrives in .calavera/tmp/ while the plan is made", and "eject removes nothing when a file arrives in .calavera/tmp/ after the plan was made", all in `eject-plan.test.mjs`. The two tests of a folder at the plan's path in `apply-plan-cleanup.test.mjs` pass as they are.
 
+The owner approved one more change on 2026-12-26: "a linked parent folder retargeted to an identical copy after the plan stops the removal" in `eject-plan.test.mjs`. For a linked `.calavera`, the item and the message now name `.calavera`, because the link is one item (Decision 3). The stop and the unchanged project stay asserted, and the case of `.agents/skills` does not change.
+
 These lists come from reading the tests, not from running them against the new code. If the implementation finds another C8 test that cannot pass, the work stops and a decision issue is opened.
 
 ### New tests
@@ -304,7 +322,11 @@ These lists come from reading the tests, not from running them against the new c
 - One case for each rule of Decision 3, with a folder outside the repository that is compared before and after: a `..` pattern, a linked member, a linked parent, an `.agents/` that is a submodule, a nested clone in each folder `eject` deletes, `--config .`, `--config tsconfig.json`, a recipe in a submodule, and a folder in place of the state.
 - The same result from the root, a member, and a nested workspace; a submodule that is only reported; and a run inside that submodule, which leaves the repository around it unchanged.
 - `eject --yes` and an approved interactive run leave the same files behind.
-- A running command in another folder of the workspace stops `eject` before the list and again after approval, and nothing changes.
+- The lock of a command that still runs is listed and removed.
+- For each kind of item, an entry that cannot be read is listed and kept, the rest goes, and a second run finishes. An entry that becomes readable or unreadable after the list stops the run.
+- `eject --yes` from a workspace member leaves an installed skill, subagent, and hook, one of each edited, byte for byte, with their wiring.
+- Each path of `--config` that the system reads differently than its text, and a recipe that a folder replaces before and after the check.
+- The functions that #1604 calls name the command that calls them in every message.
 - Each generated Markdown file holds the line that says not to edit it.
 - After `eject`, Git still ignores the paths of each integration, each hook still runs its line, and a later `apply` adds no line twice.
 - A failure in one folder keeps that folder's last record only, and a second run from another folder finishes.
@@ -320,7 +342,8 @@ ADR-0030 already settles these, so this ADR does not ask about them: `--yes` rem
 ### Settled by the owner on 2026-12-26
 
 - **Question 1: a file in `.calavera/tmp/` that Calavera did not write.** `eject` removes the folder whole, after the list names that file. Such a file is rare. Two ways lead to one: a person or an agent saves a scratch file there because Git ignores the folder, or a program whose `TMPDIR` points there, which releases before #1599 advised for Bun, leaves one. ADR-0030, Decision 9, already says that `eject` removes the folder, and removing it whole needs no rule for its contents. The first version of this ADR recommended keeping the file.
-- **Question 6: the transaction lock (#1425).** `eject` stops while another Calavera command runs, with the check of Decision 7. The first version had `eject` take the lock in every folder. The check alone needs no writable `.calavera/`, no order of taking and releasing locks, and no change to a test, and it leaves only the short gap that Decision 7 names.
+- **Question 6: the transaction lock (#1425).** "No, too rare": `eject` does not check whether another Calavera command runs. This answer came after the one that accepted the check with this ADR, once the scenario was explained, so it replaces that one.
+- **Installed artifacts.** The owner restated that `eject` never deletes the skills, subagents, and hooks a project uses, edited or not.
 
 ### Settled by the owner on 2026-12-25
 
@@ -348,7 +371,7 @@ The numbers are those of the first version, which the text above cites.
 
 **Some leftovers are not named.** The state does not record the path of a recipe, so a recipe under another name in a member stays, unless `eject` runs there with `--config`. A pattern such as `packages/*` skips linked folders and folders it cannot read, so `eject` does not report them.
 
-**A short window remains.** A file that changes between the check and its own removal, while `eject` is already removing, goes unnoticed. A second read of each item would narrow that window, but it would also see `eject`'s own changes, such as the plan it has just removed from `.calavera/tmp/`.
+**A short window remains.** A file that changes between the check and its own removal, while `eject` is already removing, goes unnoticed. The same is true for an `apply` that runs at the same time: it can fail, or leave files that a second `eject` removes. A second read of each item would narrow that window, but it would also see `eject`'s own changes, such as the plan it has just removed from `.calavera/tmp/`.
 
 **A person's own `CALAVERA.md` goes.** Someone who wrote a file with that name before Calavera came loses it with `--yes`. The list marks it as edited.
 
@@ -358,10 +381,12 @@ The numbers are those of the first version, which the text above cites.
 
 - **Keep the rules for what `--yes` leaves.** Not chosen: ADR-0030 settles it.
 - **Remove each folder only when its own items are unchanged.** One change would then stop one folder and not the others. Not chosen: the approval covers one list, and a partly removed workspace is the mix ADR-0030 rules out.
+- **Stop when an item cannot be read.** The accepted version did, except in `.calavera/tmp/`. Not chosen: one folder without a permission would block the whole workspace, and nothing is lost by leaving it.
 - **Stop when any path leads outside.** Safe and simple, but one linked folder in one member would block the whole workspace, with no way around it.
 - **Report a broken `artifact-cache` or guidance marker instead of stopping.** One stop fewer, and the same rule for every marker. Not chosen: Calavera's own block would stay after a run that says it is done, and the stop is a C8 conflict that ADR-0030 does not change.
 - **Keep the marker lines when a hook script or `.gitignore` was edited.** Not chosen: the markers are Calavera's text whatever surrounds them.
 - **Record which file created `.gitignore`.** This would answer question 3 exactly, but only for projects a new release sets up, and it adds a field to the state for an empty file.
 - **Evaluate `.gitignore` as Git does to find every negation.** Not chosen: `git check-ignore` needs a repository, and a second implementation of the pattern rules would be wrong in corner cases.
-- **Take the transaction lock in every folder for the whole run.** This would also close the gap that Decision 7 names. Not chosen: it adds an order for taking and releasing the locks, needs a writable `.calavera/` in every folder, and blocks other commands while the prompt waits.
+- **Stop while another Calavera command runs.** The accepted version of this ADR checked the transaction lock before the list and again before the removal. Not chosen: the case is too rare for one more rule and one more message (question 6).
+- **Take the transaction lock in every folder for the whole run.** The first version did this. Not chosen: it adds an order for taking and releasing the locks, needs a writable `.calavera/` in every folder, and blocks other commands while the prompt waits.
 - **Search the whole repository for footprints.** Not chosen: a folder no root lists is a project of its own (ADR-0030, Decision 4).

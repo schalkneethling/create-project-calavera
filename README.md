@@ -971,10 +971,14 @@ only named, so you can run `eject` there too. A `package.json` or
 removes anything.
 
 `eject` reads every item again after you approve, and removes nothing in any
-folder when one of them changed since the list, or when another Calavera command
-runs in one of the folders. Only the contents of the cache are not compared. For a
-symbolic link, it removes the link and not what it leads to. It never removes a
-folder that holds another Git repository.
+folder when one of them changed since the list. Only the contents of the cache are
+not compared. For a symbolic link, it removes the link and not what it leads to.
+It never removes a folder that holds another Git repository. When it cannot read
+all of an item, it leaves that item and removes the rest.
+
+The skills, subagents, and hooks you installed stay, edited or not, with their
+wiring. The only skill `eject` removes is Calavera's own, in
+`.agents/skills/calavera/`.
 
 In each folder, `eject` deletes its last record, the state, else the lock, else
 the recipe, only once everything else there is gone. When a removal fails, that

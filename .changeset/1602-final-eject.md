@@ -8,6 +8,10 @@ In a workspace, `eject` covers every folder, whichever one you run it in. Submod
 
 The `# calavera:<id>` marker lines in `.gitignore` and `.vite-hooks/` go too, and the lines between them stay. `apply` no longer adds a line that such a file already holds, and its dry run lists that line in `skippedLines`.
 
+The skills, subagents, and hooks you installed stay, edited or not, with their wiring. The only skill `eject` removes is Calavera's own.
+
+When `eject` cannot read all of an item, it leaves that item, removes the rest, and exits with status 1. Make the item readable and run `eject` again.
+
 `eject --config` accepts only a Calavera recipe in the current folder. Before, a mistyped path could put another file, or the whole project folder, on the list.
 
 If a script reads `eject --json`, change it as follows:
