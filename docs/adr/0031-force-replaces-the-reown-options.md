@@ -236,12 +236,17 @@ With a plan, apply does not ask again, because the plan is the approval. `--yes`
 
 ### The tests that change
 
-The C8 tests that change are those ADR-0030 names for this item, and two more that the owner approved for #1600, because both follow from ADR-0030, Decision 3. If any other cannot pass, the implementation stops and opens a decision issue.
+The C8 tests that change are those ADR-0030 names for this item, two more that the owner approved for #1600 on 2026-12-24, because both follow from ADR-0030, Decision 3, and three that the owner approved on 2026-12-26, because they follow from Decision 2 of this ADR. If any other cannot pass, the implementation stops and opens a decision issue.
 
-The two that ADR-0030 does not name are:
+The two approved on 2026-12-24 are:
 
 - `expectedApplyPlan` in `project-snapshot.mjs`, which `assertOnlyApplyPlanWritten` compares the plan with, expects schema version 3, `force`, and `overwrites`. The comparison stays exact. Eight test files use it.
 - In `apply-plan.test.mjs`, "a dry run without artifacts writes no plan, and its apply deletes an earlier plan …" starts from an earlier plan and asserts that the dry run changes nothing. It asserts instead that the dry run deletes that plan and writes nothing else.
+
+The three approved on 2026-12-26 passed `noInstall: true` to `dry_run_apply`, which never declared that input. The strict inputs refuse the call before the link is checked, so the tests pass `noInstall` only to `apply_recipe`. Every assertion stays, the refusal message included:
+
+- In `calavera-linked-state-folder.test.mjs`, "MCP dry_run_apply refuses a linked .calavera for a recipe without AI items and changes nothing", which ADR-0024, Decision 8, lists in Group 3.
+- In `calavera-linked-state-file.test.mjs`, the two tests "MCP dry_run_apply refuses a … .calavera/state.json link to outside the project and changes nothing", one for a link to a state file and one for a dangling link.
 
 The other tests that change are:
 
@@ -251,6 +256,7 @@ The other tests that change are:
 - **The tests of a dry run without artifacts:** still assert that it writes nothing when there is no overwrite and no earlier plan.
 - **Two fixtures with the schema version:** `apply-plan-module.test.mjs` and `formatted-package-copies.test.mjs` hold the number 2, which becomes 3.
 - **Tests outside C8 that pass a reown option or assert its messages:** change their input and expected text only. `git grep -i reown` lists them.
+- **`manifest-choice.test.mjs`:** the two tests of the `package.json` that a stopped apply leaves behind stop apply with an artifact that has no reachable registry. A refused file now stops apply before `package.json` exists. Their assertions on the created file stay. They are not C8 tests.
 
 New tests cover each row of the tables in Decisions 5, 6, and 7, through the CLI and through MCP, and each fails when its check is removed. They include a file that appears after the dry run, a file added to a skill folder, a symbolic link in a skill folder, a link that leads outside the project, a script whose value is not a string, an unlocked artifact whose output exists, a folder without a `package.json`, with and without `create-here`, where a stop leaves none behind, a dry run with `--tool`, a declined question that leaves no staging folder, and the old inputs refused by the running MCP server.
 
