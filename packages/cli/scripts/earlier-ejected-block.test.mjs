@@ -92,13 +92,15 @@ for (const [label, block] of Object.entries(BLOCKS)) {
         ["apply", "--dry-run", "--no-install"],
         ["apply", "--yes", "--no-install"],
         ["clean", "--dry-run"],
+        ["doctor"],
         ["eject", "--dry-run"],
         ["eject", "--yes"],
       ]) {
         run(args);
         await unchanged(args.join(" "));
       }
-      run(["doctor"], 0);
+      // `eject --yes` removes every record, so the project is unmanaged, which `doctor` reports.
+      run(["doctor"], 1);
       await unchanged("doctor");
     });
   });

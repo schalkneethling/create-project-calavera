@@ -21,6 +21,7 @@ import {
   readFile,
   readdir,
   readlink,
+  realpath,
   rename,
   rm,
   rmdir,
@@ -73,7 +74,14 @@ import {
   refuseRunningCommand,
   rolledBackTransactionClause,
 } from "./artifact-lifecycle.js";
-import { entryKind, locationOf, readTextEntry, repositoryBelow, seenAt } from "./eject-location.js";
+import {
+  entryKind,
+  hasExactName,
+  locationOf,
+  readTextEntry,
+  repositoryBelow,
+  seenAt,
+} from "./eject-location.js";
 import { hookScriptPaths, markerIdsIn, planMarkers } from "./eject-markers.js";
 import { GITIGNORE_PATH } from "./ignore-lines.js";
 import { CONFIG_FILE } from "./project-local-commands.js";
@@ -626,7 +634,8 @@ async function planAgentsGuidance(root, guidanceTexts, createdAgentsFile) {
  * @returns {Promise<PlannedPart>}
  */
 async function planCalaveraGuidanceFile(root, kind, path, written, editedReason) {
-  if ((await entryKind(resolve(root, path))) === undefined) return {};
+  const absolute = resolve(root, path);
+  if ((await entryKind(absolute)) === undefined || !(await hasExactName(absolute))) return {};
   const entry = await readTextEntry(root, path);
   if (entry === undefined) {
     return {
@@ -1300,7 +1309,8 @@ async function planMcpEntries(root, launches, loadFormatter) {
  * Decision 3), so each file is written once.
  *
  * - When two folders list the same entry, such as an `AGENTS.md` that a member links to the root's,
- *   the folder that holds the file keeps the item, and nothing is reported.
+ *   the folder that holds the file keeps the item, and nothing is reported. The same holds for a
+ *   Git hook script that links to another one.
  * - When different changes lead to one file, such as `opencode.json` linked to `.mcp.json`, each one
  *   is built from the file's text and writes the whole file, so the second would undo the first.
  *   `eject` keeps them all and reports them, naming each path, because the person decides how the
@@ -1325,7 +1335,9 @@ async function settleSharedFiles(drafts) {
   }
   /** @param {Planned} a @param {Planned} b */
   const sameChange = (a, b) =>
-    a.draft !== b.draft && a.item.kind === b.item.kind && a.item.path === b.item.path;
+    a.item.kind === b.item.kind &&
+    // Every hook script loses the same kind of line, so one edit covers each path that leads to it.
+    (a.item.kind === "hook-script" || (a.draft !== b.draft && a.item.path === b.item.path));
   /** @type {Map<EjectItem, string | undefined>} The items to drop, with the reason to report. */
   const dropped = new Map();
   for (const group of byFile.values()) {
@@ -1758,7 +1770,8 @@ async function listTransientFolder(root, own, { reported }) {
  * @param {string} config The recipe's path.
  */
 export function assertEjectConfig(config) {
-  if (basename(config) === "package.json") {
+  // A file system that ignores case finds the file under any of these names.
+  if (basename(config).toLowerCase() === "package.json") {
     throw new Error(
       `eject stopped before removing anything, because the recipe path ${config} names a package.json, which eject never changes. Pass the path of the Calavera recipe, or leave --config out to use ${CONFIG_FILE}.`,
     );
@@ -1789,7 +1802,9 @@ export async function checkedRecipePath(root, config, { folders, readRecipe }) {
   const isDefault = absolute === join(root, CONFIG_FILE);
   if (kind === undefined && isDefault) return undefined;
   if (kind === undefined) throw refuse("names nothing");
-  const { real, inside } = await locationOf(root, absolute, "delete");
+  const { real: given, inside } = await locationOf(root, absolute, "delete");
+  // The name as the disk has it, so another spelling of one name is not another item.
+  const real = kind === "link" ? given : await realpath(absolute);
   if (real === join(root, CONFIG_FILE)) return undefined;
   if (!inside) throw refuse(LEADS_OUT);
   if ([absolute, real].some((path) => isPathInside(join(root, CALAVERA_ROOT), path))) {
@@ -1885,6 +1900,21 @@ export async function foldersWithPendingTransaction(folders) {
     if ((await entryKind(join(folder, TRANSACTION_PATH))) !== undefined) pending.push(folder);
   }
   return pending;
+}
+
+/**
+ * Whether Calavera manages a workspace: whether any of its folders holds a state, a lock, or a recipe
+ * (ADR-0030, Decision 4).
+ *
+ * @param {string[]} folders Every folder of the workspace.
+ */
+export async function isManagedWorkspace(folders) {
+  for (const folder of folders) {
+    for (const path of [STATE_PATH, LOCK_PATH, CONFIG_FILE]) {
+      if ((await entryKind(join(folder, path))) !== undefined) return true;
+    }
+  }
+  return false;
 }
 
 /** @typedef {Map<string, import("./artifact-lifecycle.js").RolledBackTransaction>} Recovered */
@@ -2046,6 +2076,12 @@ async function removeIfEmpty(path) {
  * @param {string} path
  */
 async function removePackageFolder(root, path) {
+  const staging = await entryKind(join(root, TRANSIENT_ROOT));
+  if (staging === "file" || staging === "other") {
+    throw new Error(
+      `${TRANSIENT_ROOT} is not a folder, and eject moves a package folder there before it deletes it. Move or delete ${TRANSIENT_ROOT}, then run eject again.`,
+    );
+  }
   // #1599: nothing is staged through a linked folder, which could lead outside the project.
   await refuseLinkedArtifactFolders([TRANSIENT_ROOT], root);
   await makeFolder(join(root, CALAVERA_ROOT));
@@ -2085,13 +2121,55 @@ export async function changedItems({ root, items }) {
  * @param {EjectPlan[]} plans One for each folder of the project, its root last.
  */
 export async function assertUnchanged(plans) {
-  const root = /** @type {string} */ (plans.at(-1)?.root);
   const changed = [];
   for (const plan of plans) {
-    for (const path of await changedItems(plan)) {
-      changed.push(relative(root, resolve(plan.root, path)).split(sep).join("/"));
+    changed.push(...(await changedItems(plan)).map((path) => resolve(plan.root, path)));
+  }
+  refuseChanged(plans, changed);
+}
+
+/**
+ * Stops when a second list of the same folders differs from the first, before anything is removed.
+ * `assertUnchanged` reads only the items of the first list. This also finds what arrived since, such
+ * as the state and the package folders of another command that started and ended while the person
+ * read the list, and an item that `eject` would now keep, such as a folder that someone cloned a
+ * repository into.
+ *
+ * @param {EjectPlan[]} plans The list the person approved, one plan for each folder.
+ * @param {EjectPlan[]} again The list as it is now, for the same folders in the same order.
+ */
+export async function assertSameList(plans, again) {
+  /** @type {string[]} */
+  const changed = [];
+  for (const [index, plan] of plans.entries()) {
+    const now = /** @type {EjectPlan} */ (again[index]);
+    /** @param {EjectItem} a @param {EjectItem} b */
+    const same = (a, b) => a.kind === b.kind && a.path === b.path && a.seen === b.seen;
+    const reported = new Set(plan.reported.map(({ path }) => path));
+    const arrived = [
+      ...now.items.filter((item) => !plan.items.some((listed) => same(listed, item))),
+      ...now.reported.filter(({ path }) => !reported.has(path)),
+    ];
+    changed.push(...arrived.map(({ path }) => resolve(plan.root, path)));
+    for (const item of plan.items) {
+      const path = resolve(plan.root, item.path);
+      // An item that is gone already counts as removed.
+      const isListed = now.items.some((candidate) => same(candidate, item));
+      if (!isListed && (await entryKind(path)) !== undefined) changed.push(path);
     }
   }
+  refuseChanged(plans, changed);
+}
+
+/**
+ * @param {EjectPlan[]} plans One for each folder of the project, its root last.
+ * @param {string[]} paths The absolute paths that changed.
+ */
+function refuseChanged(plans, paths) {
+  const root = /** @type {string} */ (plans.at(-1)?.root);
+  const changed = [
+    ...new Set(paths.map((path) => relative(root, path).split(sep).join("/") || ".")),
+  ];
   if (changed.length > 0) {
     throw new Error(
       `eject stopped before removing anything, because ${changed.join(", ")} changed since eject listed what it would remove. Run eject again to see the new list.`,
@@ -2233,7 +2311,9 @@ export async function removeItems({ root, items }) {
       .filter(({ kind, path }) => kind === "package-folder" && path !== PACKAGE_PATH)
       .map(({ path }) => dirname(path)),
   );
-  const emptied = [...idFolders, PACKAGE_PATH, STAGING_ROOT, CALAVERA_ROOT];
+  // Nothing below a linked `.calavera` is Calavera's to remove.
+  const isLinked = (await entryKind(join(root, CALAVERA_ROOT))) === "link";
+  const emptied = isLinked ? [] : [...idFolders, PACKAGE_PATH, STAGING_ROOT, CALAVERA_ROOT];
   if (outcome.removed.some(({ kind }) => kind === "mcp-notes")) emptied.push(MCP_NOTES_ROOT);
   for (const folder of new Set(emptied)) {
     try {
@@ -2300,6 +2380,9 @@ const MCP_EXECUTABLE = "create-project-calavera-mcp";
  * guidance marker in `AGENTS.md`, a block marker in `.gitignore` or a Git hook script, the MCP
  * executable in a harness file, and Calavera's first line in `.coderabbit.yaml`.
  *
+ * What cannot be read there is left out, because it is no reason to stop a run that changes nothing
+ * there.
+ *
  * @param {string} directory
  * @returns {Promise<string[]>}
  */
@@ -2325,7 +2408,9 @@ export async function footprintIn(directory) {
     AGENT_BOOTSTRAP_FALLBACK_GUIDANCE_FILE,
     AGENT_BOOTSTRAP_MCP_FILE,
   ]) {
-    if ((await entryKind(at(path))) !== undefined) found.push(path);
+    const exists = async () =>
+      (await entryKind(at(path))) !== undefined && (await hasExactName(at(path)));
+    if (await exists().catch(() => false)) found.push(path);
   }
   const guidanceText = await textOf(AGENT_BOOTSTRAP_GUIDANCE_FILE);
   if (
@@ -2334,7 +2419,8 @@ export async function footprintIn(directory) {
   ) {
     found.push(AGENT_BOOTSTRAP_GUIDANCE_FILE);
   }
-  for (const path of [GITIGNORE_PATH, ...(await hookScriptPaths(directory))]) {
+  const hookScripts = await hookScriptPaths(directory).catch(() => []);
+  for (const path of [GITIGNORE_PATH, ...hookScripts]) {
     if (markerIdsIn((await textOf(path)) ?? "").size > 0) found.push(path);
   }
   for (const harness of MCP_HARNESSES) {

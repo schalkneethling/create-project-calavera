@@ -1468,15 +1468,29 @@ test("the cache block goes with a state behind a link, whose target stays", asyn
 
 test("eject keeps a file a person has at .calavera/tmp, and reports it", async () => {
   await inProject(async () => {
-    await writeFootprint({ packageFolder: false });
+    await writeFootprint();
     await rm(".calavera/tmp", { recursive: true, force: true });
     await writeFile(".calavera/tmp", "mine\n");
 
     const plan = await planEject({ guidance, loadFormatter, dryRun: false });
     assert.equal(paths(plan.items).includes(".calavera/tmp"), false);
     assert.deepEqual(paths(plan.reported), [".calavera/tmp"]);
-    await executeEject(plan.items);
+    const outcome = await executeEject(plan.items);
 
+    // eject stages a package folder there, so that folder and the records that name it stay.
+    assert.deepEqual(
+      outcome.failed.map(({ item: { path }, error }) => [path, error.message]),
+      [
+        [
+          PACKAGE_ROOT,
+          ".calavera/tmp is not a folder, and eject moves a package folder there before it deletes it. Move or delete .calavera/tmp, then run eject again.",
+        ],
+      ],
+    );
+    assert.deepEqual(paths(outcome.skipped.map(({ item: skipped }) => skipped)), [
+      ".calavera/artifacts.lock.json",
+      ".calavera/state.json",
+    ]);
     assert.equal(await readFile(".calavera/tmp", "utf8"), "mine\n");
   });
 });

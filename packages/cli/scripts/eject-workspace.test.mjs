@@ -270,6 +270,51 @@ for (const [kind, { path, change, prepare }] of Object.entries(CHANGES)) {
   }
 }
 
+test("a footprint that arrives in any folder while the prompt waits stops the run", async () => {
+  /** @type {[string, (root: string) => Promise<void>][]} */
+  const arrivals = [
+    // What another Calavera command leaves when it starts and ends while the prompt waits.
+    [".calavera/state.json", () => write(".calavera/state.json", "{}\n")],
+    [
+      "packages/app/.calavera/packages/skill-x/1.0.0",
+      () => write("packages/app/.calavera/packages/skill-x/1.0.0/package.json", "{}\n"),
+    ],
+    // A folder in place of a record is kept, so the run would end with a project still managed.
+    [
+      "packages/app/.calavera/state.json",
+      () => write("packages/app/.calavera/state.json/mine.md", "mine\n"),
+    ],
+    // The cache's contents are not compared, but a clone in it makes eject keep the folder.
+    [
+      ".calavera/cache",
+      async () => {
+        await write(".calavera/cache/clone/work.md", "Not pushed yet.\n");
+        assert.equal(git(".calavera/cache/clone", ["init", "-q"]).status, 0);
+      },
+    ],
+  ];
+  for (const [path, arrive] of arrivals) {
+    await inWorkspace(async (root) => {
+      await manifest(".", ["packages/*"]);
+      await manifest("packages/app");
+      await writeFile("calavera.config.json", '{ "integrations": [] }\n');
+      await write(".calavera/cache/index", "x\n");
+      /** @type {Record<string, string>} */
+      let before = {};
+      await assert.rejects(
+        approve(root, async () => {
+          await arrive(root);
+          before = await snapshotDirectory(".");
+        }),
+        (/** @type {Error} */ error) =>
+          error.message.includes(`because ${path} changed since eject listed`),
+        path,
+      );
+      assert.deepEqual(await snapshotDirectory("."), before, path);
+    });
+  }
+});
+
 // ---- Decision 2: which folders belong to the project ----
 
 /** The workspace of ADR-0033, Decision 2, with a footprint in every folder. */
@@ -351,6 +396,30 @@ for (const [start, name] of [
     });
   });
 }
+
+test("a workspace that Calavera does not manage is ignored, and the folder eject runs in is not", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".", ["packages/*"]);
+    for (const folder of [".", "packages/app", "packages/lib"]) {
+      if (folder !== ".") await manifest(folder);
+      // No folder has a state, a lock, or a recipe, so these can be the person's own files.
+      await writeFile(join(folder, "CALAVERA.md"), "# Mine\n");
+    }
+    const result = await eject(join(root, "packages/app"));
+    assert.deepEqual(listed(result), { ".": ["CALAVERA.md"] });
+    assert.deepEqual(result.elsewhere, []);
+    assert.equal(await readFile("CALAVERA.md", "utf8"), "# Mine\n");
+    assert.equal(await readFile("packages/lib/CALAVERA.md", "utf8"), "# Mine\n");
+
+    // One managed folder makes the workspace managed (ADR-0030, Decision 4).
+    await writeFile("packages/lib/calavera.config.json", "{}\n");
+    const managed = await eject(join(root, "packages/app"));
+    assert.deepEqual(listed(managed), {
+      "packages/lib": ["CALAVERA.md", "calavera.config.json"],
+      ".": ["CALAVERA.md"],
+    });
+  });
+});
 
 test("a workspace without Git is covered whole, and a member with a repository of its own is not", async () => {
   await inWorkspace(
@@ -572,6 +641,60 @@ test("--config adds its recipe to the default one, and two spellings of a path a
   });
 });
 
+test("a name in another case is not Calavera's, or is the same file, as the disk says", async () => {
+  await inWorkspace(async (root) => {
+    await write("package.json", '{ "name": "x", "ai": {} }\n');
+    await writeFile("calavera.config.json", '{ "integrations": [] }\n');
+    await writeFile("calavera.md", "# Our own page\n");
+    const ignoresCase = await readFile("CALAVERA.CONFIG.JSON").then(
+      () => true,
+      () => false,
+    );
+    await assert.rejects(
+      eject(root, ["--yes", "--config", "Package.json"]),
+      /names a package\.json/,
+    );
+    if (ignoresCase) {
+      const spelled = await eject(root, ["--dry-run", "--config", "CALAVERA.CONFIG.JSON"]);
+      assert.deepEqual(listed(spelled), { ".": ["calavera.config.json"] });
+    }
+    assert.deepEqual(listed(await eject(root)), { ".": ["calavera.config.json"] });
+    assert.equal(await readFile("calavera.md", "utf8"), "# Our own page\n");
+  });
+});
+
+test("a folder outside the project that cannot be read does not lose the report", async () => {
+  await ejectBeside(
+    async () => {
+      await manifest("packages/vendor");
+      assert.equal(git("packages/vendor", ["init", "-q"]).status, 0);
+      await smallFootprint("packages/vendor");
+      await chmod("packages/vendor/.vite-hooks", 0o000);
+    },
+    async (result) => {
+      await chmod("packages/vendor/.vite-hooks", 0o700);
+      assert.equal(result.status, "ejected");
+      assert.deepEqual(listed(result), { "packages/app": SMALL_PATHS });
+      assert.deepEqual(
+        result.elsewhere.map(({ directory, paths }) => [directory, paths.toSorted()]),
+        [["packages/vendor", SMALL_PATHS.filter((path) => path !== HOOK)]],
+      );
+    },
+  );
+});
+
+test("a Git hook script that links to another one in its folder is covered by it", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await smallFootprint(".");
+    await symlink("pre-commit", ".vite-hooks/pre-push");
+    const result = await eject(root);
+    assert.deepEqual(listed(result), { ".": SMALL_PATHS });
+    assert.deepEqual(result.folders[0]?.reported, []);
+    assert.equal(await readFile(HOOK, "utf8"), "#!/bin/sh\necho hook-x\nvp staged\n");
+  });
+});
+
 test("a folder in place of the state is kept, and the run fails because the project is still managed", async () => {
   await ejectBeside(
     async () => {
@@ -692,6 +815,9 @@ test("a linked .calavera goes last, and stays when another removal fails", async
     await smallFootprint(".");
     await rm(".calavera", { recursive: true });
     await write(join(outside, "state.json"), "{}\n");
+    // eject removes these when it empties them, but never through a link.
+    await mkdir(join(outside, "packages"));
+    await mkdir(join(outside, ".staging"));
     await symlink(outside, ".calavera");
     const before = await snapshotDirectory(outside);
     await write(".agents/calavera/mcp.md", "# Notes\n");

@@ -98,10 +98,12 @@ import {
 } from "./clean-summary.js";
 import {
   assertEjectConfig,
+  assertSameList,
   assertUnchanged,
   checkedRecipePath,
   foldersWithPendingTransaction,
   footprintIn,
+  isManagedWorkspace,
   planEject,
   recoverPendingTransactions,
   recoveredClauses,
@@ -8001,10 +8003,19 @@ export async function ejectProject(options, runtime = {}) {
   const refuse = !options.dryRun && !options.assumeYes && !interactive;
   assertEjectConfig(options.config);
   const start = await realpath(process.cwd());
-  const project = await findProjectFolders(start);
-  const { root, folders } = project;
-  const recipePath = await checkedRecipePath(start, options.config, { folders, readRecipe });
+  const workspace = await findProjectFolders(start);
+  const recipePath = await checkedRecipePath(start, options.config, {
+    folders: workspace.folders,
+    readRecipe,
+  });
+  // ADR-0033, Decision 2: a workspace that Calavera does not manage is ignored.
+  const isManaged = recipePath !== undefined || (await isManagedWorkspace(workspace.folders));
+  const { root, folders, outside } = isManaged
+    ? workspace
+    : { root: start, folders: [start], outside: [] };
   await refuseRunningCommands(folders);
+  // Read before anything is removed, so no failure here can hide what the run removed.
+  const elsewhere = await ejectFootprintElsewhere({ root, folders: workspace.folders, outside });
 
   /** @param {string} folder */
   const nameOf = (folder) => relative(root, folder).split(sep).join("/") || ".";
@@ -8037,7 +8048,7 @@ export async function ejectProject(options, runtime = {}) {
         }),
       )
     ).filter(hasEjectReport),
-    elsewhere: await ejectFootprintElsewhere(project),
+    elsewhere,
   });
 
   // A dry run and a refused run write nothing, so they cannot recover a pending artifact
@@ -8058,8 +8069,8 @@ export async function ejectProject(options, runtime = {}) {
   }
   recovered = await recoverPendingTransactions(folders);
   const prefix = recoveredPrefix(folders, recovered);
-  try {
-    plans = await planEject(folders, {
+  const list = () =>
+    planEject(folders, {
       sources: {
         mcpLaunchCommands: mcpLaunchCommands(),
         guidanceTexts: (folder) => agentBootstrapTexts(projectFormatterLoader(folder)),
@@ -8067,14 +8078,25 @@ export async function ejectProject(options, runtime = {}) {
       },
       ...(recipePath === undefined ? {} : { recipe: { root: start, path: recipePath } }),
     });
-  } catch (error) {
-    // #612: what a rollback restored and removed is reported before the error that stops the run
-    // after it, because the rollback already changed files.
-    if (prefix === "") throw error;
-    throw new Error(`${prefix}${error instanceof Error ? error.message : String(error)}`, {
-      cause: error,
-    });
-  }
+  /**
+   * #612: what a rollback restored and removed is reported before the error that stops the run after
+   * it, because the rollback already changed files.
+   *
+   * @param {() => Promise<void>} step
+   */
+  const afterRollback = async (step) => {
+    try {
+      await step();
+    } catch (error) {
+      if (prefix === "") throw error;
+      throw new Error(`${prefix}${error instanceof Error ? error.message : String(error)}`, {
+        cause: error,
+      });
+    }
+  };
+  await afterRollback(async () => {
+    plans = await list();
+  });
 
   const count = plans.reduce((total, { items }) => total + items.length, 0);
   const listed = plans.filter(({ items }) => items.length > 0).length;
@@ -8128,10 +8150,15 @@ export async function ejectProject(options, runtime = {}) {
     }
   }
 
-  // Both checks cover every folder before anything goes in any of them. The one for a running
-  // command comes last, so nothing but the removal follows it.
-  await assertUnchanged(plans);
-  await refuseRunningCommands(folders);
+  // These checks cover every folder before anything goes in any of them. A running command is named
+  // before the second list, which it would also change, and once more so that nothing but the removal
+  // follows that check.
+  await afterRollback(async () => {
+    await assertUnchanged(plans);
+    await refuseRunningCommands(folders);
+    await assertSameList(plans, await list());
+    await refuseRunningCommands(folders);
+  });
   /** @type {Map<import("./eject.js").EjectPlan, EjectResultItem[]>} */
   const done = new Map();
   for (const plan of plans) done.set(plan, ejectOutcomeItems(plan, await removeItems(plan)));

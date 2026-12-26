@@ -86,7 +86,7 @@ Run in `repo`, `app`, `one`, or `lib`, `eject` covers those four folders. Run in
 
 ADR-0030, Decision 4, walks up to the nearest folder that `isWorkspaceRoot` recognizes. This ADR refines that in one case (question 5): when the nearest root does not list the folder but a higher one does, the higher one counts. Otherwise the root would include the member while the member would not include the root. Item 6 finds the mode of a project with the same function, so the two never disagree about which folders belong to it.
 
-**A parent workspace that Calavera does not manage is ignored** (owner decision, 2026-12-25). `eject` lists nothing there and changes nothing there. "Managed" has the meaning of ADR-0030, Decision 4: a workspace is managed when any of its folders is. A root without records of its own therefore still counts when another of its members has some, because an integration can be applied from each member and leave nothing at the root.
+**A parent workspace that Calavera does not manage is ignored** (owner decision, 2026-12-25). `eject` lists nothing there and changes nothing there. "Managed" has the meaning of ADR-0030, Decision 4: a workspace is managed when any of its folders is. A root without records of its own therefore still counts when another of its members has some, because an integration can be applied from each member and leave nothing at the root. When no folder of the workspace is managed, `eject` covers only the folder it runs in.
 
 A folder counts as a member of a root only when all of these hold:
 
@@ -122,13 +122,13 @@ When `eject` keeps the state, the lock, or the recipe under one of these rules, 
 - it is a regular file, or a link to one;
 - `recipeFromJSON` in `packages/cli/src/index.js` accepts the content, which has the field `integrations` or `ai`.
 
-The refusal of `package.json` stays. Two spellings of one path, such as `./calavera.config.json`, are one item. `calavera.config.json` itself needs no test of its content, because its name is Calavera's.
+The refusal of `package.json` stays. Two spellings of one path, such as `./calavera.config.json`, are one item. On a file system that ignores case, a name that differs only in case, such as `Package.json`, gets the same refusal, and a file such as `calavera.md` is not `CALAVERA.md`. `calavera.config.json` itself needs no test of its content, because its name is Calavera's.
 
 ### 4. The list and the check before removal
 
 The list groups the items by folder. A heading names the folder relative to the root of the project, and `.` is the root. Folders without anything to say are left out. Above the groups, the list says how many folders it covers, and it names the folder `eject` ran in when that folder is not the root, because that person may not expect the rest.
 
-After approval, `eject` reads every item of every folder again. When one item changed, nothing is removed in any folder, and the message names the folder and the item. The removal starts directly after that check.
+After approval, `eject` reads every item of every folder again. When one item changed, nothing is removed in any folder, and the message names the folder and the item. `eject` then lists every folder a second time, and stops in the same way when the second list has something that the first one did not, such as a state that arrived while the prompt waited. The removal starts directly after these checks.
 
 | Item                                                                                                                     | What the check reads                                                                       |
 | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
@@ -142,7 +142,7 @@ For every item, the check also reads the kind of entry, the target of a link, an
 
 One function computes the value for the third row. It extends what `packageCopyHash` hashes with links, empty folders, and kinds. An entry it cannot read stops the run, except in `.calavera/tmp/`: when `eject` cannot read that folder, it keeps and reports it, as today.
 
-The state, the lock, and the plan can change through Calavera itself, for example when another command runs while the prompt waits. The check catches that as it catches any other change.
+The state, the lock, and the plan can change or arrive through Calavera itself, for example when another command runs while the prompt waits. The check catches that as it catches any other change.
 
 **Edits that `eject` cannot detect.** No record covers the contents of `.calavera/.staging/`, `.calavera/.transactions`, `.calavera/cache`, or the files in a package folder outside its payload, so the list cannot mark an edit there. This ADR adds no record for it. The list says that edits cannot be detected, as today. The check above catches every change made after the list, except inside the cache, which ADR-0030 accepts.
 
@@ -194,7 +194,7 @@ This changes one sentence of ADR-0016, Decision 2, which says that apply does no
 `eject` checks the file and does not create one of its own (question 6):
 
 - It looks for a running command in every folder of the project twice: before it lists anything, and in the check before removal (Decision 4). When it finds one, it changes nothing and stops with the message and the remedy the lock gives today, with the folder. A dry run and a refused run make the first check only.
-- A command that starts and ends while the prompt waits changes the files it writes, so the check before removal finds that too.
+- A command that starts and ends while the prompt waits changes or creates the files it writes, so the checks before removal find that too.
 - What a stopped command left, the lock file and the temporary files beside it, is Calavera's own. `eject` lists and removes it.
 - The check belongs to the command `eject`, not to the functions that list and remove. [#1604](https://github.com/schalkneethling/create-project-calavera/issues/1604) can therefore call those inside an apply that holds the lock.
 

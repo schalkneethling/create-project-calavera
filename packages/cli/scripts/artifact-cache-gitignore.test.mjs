@@ -827,9 +827,11 @@ for (const edit of ["the base skill", "the artifact-cache block"]) {
       );
 
       const after = await snapshotDirectory();
-      await runArtifactCommand(artifactOptions("status", { checkUpdates: true }), registry()).catch(
-        () => {},
+      const status = await runArtifactCommand(
+        artifactOptions("status", { checkUpdates: true }),
+        registry(),
       );
+      assert.equal(status.phase, "unmanaged");
       assert.deepEqual(await snapshotDirectory(), after);
     });
   });

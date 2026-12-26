@@ -33,6 +33,16 @@ export async function entryKind(path) {
 }
 
 /**
+ * Whether the folder that holds `path` has an entry of exactly this name. On a file system that
+ * ignores case, a person's `calavera.md` also answers to `CALAVERA.md`, and it is not Calavera's.
+ *
+ * @param {string} path The path of an entry that exists.
+ */
+export async function hasExactName(path) {
+  return (await readdir(dirname(path))).includes(basename(path));
+}
+
+/**
  * Whether `path` leads to a regular file, through any symbolic link.
  *
  * @param {string} path
