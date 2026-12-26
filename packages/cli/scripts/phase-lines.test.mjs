@@ -180,7 +180,7 @@ test("an incomplete line names the records that remain and the ones that are mis
   });
   const incomplete = (/** @type {Record<string, unknown>} */ fields) =>
     line({ phase: "incomplete", records: records(fields) }).message;
-  const remedy = `If the recipe is saved elsewhere, pass --config <path>; otherwise restore the missing record from version control, or run ${RUN} eject ${FLAGS} without --yes to finish removing Calavera's footprint.`;
+  const remedy = `If the recipe is saved elsewhere, pass --config <path>; otherwise restore the missing record from version control, or run ${RUN} eject ${FLAGS} to finish removing Calavera's footprint.`;
   assert.equal(
     incomplete({ recipe: true, lockEntries: 2 }),
     `Some of Calavera's records are gone: the recipe ${CONFIG} and .calavera/artifacts.lock.json remain, but .calavera/state.json is missing. ${remedy}`,

@@ -415,7 +415,7 @@ test("artifacts doctor reports a pending transaction without recovering it or re
 test("--check-updates writes nothing into a project outside composed, applied, and drifted", async () => {
   await inProject(async () => {
     await applied([], [ARTIFACT]);
-    // incomplete: the recipe and the lock remain, the state is gone, as eject --yes leaves them.
+    // incomplete: the recipe and the lock remain, the state is gone.
     await rm(STATE);
     await rm(".gitignore", { force: true });
     const before = await snapshotDirectory();

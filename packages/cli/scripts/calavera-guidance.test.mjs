@@ -493,7 +493,7 @@ test("eject keeps a link at AGENTS.md, although Calavera created the file it rep
   });
 });
 
-test("eject says why an edited CALAVERA.md needs approval", async () => {
+test("eject marks an edited CALAVERA.md and says why", async () => {
   await inProject(async () => {
     await bootstrap();
     await writeFile("CALAVERA.md", "# Mine\n");

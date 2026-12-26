@@ -1448,7 +1448,7 @@ async function artifactStatus(
   const resolvesPackages = Boolean(options.checkUpdates && phase.artifacts.length > 0);
   // ADR-0020, Decision 1: the cache block belongs to a project whose records it joins, so it is
   // planned and the project's cache used only with a state file, in composed, applied, or drifted.
-  // In any other phase, such as what eject --yes leaves, the report resolves through a temporary
+  // In any other phase, such as once the state is gone, the report resolves through a temporary
   // cache, as a dry run does, and writes nothing. A read-only report (#1052) never plans it.
   const writesCache =
     !readOnly &&

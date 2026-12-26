@@ -134,7 +134,7 @@ function incompleteMessage(result, run, config) {
       ? `${LIST.format(missing)} ${missing.length === 1 ? "is" : "are"} missing`
       : "";
   const found = [remainText, missingText].filter(Boolean).join(", but ");
-  return `Some of Calavera's records are gone: ${found}. If the recipe is saved elsewhere, pass --config <path>; otherwise restore the missing record from version control, or run ${run("eject")} without --yes to finish removing Calavera's footprint.`;
+  return `Some of Calavera's records are gone: ${found}. If the recipe is saved elsewhere, pass --config <path>; otherwise restore the missing record from version control, or run ${run("eject")} to finish removing Calavera's footprint.`;
 }
 
 /** @param {string} text */
