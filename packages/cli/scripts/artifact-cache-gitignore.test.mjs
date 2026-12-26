@@ -792,11 +792,10 @@ for (const { name, rerun, options, setup } of commands) {
   });
 }
 
-// #1112, owner decision of 2026-11-26: when `eject --yes` keeps the state, it keeps the cache
-// block that state records, so the project stays a consistent applied project and
-// --check-updates has nothing to write back.
+// ADR-0033: `eject --yes` removes the state and the cache block together, edited or not, so no
+// record is left for `--check-updates` to act on, and it writes nothing back.
 for (const edit of ["the base skill", "the artifact-cache block"]) {
-  test(`when --yes keeps the state because ${edit} was edited, it keeps the cache block, and --check-updates writes nothing`, async () => {
+  test(`--yes removes the state and the cache block although ${edit} was edited, and --check-updates writes nothing back`, async () => {
     await inProject(undefined, async () => {
       // An applied project with a locked artifact, its cache block, and the base skill.
       await agentBootstrap({ mcpHarness: "skip", packageManager: "npm" });
@@ -817,36 +816,21 @@ for (const edit of ["the base skill", "the artifact-cache block"]) {
       }
 
       const yes = await ejectProject(parseArgs(["eject", "--yes"]), { interactive: false });
-      const outcome = (/** @type {string} */ kind) =>
-        yes.items.find((item) => item.kind === kind)?.outcome;
-      assert.equal(outcome("state"), "left");
-      assert.equal(outcome("artifact-cache-block"), "left");
-      assert.match(await readFile(".gitignore", "utf8"), /# calavera:artifact-cache:start/);
-      // The dry run says so before --yes runs (ADR-0017, Decision 5).
-      if (edit === "the base skill") {
-        const block = yes.items.find((item) => item.kind === "artifact-cache-block");
-        assert.equal(block?.keptRecord, true);
-      }
-
-      const gitignoreAfter = await readFile(".gitignore", "utf8");
-      const stateAfter = await readFile(".calavera/state.json", "utf8");
-      const checkUpdates = runArtifactCommand(
-        artifactOptions("status", { checkUpdates: true }),
-        registry(),
+      const items = yes.folders.flatMap((folder) => folder.items);
+      const find = (/** @type {string} */ kind) => items.find((item) => item.kind === kind);
+      assert.equal(find("state")?.outcome, "removed");
+      assert.equal(find("gitignore")?.outcome, "removed");
+      assert.equal(
+        find(edit === "the base skill" ? "base-skill" : "gitignore")?.edits,
+        "edited",
+        "the list marks the edit",
       );
-      if (edit === "the base skill") {
-        // The kept block already holds the cache's line, so the plan leaves it unchanged.
-        const { ignoreChanges } = await checkUpdates;
-        assert.deepEqual(
-          ignoreChanges.filter(({ type }) => type !== "unchanged"),
-          [],
-        );
-      } else {
-        // The edited block stops --check-updates before it writes anything, as it stops apply.
-        await assert.rejects(checkUpdates, /Calavera stopped before writing anything/);
-      }
-      assert.equal(await readFile(".gitignore", "utf8"), gitignoreAfter);
-      assert.equal(await readFile(".calavera/state.json", "utf8"), stateAfter);
+
+      const after = await snapshotDirectory();
+      await runArtifactCommand(artifactOptions("status", { checkUpdates: true }), registry()).catch(
+        () => {},
+      );
+      assert.deepEqual(await snapshotDirectory(), after);
     });
   });
 }

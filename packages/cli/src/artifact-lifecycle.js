@@ -20,7 +20,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import nodePath, { dirname, join, relative, resolve, sep } from "node:path";
+import nodePath, { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { hostname, tmpdir } from "node:os";
 import { performance } from "node:perf_hooks";
 
@@ -491,7 +491,7 @@ export async function pendingTransactionRemedy(config, commandName, rollbackFile
 export async function pendingRollbackFiles() {
   let operations;
   try {
-    ({ operations } = await readTransactionJournal());
+    ({ operations } = await readTransactionJournal(resolve(".")));
   } catch {
     return null;
   }
@@ -2561,17 +2561,19 @@ function normalizeSelections(ai) {
 }
 
 /** @returns {Promise<{ schemaVersion: number, artifacts: ArtifactLockEntry[] }>} */
-export async function readLock() {
-  if (!(await fileExists(LOCK_PATH))) return { schemaVersion: 1, artifacts: [] };
-  const lock = await readJson(LOCK_PATH);
+/** @param {string} [root] The project folder. */
+export async function readLock(root = ".") {
+  const path = join(root, LOCK_PATH);
+  if (!(await fileExists(path))) return { schemaVersion: 1, artifacts: [] };
+  const lock = await readJson(path);
   if (!Array.isArray(lock.artifacts)) throw new Error("Invalid artifact lockfile.");
   return /** @type {{ schemaVersion: number, artifacts: ArtifactLockEntry[] }} */ (lock);
 }
 
-export async function readState() {
-  return (await fileExists(STATE_PATH))
-    ? normalizeState(await readJson(STATE_PATH))
-    : createEmptyState();
+/** @param {string} [root] The project folder. */
+export async function readState(root = ".") {
+  const path = join(root, STATE_PATH);
+  return (await fileExists(path)) ? normalizeState(await readJson(path)) : createEmptyState();
 }
 
 /** @param {string} path @returns {Promise<Record<string, unknown>>} */
@@ -2996,15 +2998,16 @@ export function rolledBackTransactionClause({ restored, removed }) {
  * journal. With `readOnly`, as in a dry run, it throws instead, because the rollback writes files.
  * Returns what the rollback changed, or null when no transaction was pending.
  *
- * @param {{ readOnly?: boolean }} [options]
+ * @param {{ readOnly?: boolean, root?: string }} [options] `root` is the project folder.
  * @returns {Promise<RolledBackTransaction | null>}
  */
-export async function recoverArtifactTransaction(options = {}) {
-  if (!(await fileExists(TRANSACTION_PATH))) return null;
-  if (options.readOnly) {
+export async function recoverArtifactTransaction({ readOnly = false, root = "." } = {}) {
+  const projectRoot = resolve(root);
+  const journalPath = join(projectRoot, TRANSACTION_PATH);
+  if (!(await fileExists(journalPath))) return null;
+  if (readOnly) {
     // #611: a journal that a running command is committing needs no recovery, only time.
-    const holder = await transactionLockHolder(resolve(TRANSACTION_LOCK_PATH));
-    if (holder?.running) throw new Error(runningLockRefusal(holder));
+    await refuseRunningCommand(root);
     throw new Error("A pending artifact transaction requires recovery before a dry run.");
   }
   // #611: only the command that holds the lock rolls a journal back, so a journal that another
@@ -3012,30 +3015,33 @@ export async function recoverArtifactTransaction(options = {}) {
   return withArtifactTransactionLock(async () => {
     // Another command may have finished its commit, and removed the journal, between this
     // command's check for the journal above and its taking the lock.
-    if (!(await fileExists(TRANSACTION_PATH))) return null;
-    const { transactionRoot, operations, createdFolders } = await readTransactionJournal();
-    await refuseEditedRollbackTargets(resolve("."), operations);
-    const rolledBack = await rollBackArtifactOperations(resolve("."), operations);
-    rolledBack.removed.push(...(await removeEmptyCreatedFolders(createdFolders, transactionRoot)));
+    if (!(await fileExists(journalPath))) return null;
+    const { transactionRoot, operations, createdFolders } =
+      await readTransactionJournal(projectRoot);
+    await refuseEditedRollbackTargets(projectRoot, operations);
+    const rolledBack = await rollBackArtifactOperations(projectRoot, operations);
+    rolledBack.removed.push(
+      ...(await removeEmptyCreatedFolders(projectRoot, createdFolders, transactionRoot)),
+    );
     // #612: the rollback reaches the disk before the journal's removal does, and the removal
     // before the backups' removal, so a power loss never leaves a half-restored project without
     // its journal, or a journal whose backups are gone.
     await flushFolders(movedFolders(operations, createdFolders));
-    await rm(TRANSACTION_PATH, { force: true });
-    await flushFolder(dirname(resolve(TRANSACTION_PATH)));
+    await rm(journalPath, { force: true });
+    await flushFolder(dirname(journalPath));
     // The rollback is complete once the journal is gone, so a transaction folder that stays is
     // reported, not an error, and the report of what the rollback changed is never lost.
     try {
       await rm(transactionRoot, { recursive: true, force: true });
     } catch (error) {
       logger.warn(
-        `Calavera rolled back the interrupted artifact transaction but could not remove its folder ${relative(resolve("."), transactionRoot)}: ${messageOf(error)} The folder holds no state that Calavera reads, so you can remove it.`,
+        `Calavera rolled back the interrupted artifact transaction but could not remove its folder ${relative(projectRoot, transactionRoot)}: ${messageOf(error)} The folder holds no state that Calavera reads, so you can remove it.`,
       );
     }
     // #606: the folder that held the transaction goes too once it is empty.
-    await removeEmptyTransactionRoot();
+    await removeEmptyTransactionRoot(projectRoot);
     return rolledBack;
-  });
+  }, root);
 }
 
 /**
@@ -3048,10 +3054,11 @@ export async function recoverArtifactTransaction(options = {}) {
  * `removedFolderMarker`, whose name reaches the disk first. So a folder that is gone counts as
  * removed only when a rollback found it, never when the stopped commit had not created it yet.
  *
+ * @param {string} projectRoot
  * @param {string[]} folders
  * @param {string} transactionRoot
  */
-async function removeEmptyCreatedFolders(folders, transactionRoot) {
+async function removeEmptyCreatedFolders(projectRoot, folders, transactionRoot) {
   const removed = [];
   for (const [index, folder] of folders.entries()) {
     const marker = removedFolderMarker(transactionRoot, index);
@@ -3067,12 +3074,12 @@ async function removeEmptyCreatedFolders(folders, transactionRoot) {
     }
     try {
       await rmdir(folder);
-      removed.push(relative(resolve("."), folder));
+      removed.push(relative(projectRoot, folder));
     } catch (error) {
       const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "";
       if (!KEPT_FOLDER_CODES.has(code)) throw error;
       if (code === "ENOENT") {
-        if (await pathExists(marker)) removed.push(relative(resolve("."), folder));
+        if (await pathExists(marker)) removed.push(relative(projectRoot, folder));
       } else if (await pathExists(marker)) {
         // The folder stays, so its marker goes: a folder the person removes before a stopped
         // rollback resumes is then not reported as one the rollback removed.
@@ -3132,11 +3139,14 @@ async function removeStagingFolder(stagingRoot) {
  * folder on Windows. A folder that cannot be removed for another reason is named in a warning, not
  * as a leftover: a pending journal can keep its backups in it, so the leftover's remedy, to remove
  * the folder, would not be safe (review of #606).
+ *
+ * @param {string} [projectRoot]
  */
-async function removeEmptyTransactionRoot() {
+async function removeEmptyTransactionRoot(projectRoot = ".") {
+  const path = join(projectRoot, TRANSACTION_ROOT);
   try {
-    if ((await lstat(TRANSACTION_ROOT)).isSymbolicLink()) return;
-    await rmdir(TRANSACTION_ROOT);
+    if ((await lstat(path)).isSymbolicLink()) return;
+    await rmdir(path);
   } catch (error) {
     const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "";
     if (KEPT_FOLDER_CODES.has(code)) return;
@@ -3169,13 +3179,14 @@ const heldTransactionLocks = new AsyncLocalStorage();
  *
  * @template T
  * @param {() => Promise<T>} run
+ * @param {string} [root] The project folder.
  * @returns {Promise<T>}
  */
-export async function withArtifactTransactionLock(run) {
-  const lockPath = resolve(TRANSACTION_LOCK_PATH);
+export async function withArtifactTransactionLock(run, root = ".") {
+  const lockPath = resolve(root, TRANSACTION_LOCK_PATH);
   const held = heldTransactionLocks.getStore() ?? new Map();
   if (held.get(lockPath)?.released === false) return run();
-  const lock = await acquireTransactionLock(lockPath);
+  const lock = await acquireTransactionLock(lockPath, resolve(root));
   const removeExitCallback = onExit(() => releaseTransactionLockSync(lock));
   const hold = { released: false };
   /** @type {T} */
@@ -3231,13 +3242,14 @@ function messageOf(error) {
  * when a running command holds the lock or the lock does not name one.
  *
  * @param {string} lockPath
+ * @param {string} projectRoot
  * @returns {Promise<TransactionLock>}
  */
-async function acquireTransactionLock(lockPath) {
+async function acquireTransactionLock(lockPath, projectRoot) {
   const folder = dirname(lockPath);
   // #1193: the lock is never written through a linked `.calavera`. apply has refused one already
   // (#1258), but the artifacts commands take the lock before they check the folders they write.
-  await refuseLinkedArtifactFolders([folder]);
+  await refuseLinkedArtifactFolders([folder], projectRoot);
   const createdFolder = !(await pathExists(folder));
   const text = `${JSON.stringify({ pid: process.pid, ...processPlace(), startedAt: new Date().toISOString() })}\n`;
   /** @type {TransactionLockHolder | null} */
@@ -3596,6 +3608,34 @@ function takeoverClaimPath(lockPath, text) {
 }
 
 /**
+ * Stops while another running command holds the transaction lock of the project at `root`, or while
+ * the lock does not say which command does. It takes no lock itself (ADR-0033, Decision 7).
+ *
+ * @param {string} [root] The project folder.
+ */
+export async function refuseRunningCommand(root = ".") {
+  const holder = await transactionLockHolder(resolve(root, TRANSACTION_LOCK_PATH));
+  if (holder?.running) throw new Error(runningLockRefusal(holder));
+}
+
+/** The names that `createFileExclusively` and `takeoverClaimPath` give the files beside the lock. */
+const LOCK_COMPANION = /^(?:\d+\.[0-9a-f-]{36}\.tmp|[0-9a-f]{64}\.takeover)$/;
+
+/**
+ * Whether `name`, an entry of `.calavera/`, is the transaction lock or a temporary file that taking
+ * it leaves when the command stops (ADR-0033, Decision 7).
+ *
+ * @param {string} name
+ */
+export function isTransactionLockFile(name) {
+  const lock = basename(TRANSACTION_LOCK_PATH);
+  return (
+    name === lock ||
+    (name.startsWith(`${lock}.`) && LOCK_COMPANION.test(name.slice(lock.length + 1)))
+  );
+}
+
+/**
  * The message that stops a command while another running command holds the lock.
  *
  * @param {TransactionLockHolder} holder
@@ -3873,9 +3913,11 @@ function rollbackStoppedMessage(index, count, reason) {
  * rollback moves anything, and `rollBackArtifactOperations` checks for a symbolic link again before
  * each step; a process that replaces a folder with a link between that check and the step's `rm`
  * or `rename` is not detected.
+ *
+ * @param {string} projectRoot
  */
-async function readTransactionJournal() {
-  const journal = await readJson(TRANSACTION_PATH);
+async function readTransactionJournal(projectRoot) {
+  const journal = await readJson(join(projectRoot, TRANSACTION_PATH));
   if (
     journal.schemaVersion !== 1 ||
     typeof journal.transactionRoot !== "string" ||
@@ -3883,9 +3925,8 @@ async function readTransactionJournal() {
   ) {
     throw new Error("Invalid artifact transaction journal.");
   }
-  const projectRoot = resolve(".");
   const transactionRoot = resolve(journal.transactionRoot);
-  if (!isPathBelow(resolve(TRANSACTION_ROOT), transactionRoot)) {
+  if (!isPathBelow(join(projectRoot, TRANSACTION_ROOT), transactionRoot)) {
     throw new Error("Invalid artifact transaction root.");
   }
   const operations = journal.operations.map((operation, index) => {
@@ -4081,9 +4122,10 @@ async function linkedJournalPath(projectRoot, transactionRoot, operations) {
  * `link` (#1193, owner decision of 2026-11-23).
  *
  * @param {string} link
+ * @param {string} [projectRoot]
  */
-function linkedFolderRefusal(link) {
-  const path = relative(resolve("."), link);
+function linkedFolderRefusal(link, projectRoot = resolve(".")) {
+  const path = relative(projectRoot, link);
   return `Calavera does not write artifacts through the symbolic link ${path}. Replace ${path} with a real folder, then run the command again.`;
 }
 
@@ -4100,10 +4142,11 @@ function linkedFolderRefusal(link) {
  * this check is the only one that stops them from writing it through a linked `.calavera` (#1258).
  *
  * @param {string[]} folders Project paths of the folders the command writes into.
+ * @param {string} [root] The project folder.
  */
-export async function refuseLinkedArtifactFolders(folders) {
-  const link = await firstLinkedFolder(folders);
-  if (link !== null) throw new Error(linkedFolderRefusal(link));
+export async function refuseLinkedArtifactFolders(folders, root = ".") {
+  const link = await firstLinkedFolder(folders, root);
+  if (link !== null) throw new Error(linkedFolderRefusal(link, resolve(root)));
 }
 
 /**
@@ -4112,12 +4155,13 @@ export async function refuseLinkedArtifactFolders(folders) {
  * differs only in capitals on a file system that ignores them is not a link.
  *
  * @param {string[]} folders Project paths of the folders the command writes into.
+ * @param {string} [root] The project folder.
  * @returns {Promise<string | null>}
  */
-export async function firstLinkedFolder(folders) {
-  const projectRoot = resolve(".");
+export async function firstLinkedFolder(folders, root = ".") {
+  const projectRoot = resolve(root);
   for (const folder of folders) {
-    const link = await linkedFolder(projectRoot, resolve(folder));
+    const link = await linkedFolder(projectRoot, resolve(projectRoot, folder));
     if (link !== null) return link;
   }
   return null;

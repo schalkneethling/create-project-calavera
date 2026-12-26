@@ -21,7 +21,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { executeEject, footprintIn, planEject, selectEjectItems } from "../src/eject.js";
+import { footprintIn } from "../src/eject.js";
+import { executeEject, planEject } from "./eject-one-folder.mjs";
 import { agentBootstrap, agentBootstrapTexts, formatHelp, parseArgs } from "../src/index.js";
 import { withCreatedAgentsFile } from "../src/state.js";
 import { loadProjectFormatter } from "../src/utils/project-formatter.js";
@@ -81,7 +82,7 @@ async function eject() {
     guidance: await agentBootstrapTexts(loadFormatter),
     loadFormatter,
   });
-  const outcome = await executeEject(selectEjectItems(plan, { assumeYes: false }).remove);
+  const outcome = await executeEject(plan.items);
   assert.deepEqual(outcome.failed, []);
   return plan;
 }
@@ -225,7 +226,7 @@ test("an edited whole-file AGENTS.md keeps every byte, gets the section, and is 
   });
 });
 
-test("an edited section stays and is reported", async () => {
+test("an edited section stays when the bootstrap runs, and goes with eject", async () => {
   await inProject(async () => {
     const edited = `${MINE}\n${earlierSections[0].text.replace("# Calavera", "# Mine, Calavera")}`;
     await writeFile("AGENTS.md", edited);
@@ -234,12 +235,11 @@ test("an edited section stays and is reported", async () => {
     assert.equal(changeFor(result, "AGENTS.md")?.type, "skip");
     assert.match(changeFor(result, "AGENTS.md")?.reason ?? "", /was edited or reformatted/);
     assert.equal(await read("CALAVERA.md"), await currentGuidance());
+    // eject removes the section, edited or not, and keeps every line outside it.
     const plan = await eject();
-    assert.match(
-      plan.reported.find(({ path }) => path === "AGENTS.md")?.reason ?? "",
-      /was edited or reformatted/,
-    );
-    assert.equal(await read("AGENTS.md"), edited);
+    assert.deepEqual(plan.reported, []);
+    assert.equal(plan.items.find(({ path }) => path === "AGENTS.md")?.edits, "edited");
+    assert.equal(await read("AGENTS.md"), MINE);
   });
 });
 
@@ -322,7 +322,7 @@ test("eject removes an earlier release's unedited section", async () => {
   }
 });
 
-test("an edited CALAVERA.md is listed as edited and removed only after approval", async () => {
+test("an edited CALAVERA.md is listed as edited", async () => {
   await inProject(async () => {
     await writeFile("CALAVERA.md", `${await currentGuidance()}- Mine.\n`);
     const plan = await planEject({
@@ -334,7 +334,6 @@ test("an edited CALAVERA.md is listed as edited and removed only after approval"
       plan.items.map(({ path, edits }) => [path, edits]),
       [["CALAVERA.md", "edited"]],
     );
-    assert.deepEqual(selectEjectItems(plan, { assumeYes: true }).remove, []);
   });
 });
 

@@ -15,11 +15,9 @@ import {
   runArtifactCommand,
   writtenFingerprint,
 } from "../src/artifact-lifecycle.js";
-import { planEject } from "../src/eject.js";
-import { agentBootstrapTexts } from "../src/index.js";
+import { ejectProject, parseArgs } from "../src/index.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
-import { createMcpServersJsonConfig } from "../src/utils/mcp-config.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
 import { isolateGitConfiguration } from "./git-isolation.mjs";
 import { removeTemporaryFolderAfter } from "../../../scripts/temporary-folder.mjs";
@@ -353,7 +351,7 @@ test("eject says what it rolled back in its message and its JSON result", async 
     const json = runCli(["eject", "--yes", "--json"]);
     assert.equal(json.status, 0, `${json.stdout}\n${json.stderr}`);
     const result = JSON.parse(json.stdout);
-    assert.deepEqual(result.rolledBackTransaction, REPORT);
+    assert.deepEqual(result.folders[0].rolledBackTransaction, REPORT);
     assert.match(result.message, /^eject first rolled back an interrupted artifact transaction, /);
 
     // Without a pending transaction, the result has no report and the message none.
@@ -362,39 +360,28 @@ test("eject says what it rolled back in its message and its JSON result", async 
       `${JSON.stringify(buildRecipe("minimal", [], "npm"), null, 2)}\n`,
     );
     const again = JSON.parse(runCli(["eject", "--yes", "--json"]).stdout);
-    assert.equal(Object.hasOwn(again, "rolledBackTransaction"), false);
+    assert.equal(Object.hasOwn(again.folders[0], "rolledBackTransaction"), false);
     assert.doesNotMatch(again.message, /rolled back/);
   });
 });
 
 // An eject whose plan fails after it rolled back a transaction says first what the rollback
-// changed, and keeps the failure as the cause. Here the project's formatter fails when eject
-// formats .mcp.json without its calavera entry.
+// changed, and keeps the failure as the cause. Here eject cannot parse .mcp.json.
 test("eject that stops after a rollback says what it rolled back, and keeps the cause", async () => {
-  const formatterFailure = new Error("the formatter failed");
-  /** @type {import("../src/utils/project-formatter.js").ProjectFormatter} */
-  const unformatted = { description: "no formatter", format: async (_path, text) => text };
-  const guidance = await agentBootstrapTexts(async () => unformatted);
-  const [npmLaunch] = guidance.mcpLaunchCommands;
   await inProjectWithPendingTransaction(async () => {
     await writePendingTransaction();
-    await writeFile(".mcp.json", `${JSON.stringify(createMcpServersJsonConfig(npmLaunch))}\n`);
+    await writeFile(".mcp.json", "{ not json");
 
     await assert.rejects(
-      planEject({
-        dryRun: false,
-        guidance,
-        loadFormatter: async () => {
-          throw formatterFailure;
-        },
-      }),
+      ejectProject(parseArgs(["eject", "--yes"]), { interactive: false }),
       (/** @type {unknown} */ error) => {
         assert.ok(error instanceof Error);
+        assert.ok(error.cause instanceof Error);
+        assert.match(error.cause.message, /\.mcp\.json/);
         assert.equal(
           error.message,
-          "eject first rolled back an interrupted artifact transaction, which restored .gitignore, and removed .agents/skills/new. the formatter failed",
+          `eject first rolled back an interrupted artifact transaction, which restored .gitignore, and removed .agents/skills/new. ${error.cause.message}`,
         );
-        assert.equal(error.cause, formatterFailure);
         return true;
       },
     );

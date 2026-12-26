@@ -192,7 +192,7 @@ test("clean and eject remove .calavera/tmp/ and what an interrupted run left the
 test("eject moves a package folder into .calavera/tmp/ before it deletes it", async (t) => {
   await inProject(async () => {
     await apply();
-    const { executeEject, planEject, selectEjectItems } = await import("../src/eject.js");
+    const { executeEject, planEject } = await import("./eject-one-folder.mjs");
     const { agentBootstrapTexts } = await import("../src/index.js");
     const { projectFormatterLoader } = await import("../src/utils/project-formatter.js");
     const loadFormatter = projectFormatterLoader(process.cwd());
@@ -215,7 +215,7 @@ test("eject moves a package folder into .calavera/tmp/ before it deletes it", as
       syncBuiltinESMExports();
     });
 
-    const outcome = await executeEject(selectEjectItems(plan, { assumeYes: false }).remove);
+    const outcome = await executeEject(plan.items);
 
     assert.deepEqual(outcome.failed, []);
     assert.ok(destinations.length > 0);
@@ -432,7 +432,7 @@ test("clean lists, then deletes, only the folders an interrupted eject left", as
   });
 });
 
-test("eject --yes keeps .calavera/tmp/ while it holds a file Calavera did not write, and names it", async () => {
+test("eject --yes removes .calavera/tmp/ whole, after the list names a file Calavera did not write", async () => {
   await inProject(async () => {
     await apply();
     await mkdir(TMP, { recursive: true });
@@ -443,7 +443,7 @@ test("eject --yes keeps .calavera/tmp/ while it holds a file Calavera did not wr
 
     await cli(["eject", "--yes"]);
 
-    assert.equal(await readFile(`${TMP}/notes.md`, "utf8"), "mine\n");
+    assert.equal(await exists(TMP), false);
   });
 });
 
@@ -534,7 +534,7 @@ test("apply and clean finish when .calavera cannot be listed", unwritableFolder,
 });
 
 test(
-  "eject --yes finishes and keeps a .calavera/tmp/ it cannot read",
+  "eject --yes keeps a .calavera/tmp/ it cannot read, and the state, and fails",
   unwritableFolder,
   async () => {
     await inProject(async () => {
@@ -542,10 +542,16 @@ test(
       await mkdir(TMP, { recursive: true });
       await chmod(TMP, 0o000);
       try {
-        await cli(["eject", "--yes"]);
+        // Package folders are staged in that folder, so they stay, and the state with them.
+        await assert.rejects(cli(["eject", "--yes"]), (error) => {
+          const { code, stdout } = /** @type {{ code: number, stdout: string }} */ (error);
+          assert.equal(code, 1);
+          assert.match(stdout, /Calavera cannot read all of this item \(EACCES\)/);
+          return true;
+        });
 
         assert.equal(await exists(TMP), true);
-        assert.equal(await exists("calavera.config.json"), true);
+        assert.equal(await exists(".calavera/state.json"), true);
       } finally {
         await chmod(TMP, 0o755);
       }

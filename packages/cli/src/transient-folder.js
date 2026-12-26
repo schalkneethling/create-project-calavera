@@ -5,7 +5,7 @@
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 
 const CALAVERA_ROOT = ".calavera";
 export const TRANSIENT_ROOT = `${CALAVERA_ROOT}/tmp`;
@@ -36,20 +36,26 @@ export async function makeFolder(path) {
 /**
  * Writes `.calavera/tmp/.gitignore` with the single line `*`, unless something is already at that
  * path. The exclusive flag never follows a link there.
+ *
+ * @param {string} [root] The project folder.
  */
-export async function writeTransientIgnore() {
+export async function writeTransientIgnore(root = ".") {
   try {
-    await writeFile(`${TRANSIENT_ROOT}/${IGNORE_NAME}`, IGNORE_TEXT, { flag: "wx" });
+    await writeFile(join(root, TRANSIENT_ROOT, IGNORE_NAME), IGNORE_TEXT, { flag: "wx" });
   } catch (error) {
     if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EEXIST") throw error;
   }
 }
 
-/** Whether `.calavera` and `.calavera/tmp` are both real folders, not links. */
-export async function hasTransientFolder() {
+/**
+ * Whether `.calavera` and `.calavera/tmp` are both real folders, not links.
+ *
+ * @param {string} [root] The project folder.
+ */
+export async function hasTransientFolder(root = ".") {
   for (const path of [CALAVERA_ROOT, TRANSIENT_ROOT]) {
     try {
-      if (!(await lstat(path)).isDirectory()) return false;
+      if (!(await lstat(join(root, path))).isDirectory()) return false;
     } catch (error) {
       const { code } = /** @type {NodeJS.ErrnoException} */ (error);
       if (code === "ENOENT" || code === "ENOTDIR") return false;
@@ -64,13 +70,14 @@ export async function hasTransientFolder() {
  * and `null` when something else is there. A link is not followed, as Git reads no linked
  * `.gitignore`.
  *
+ * @param {string} [root] The project folder.
  * @returns {Promise<string | null | undefined>}
  */
-async function readIgnoreFile() {
+async function readIgnoreFile(root = ".") {
   let handle;
   try {
     handle = await open(
-      `${TRANSIENT_ROOT}/${IGNORE_NAME}`,
+      join(root, TRANSIENT_ROOT, IGNORE_NAME),
       constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
     );
   } catch (error) {
@@ -86,9 +93,13 @@ async function readIgnoreFile() {
   }
 }
 
-/** Whether the folder's `.gitignore` is missing, or is the one Calavera writes. */
-export async function hasOwnIgnoreFile() {
-  const text = await readIgnoreFile();
+/**
+ * Whether the folder's `.gitignore` is missing, or is the one Calavera writes.
+ *
+ * @param {string} [root] The project folder.
+ */
+export async function hasOwnIgnoreFile(root = ".") {
+  const text = await readIgnoreFile(root);
   return text === undefined || text === IGNORE_TEXT;
 }
 
@@ -111,10 +122,11 @@ export async function requireIgnoredTransientFiles() {
 
 // Releases before #1599 advised an MCP host under Bun to point `TMPDIR` at this folder, so it
 // stays while the temporary directory is in it.
-async function holdsTemporaryDirectory() {
+/** @param {string} root */
+async function holdsTemporaryDirectory(root) {
   /** @param {string} path */
   const real = (path) => realpath(path).catch(() => resolve(path));
-  const folder = await real(TRANSIENT_ROOT);
+  const folder = await real(join(root, TRANSIENT_ROOT));
   const temporary = await real(tmpdir());
   return temporary === folder || temporary.startsWith(`${folder}${sep}`);
 }
@@ -122,18 +134,21 @@ async function holdsTemporaryDirectory() {
 /**
  * Removes `.calavera/tmp/` when nothing but the `.gitignore` Calavera wrote is left in it. A linked
  * folder is left as it is.
+ *
+ * @param {string} [root] The project folder.
  */
-export async function removeTransientFolderIfUnused() {
-  if (!(await hasTransientFolder())) return;
+export async function removeTransientFolderIfUnused(root = ".") {
+  if (!(await hasTransientFolder(root))) return;
+  const folder = join(root, TRANSIENT_ROOT);
   try {
-    if ((await readdir(TRANSIENT_ROOT)).some((name) => name !== IGNORE_NAME)) return;
-    if (!(await hasOwnIgnoreFile()) || (await holdsTemporaryDirectory())) return;
-    await rm(`${TRANSIENT_ROOT}/${IGNORE_NAME}`, { force: true });
-    await rmdir(TRANSIENT_ROOT);
+    if ((await readdir(folder)).some((name) => name !== IGNORE_NAME)) return;
+    if (!(await hasOwnIgnoreFile(root)) || (await holdsTemporaryDirectory(root))) return;
+    await rm(join(folder, IGNORE_NAME), { force: true });
+    await rmdir(folder);
   } catch (error) {
     const { code } = /** @type {NodeJS.ErrnoException} */ (error);
     // A dry run that ran at the same time wrote into the folder, so it keeps its `.gitignore`.
-    if (code === "ENOTEMPTY" || code === "EEXIST") await writeTransientIgnore();
+    if (code === "ENOTEMPTY" || code === "EEXIST") await writeTransientIgnore(root);
     else if (code !== "ENOENT") throw error;
   }
 }
@@ -166,17 +181,19 @@ export async function namesUnder(folder) {
  * The folders an interrupted `eject` left in `.calavera/tmp/`, and nothing that only looks like
  * one. A folder that cannot be listed counts as none.
  *
- * @returns {Promise<string[]>}
+ * @param {string} [root] The project folder.
+ * @returns {Promise<string[]>} Paths relative to `root`.
  */
-export async function ejectHolderPaths() {
+export async function ejectHolderPaths(root = ".") {
   /** @type {string[]} */
   const paths = [];
-  if (!(await hasTransientFolder())) return paths;
+  if (!(await hasTransientFolder(root))) return paths;
   try {
-    for (const entry of await readdir(TRANSIENT_ROOT, { withFileTypes: true })) {
+    for (const entry of await readdir(join(root, TRANSIENT_ROOT), { withFileTypes: true })) {
       if (!entry.isDirectory() || !HOLDER_NAME.test(entry.name)) continue;
       const path = `${TRANSIENT_ROOT}/${entry.name}`;
-      if ((await readdir(path)).every((name) => name === HOLDER_CONTENT)) paths.push(path);
+      if ((await readdir(join(root, path))).every((name) => name === HOLDER_CONTENT))
+        paths.push(path);
     }
   } catch (error) {
     const { code } = /** @type {NodeJS.ErrnoException} */ (error);
