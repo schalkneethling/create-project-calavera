@@ -30,9 +30,10 @@ import {
   rm,
   rmdir,
   stat,
+  unlink,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, normalize, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import {
@@ -1687,17 +1688,46 @@ async function unnamedCalaveraEntries() {
 
 /**
  * Stops `eject` when the recipe path names a `package.json`: eject never writes `package.json`
- * (ADR-0017, Decision 4), so it refuses rather than list one for deletion. It runs before anything
- * else, the recovery of a pending transaction included.
+ * (ADR-0017, Decision 4), so it refuses rather than list one for deletion. It also stops when the
+ * path names something that does not lead to a file, such as a folder or a link to one, because
+ * eject lists what the path names as the recipe and deletes it once approved (#1612). A path where
+ * nothing exists passes, and eject lists no recipe. It runs before anything else, the recovery of a
+ * pending transaction included.
  *
  * @param {string} config The recipe's path.
  */
-export function assertEjectConfig(config) {
+export async function assertEjectConfig(config) {
   if (basename(config) === "package.json") {
     throw new Error(
       `eject stopped before removing anything, because the recipe path ${config} names a package.json, which eject never changes. Pass the path of the Calavera recipe, or leave --config out to use ${CONFIG_FILE}.`,
     );
   }
+  let cause;
+  try {
+    if ((await stat(config)).isFile()) return;
+  } catch (error) {
+    const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+    // `stat` also reports ENOENT for a link that leads nowhere, which does exist.
+    if (code === "ENOENT" && !(await present(config))) return;
+    // Any other code, such as EACCES, does not say what the path leads to, which can be a recipe.
+    if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") {
+      throw new Error(
+        `eject stopped before removing anything, because it could not check the recipe path ${config}: ${messageOf(error)}. Fix the cause, then run eject again.`,
+        { cause: error },
+      );
+    }
+    cause = error;
+  }
+  // `normalize` keeps a trailing slash, so "calavera.config.json/", which can name a good recipe, does
+  // not get the remedy that removes it.
+  const remedy =
+    normalize(config) === CONFIG_FILE
+      ? "Move or remove it, or pass the path of the Calavera recipe with --config."
+      : `Pass the path of the Calavera recipe, or leave --config out to use ${CONFIG_FILE}.`;
+  throw new Error(
+    `eject stopped before removing anything, because the recipe path ${config} does not lead to a file, so it is not a Calavera recipe. ${remedy}`,
+    { cause },
+  );
 }
 
 /**
@@ -1714,7 +1744,7 @@ export function assertEjectConfig(config) {
  * @returns {Promise<EjectPlan>}
  */
 export async function planEject({ dryRun, config = CONFIG_FILE, guidance, loadFormatter }) {
-  assertEjectConfig(config);
+  await assertEjectConfig(config);
   const rolledBack = await recoverPendingTransaction(dryRun);
   if (rolledBack === null) return planFootprint({ config, guidance, loadFormatter });
   // #612: what the rollback restored and removed is reported with the plan, and before any error
@@ -1738,6 +1768,8 @@ export async function planEject({ dryRun, config = CONFIG_FILE, guidance, loadFo
  * @returns {Promise<EjectPlan>}
  */
 async function planFootprint({ config, guidance, loadFormatter }) {
+  // Again, because the rollback of a pending transaction can restore a folder at this path.
+  await assertEjectConfig(config);
   const hasState = await present(STATE_PATH);
   const hasLock = await present(LOCK_PATH);
   const { value: state, problem: stateProblem } = hasState
@@ -2183,6 +2215,10 @@ export async function executeEject(items, ejectedBlock) {
         await writeFile(target, /** @type {string} */ (item.contents));
       } else if (item.kind === "package-folder") {
         await removePackageFolder(item.path);
+      } else if (item.kind === "recipe") {
+        // `unlink` never deletes a folder, so one that took the file's place since the check above
+        // stays (#1612).
+        await unlink(target);
       } else {
         await rm(target, { recursive: true, force: true });
       }
