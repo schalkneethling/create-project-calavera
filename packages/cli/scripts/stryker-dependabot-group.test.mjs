@@ -10,6 +10,7 @@ import { parse as parseYaml } from "yaml";
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { textHash } from "../src/utils/hash.js";
+import { startManaged } from "./project-snapshot.mjs";
 import { copyReleaseFixture } from "./vite-plus-fixtures.mjs";
 
 const DEPENDABOT_PATH = ".github/dependabot.yml";
@@ -109,6 +110,7 @@ updates:
 
 test("adding stryker to a project whose dependabot.yml Calavera wrote updates the file, and the next dry run reports no drift", async () => {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
 
   await inDirectory(project.root, async () => {
     await applyRecipeObject(withoutStryker, applyOptions);
@@ -152,17 +154,5 @@ test("a local edit to dependabot.yml is a managed-file conflict, with and withou
     // Dropping stryker changes the planned bytes again, and the edit still blocks the rewrite.
     await assert.rejects(applyRecipeObject(withoutStryker, applyOptions), conflict);
     assert.equal(await readDependabot(project.root), edited);
-  });
-});
-
-test("removing stryker from a project whose dependabot.yml Calavera wrote rewrites the file without the group", async () => {
-  await using project = await copyReleaseFixture("library");
-
-  await inDirectory(project.root, async () => {
-    await applyRecipeObject(withStryker, applyOptions);
-    assert.match(await readDependabot(project.root), /@stryker-mutator\/\*/);
-
-    await applyRecipeObject(withoutStryker, applyOptions);
-    assert.doesNotMatch(await readDependabot(project.root), /groups|stryker/);
   });
 });

@@ -17,6 +17,7 @@ import { integrationCatalog } from "../src/catalog.js";
 import { callMcpTool } from "../src/mcp.js";
 import { describeIntegrationResponse, validateRecipeResponse } from "../src/recipe.js";
 import { sharedToolSchemas, webMcpToolSchemas } from "../src/tool-schemas.js";
+import { startManaged } from "./project-snapshot.mjs";
 import {
   copyReleaseFixture,
   createTemporaryFixture,
@@ -112,6 +113,7 @@ function runCliApply(directory, args) {
  */
 async function applyToLibrary(tools) {
   await using fixture = await copyReleaseFixture("library");
+  await startManaged(fixture.root);
   await using logs = await createTemporaryFixture("fast-check-install", {});
   const logPath = join(logs.root, "vp.log");
   await writeVitePlusStub(fixture.root, { logPath });

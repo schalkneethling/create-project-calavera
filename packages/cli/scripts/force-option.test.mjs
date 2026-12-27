@@ -30,7 +30,12 @@ import { callMcpTool, createMcpServer } from "../src/mcp.js";
 import { overwriteLines, refuseOverwriteOutsideProject } from "../src/overwrites.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { APPLY_PLAN_PATH, sha256Integrity, snapshotDirectory } from "./project-snapshot.mjs";
+import {
+  APPLY_PLAN_PATH,
+  sha256Integrity,
+  snapshotDirectory,
+  startManaged,
+} from "./project-snapshot.mjs";
 
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const fakeTerminal = fileURLToPath(new URL("../fixtures/fake-terminal.mjs", import.meta.url));
@@ -174,6 +179,7 @@ test("the dry run with force lists every item with both versions, writes only th
       [HOOK_FILE]: "// my hook\n",
     },
     async (root) => {
+      await startManaged();
       const before = await snapshotDirectory();
       const preview = await dryRun(recipe);
 
@@ -194,7 +200,7 @@ test("the dry run with force lists every item with both versions, writes only th
       ]);
 
       const after = await snapshotDirectory();
-      for (const path of [".calavera/", ...TRANSIENT]) delete after[path];
+      for (const path of TRANSIENT) delete after[path];
       assert.deepEqual(after, before, "the dry run wrote something other than the plan");
       const written = await plan();
       assert.equal(written.schemaVersion, 3);
@@ -317,6 +323,7 @@ for (const [name, edit] of /** @type {const} */ ([
   [
     "edited",
     async () => {
+      await startManaged();
       await rm(CONFIG);
       await rm(SKILL, { recursive: true });
       await apply(recipeWith([GOAL]), {});
@@ -355,6 +362,7 @@ test("without force, an unlocked artifact whose output exists stops with the sam
 test("a locked artifact whose output was edited is replaced with force, and refused without it", async () => {
   const recipe = recipeWith([GOAL, HOOK]);
   await inProject({}, async () => {
+    await startManaged();
     await apply(recipe, {});
     await writeFile(`${SKILL}/SKILL.md`, "edited\n");
     await writeFile(HOOK_FRAGMENT, "{}\n");
@@ -475,7 +483,10 @@ for (const [name, locked, change, patterns] of /** @type {const} */ ([
   test(`apply stops before it writes anything when ${name}`, async () => {
     const recipe = recipeWith([GOAL], ["editorconfig", "knip", "stylelint"]);
     await inProject({}, async () => {
-      if (locked) await apply(recipe, {});
+      if (locked) {
+        await startManaged();
+        await apply(recipe, {});
+      }
       await writeFile("package.json", json({ name: "force", scripts: { knip: "own knip" } }));
       await writeFile(CONFIG, "mine\n");
       await put(`${SKILL}/SKILL.md`, "my skill\n");
@@ -860,6 +871,7 @@ for (const [path, before, ai, integrations] of /** @type {const} */ ([
 test("lines the person already has in .gitignore and a hook script never stop apply --force", async () => {
   const recipe = recipeWith([GOAL, GUARD]);
   await inProject({}, async () => {
+    await startManaged();
     await dryRun(recipe);
     await apply(recipe);
     /** @type {Record<string, string>} */
@@ -871,6 +883,7 @@ test("lines the person already has in .gitignore and a hook script never stop ap
       await writeFile(path, bare[path]);
     }
     await rm(".calavera", { recursive: true });
+    await startManaged();
     await writeFile(CONFIG, "mine\n");
 
     const { result } = await dryRun(recipe);
@@ -890,6 +903,7 @@ test("lines the person already has in .gitignore and a hook script never stop ap
 test("an edit to a locked hook's settings fragment while its script is written is kept, and the error names the script", async () => {
   const recipe = recipeWith([HOOK]);
   await inProject({}, async () => {
+    await startManaged();
     await apply(recipe, {});
     await writeFile(HOOK_FILE, "// mine\n");
     await writeFile(HOOK_FRAGMENT, "{}\n");
@@ -916,6 +930,7 @@ test("an edit to .coderabbit.yaml while a locked skill is written is kept, and t
   const recipe = recipeWith([GOAL, HOOK]);
   const edited = "reviews:\n  profile: assertive\n";
   await inProject({}, async () => {
+    await startManaged();
     await apply(recipe, {});
     await writeFile(`${SKILL}/SKILL.md`, "my skill\n");
     await writeFile(HOOK_FILE, "// mine\n");
@@ -1143,6 +1158,7 @@ test("the summary says when a version is empty, deleted, or lacks a last newline
 
 test("an edit to a locked skill after the comparison is kept, and the error names the package copy apply restored", async () => {
   await inProject({}, async () => {
+    await startManaged();
     await applyCli(recipeWith([GOAL]));
     await rm(".calavera/packages", { recursive: true });
     await writeFile(`${SKILL}/SKILL.md`, "my skill\n");
@@ -1196,6 +1212,7 @@ test("--force replaces no script in a package.json that links outside the projec
 
 test("the apply command a stop names keeps --no-install", async () => {
   await inProject({ [CONFIG]: "mine\n", "calavera.config.json": json(recipeWith()) }, async () => {
+    await startManaged();
     const stopped = await cli(["apply", "--force", "--no-install", "--json"]);
     assert.match(stopped.output, /apply -- --dry-run --force, review/);
     assert.match(stopped.output, /apply -- --force --no-install/);
@@ -1253,6 +1270,7 @@ test("the CLI's question defaults to no, which exits with code 0 and changes not
 
 test("the CLI without a terminal stops and names each item, with --json as well, and --yes replaces and names it", async () => {
   await inProject({ [CONFIG]: "mine\n", "calavera.config.json": json(recipeWith()) }, async () => {
+    await startManaged();
     for (const extra of [[], ["--json"]]) {
       const before = await snapshotDirectory();
       const stopped = await cli(["apply", "--force", "--no-install", ...extra]);
@@ -1445,6 +1463,7 @@ test("a link inside the project: a managed file is written through it, and an un
 test("a locked hook behind a link is written through it, and a link pointed elsewhere after the dry run stops apply", async () => {
   const recipe = recipeWith([HOOK]);
   await inProject({ "mine/a.mjs": "// mine\n", "mine/b.mjs": "// mine\n" }, async () => {
+    await startManaged();
     await apply(recipe, {});
     await rm(HOOK_FILE);
     await symlink("../../../mine/a.mjs", HOOK_FILE);
@@ -1488,6 +1507,7 @@ test("a managed file behind a link, or below a linked folder, that leads outside
 
 test("a locked artifact below a linked folder stops the dry run and apply with force", async () => {
   await inProject({}, async (root) => {
+    await startManaged();
     const outside = join(root, "../outside");
     await mkdir(outside);
     await apply(recipeWith([HOOK]), {});
@@ -1522,6 +1542,7 @@ test("a folder where a file belongs, and a file where a skill folder belongs, st
 
 test("the artifacts commands still refuse an output that is not Calavera's", async () => {
   await inProject({ [`${SKILL}/SKILL.md`]: "my skill\n" }, async () => {
+    await startManaged();
     await writeFile("calavera.config.json", json(recipeWith([GOAL])));
     await assert.rejects(
       runArtifactCommand(

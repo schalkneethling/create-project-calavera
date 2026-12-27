@@ -9,20 +9,21 @@ import test from "node:test";
 
 import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { buildRecipe } from "../src/recipe.js";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 import { copyReleaseFixture } from "./vite-plus-fixtures.mjs";
 
 const recipe = buildRecipe("default", ["editorconfig", "knip"], "pnpm", []);
 const legacy = { type: "skill", src: "skills/project-goal" };
 
 /**
- * Writes `text` as the recipe of a Vite+ fixture project, runs the migration in it as a dry run
- * and as a real run, and returns what each run threw, with the project snapshot before and after.
+ * Writes `text` as the recipe of a managed Vite+ fixture project, runs the migration in it as a dry
+ * run and as a real run, and returns what each run threw, with the project snapshot before and after.
  *
  * @param {string} text
  */
 async function migrateRecipeText(text) {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   await writeFile(join(project.root, "calavera.config.json"), text);
   const previous = process.cwd();
   process.chdir(project.root);
@@ -111,6 +112,7 @@ test("Given a recipe named without .json that holds numbers, when artifacts migr
   // check must not ask vp fmt about any other name. JSON.stringify writes 1e+21, so that spelling
   // loses nothing here, and 1e21 would be written in another spelling.
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   const previous = process.cwd();
   process.chdir(project.root);
   try {

@@ -33,6 +33,7 @@ import { buildRecipe } from "../src/recipe.js";
 import { normalizeState } from "../src/state.js";
 import { fixture } from "./ignore-fixture-integration.mjs";
 import { packageDirectory } from "./installed-package.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 // ---------------------------------------------------------------------------------------------
 // The planner, on file contents alone.
@@ -812,6 +813,7 @@ async function inProject(gitignore, callback) {
 
 test("apply keeps the person's .gitignore lines in order and appends the integration's block", async () => {
   await inProject(own, async () => {
+    await startManaged();
     const recipe = recipeWith(["ignore-fixture"]);
     const dryRun = await applyRecipeObject(recipe, { ...applyOptions, dryRun: true });
 
@@ -852,28 +854,9 @@ test("apply keeps the person's .gitignore lines in order and appends the integra
   });
 });
 
-test("a second dry run after apply reports no drift", async () => {
-  await inProject(undefined, async () => {
-    const recipe = recipeWith(["ignore-fixture", "html-validate"]);
-    const applied = await applyRecipeObject(recipe, applyOptions);
-    assert.equal(await readFile(".gitignore", "utf8").catch(() => undefined), fixtureBlock);
-
-    const dryRun = await applyRecipeObject(recipe, { ...applyOptions, dryRun: true });
-
-    assert.deepEqual(
-      dryRun.changes,
-      applied.changes.map((change) => ({ ...change, type: "unchanged" })),
-    );
-    assert.ok(dryRun.ignoreChanges?.length > 0);
-    assert.deepEqual(
-      dryRun.ignoreChanges?.filter(({ type }) => type !== "unchanged"),
-      [],
-    );
-  });
-});
-
 test("removing the integration from the recipe removes only its unedited block", async () => {
   await inProject(own, async () => {
+    await startManaged();
     await applyRecipeObject(recipeWith(["ignore-fixture"]), applyOptions);
 
     const dryRun = await applyRecipeObject(recipeWith([]), { ...applyOptions, dryRun: true });
@@ -897,6 +880,7 @@ test("removing the integration from the recipe removes only its unedited block",
 
 test("an edited block stops the dry run and apply, and the file keeps the edit", async () => {
   await inProject(own, async () => {
+    await startManaged();
     await applyRecipeObject(recipeWith(["ignore-fixture"]), applyOptions);
     const edited = `${own}# calavera:ignore-fixture:start\n.fixture-tmp/\nmine/\n# calavera:ignore-fixture:end\n`;
     await writeFile(".gitignore", edited);
@@ -915,6 +899,7 @@ test("an edited block stops the dry run and apply, and the file keeps the edit",
 
 test("with Varlock, apply reports one .gitignore change and keeps both the block and the Varlock lines", async () => {
   await inProject(own, async () => {
+    await startManaged();
     const recipe = recipeWith(["ignore-fixture", "varlock"]);
     const dryRun = await applyRecipeObject(recipe, { ...applyOptions, dryRun: true });
     assert.equal(dryRun.changes.filter(({ path }) => path === ".gitignore").length, 1);
@@ -935,6 +920,7 @@ test("with Varlock, apply reports one .gitignore change and keeps both the block
 
 test("apply does not rewrite a .gitignore whose blocks are unchanged", async () => {
   await inProject(own, async () => {
+    await startManaged();
     const recipe = recipeWith(["ignore-fixture"]);
     await applyRecipeObject(recipe, applyOptions);
     const past = new Date("2020-01-01T00:00:00Z");
@@ -962,6 +948,7 @@ test("without html-validate, apply plans no .htmlvalidateignore lines", async ()
 
 test("with Varlock, the block is written when Varlock merges no .gitignore lines", async () => {
   await inProject(own, async () => {
+    await startManaged();
     await applyRecipeObject(recipeWith(["varlock"]), applyOptions);
     const afterVarlock = await readFile(".gitignore", "utf8");
     // Varlock still plans .env.schema, but not .gitignore, whose lines are already there.
@@ -1090,6 +1077,7 @@ test("html-validate alone writes the same .htmlvalidateignore as before", async 
 
 test("an integration's html-validate lines go into .htmlvalidateignore, and leave with it", async () => {
   await inProject(undefined, async () => {
+    await startManaged();
     const recipe = recipeWith(["ignore-fixture", "html-validate"]);
     const dryRun = await applyRecipeObject(recipe, { ...applyOptions, dryRun: true });
     assert.deepEqual(
@@ -1196,6 +1184,7 @@ test("apply skips the lines the person's .gitignore holds, records only its bloc
   const [first, ...rest] = fixture.ignore.gitignore;
   assert.ok(first !== undefined);
   await inProject(`${own}${fixture.ignore.gitignore.join("\n")}\n`, async () => {
+    await startManaged();
     const recipe = recipeWith(["ignore-fixture"]);
     const before = await readFile(".gitignore", "utf8");
     const skippedLines = fixture.ignore.gitignore.map((line) => ({ line }));

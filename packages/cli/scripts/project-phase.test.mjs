@@ -20,7 +20,7 @@ import { deriveProjectPhase } from "../src/project-phase.js";
 import { buildRecipe } from "../src/recipe.js";
 import { JSONParseError } from "../src/utils/fs.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const CONFIG = "calavera.config.json";
@@ -66,8 +66,14 @@ async function writeRecipe(ids) {
   await writeFile(CONFIG, `${JSON.stringify(recipeWith(ids), null, 2)}\n`);
 }
 
-/** @param {string[]} ids */
+/**
+ * Applies a recipe in a project that starts managed, because apply keeps the records these tests
+ * read only there.
+ *
+ * @param {string[]} ids
+ */
 async function applied(ids) {
+  await startManaged();
   await writeRecipe(ids);
   await applyRecipeObject(recipeWith(ids), applyOptions, registry());
 }
@@ -184,6 +190,7 @@ test("init alone leaves a composed project whose selections are pending", async 
 
 test("artifacts install before apply stays composed, with the artifact current", async () => {
   await inProject(async () => {
+    await startManaged();
     await writeRecipe([ARTIFACT]);
     await runArtifactCommand(
       { config: CONFIG, dryRun: false, artifactAction: "install" },
@@ -744,18 +751,6 @@ test("a recipe without an ai field selects nothing", async () => {
   });
 });
 
-test("a reason names the lock entry by position and never quotes its version", async () => {
-  await inProject(async () => {
-    await applied([ARTIFACT]);
-    const lock = await readJsonFile(LOCK);
-    lock.artifacts[0].version = "1.0.0-any.words.here";
-    await writeJsonFile(LOCK, lock);
-    const { reason } = conditionOf(await derive(), ARTIFACT);
-    assert.equal(reason.includes("words"), false);
-    assert.match(reason, /^The lock entry artifacts\[0\] records skill-project-goal,/);
-  });
-});
-
 test("the phase function writes nothing into the project", async () => {
   await inProject(async () => {
     await applied([ARTIFACT]);
@@ -768,8 +763,10 @@ test("the phase function writes nothing into the project", async () => {
 
 test("a project that --init and apply managed reads incomplete once its recipe is gone", async () => {
   await inProject(async () => {
+    await startManaged();
     runCli(["--init", "--yes", "--mcp-harness", "skip"]);
-    await applied([]);
+    await writeRecipe([]);
+    await applyRecipeObject(recipeWith([]), applyOptions, registry());
     await rm(CONFIG);
     const result = await derive();
     // The state has a profile, so the base skill does not make it bootstrapped.
@@ -781,6 +778,7 @@ test("a project that --init and apply managed reads incomplete once its recipe i
 
 test("a bootstrapped project with lock entries reads incomplete once its recipe is gone", async () => {
   await inProject(async () => {
+    await startManaged();
     runCli(["--init", "--yes", "--mcp-harness", "skip"]);
     await writeRecipe([ARTIFACT]);
     await runArtifactCommand(

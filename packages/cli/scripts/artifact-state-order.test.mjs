@@ -11,6 +11,7 @@ import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 import { copyReleaseFixture } from "./vite-plus-fixtures.mjs";
 
 const STATE_PATH = ".calavera/state.json";
@@ -44,6 +45,7 @@ async function inDirectory(directory, callback) {
 
 test("Given a state apply wrote with a deselected artifact's record, when artifacts install and update each run twice with nothing to change, then state.json stays byte-identical", async () => {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   const registry = stubRegistry(
     new Map([
       ["skill-project-goal", "0.1.0"],

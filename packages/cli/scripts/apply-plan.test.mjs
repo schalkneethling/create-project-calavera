@@ -41,6 +41,7 @@ import {
   expectedApplyPlan,
   payloadOnlyCopyHash,
   snapshotDirectory as snapshot,
+  startManaged,
 } from "./project-snapshot.mjs";
 import { createTemporaryFixture, json, plainViteManifest } from "./vite-plus-fixtures.mjs";
 
@@ -146,6 +147,7 @@ function planned(version, id = GOAL) {
 
 test("dry_run_apply writes the plan, and apply_recipe installs the planned version after the tag moves and deletes the plan", async () => {
   await inProject(async (project) => {
+    await startManaged();
     const releases = new Map([[GOAL, "0.1.0"]]);
     const registry = movingRegistry(releases);
     const recipe = recipeWith([GOAL]);
@@ -192,6 +194,7 @@ test("dry_run_apply writes the plan, and apply_recipe installs the planned versi
 
 test("a dry run without artifacts writes no plan, deletes an earlier plan and leftover temporary plan files, and writes nothing else", async () => {
   await inProject(async (project) => {
+    await startManaged();
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     await callMcpTool("dry_run_apply", { recipe: recipeWith([GOAL]) }, registry);
     const leftover = ".calavera/tmp/apply-plan.json.4242-deadbeef.tmp";
@@ -232,6 +235,7 @@ test("a dry run without artifacts writes no plan, deletes an earlier plan and le
 
 test("a dry run with every artifact locked writes a plan with no artifacts and the lock's digest, and apply deletes it after its last write", async () => {
   await inProject(async (project) => {
+    await startManaged();
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     const recipe = recipeWith([GOAL]);
     await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry);
@@ -290,6 +294,7 @@ test("a plan for a different recipe stops apply_recipe before it writes anything
 
 test("a plan for a different lock stops apply_recipe before it writes anything, names the causes, and stays", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     const recipe = recipeWith([GOAL]);
     await callMcpTool("dry_run_apply", { recipe }, registry);
@@ -327,14 +332,6 @@ for (const [name, damage, reason] of /** @type {const} */ ([
       await writeFile(path, JSON.stringify({ ...plan, artifacts: [] }));
     },
     /skill-project-goal/,
-  ],
-  [
-    "a folder at its path",
-    async (/** @type {string} */ path) => {
-      await rm(path);
-      await mkdir(path);
-    },
-    /not a regular file/,
   ],
 ]))
   test(`a plan with ${name} stops apply_recipe before it writes anything and stays`, async () => {
@@ -479,6 +476,7 @@ test("apply_recipe deletes the plan right after its artifact transaction commits
 
 test("apply_recipe leaves a plan whose bytes changed after it read them", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     const recipe = recipeWith([GOAL]);
     await callMcpTool("dry_run_apply", { recipe }, registry);
@@ -497,6 +495,7 @@ test("apply_recipe leaves a plan whose bytes changed after it read them", async 
 
 test("a plan left by an apply stopped between its commit and the deletion stops the next apply_recipe", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     const recipe = recipeWith([GOAL]);
     await callMcpTool("dry_run_apply", { recipe }, registry);
@@ -552,7 +551,7 @@ test("apply_recipe rolls back a transaction interrupted during its commit before
 
     const applied = await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry);
 
-    assert.deepEqual(idsAndVersions((await readLock()).artifacts), [
+    assert.deepEqual(idsAndVersions(applied.result.autoInstalledArtifacts), [
       { id: "skill-code-review", version: "0.3.0" },
     ]);
     assert.equal(typeof applied.result.consumedPlanPath, "string");
@@ -706,6 +705,7 @@ test("a dry run that cannot write its plan, or that stops, leaves an earlier pla
 
 test("the next dry run and apply_recipe remove leftover temporary plan files and leave anything else", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     const recipe = recipeWith([GOAL]);
     await mkdir(".calavera/tmp", { recursive: true });

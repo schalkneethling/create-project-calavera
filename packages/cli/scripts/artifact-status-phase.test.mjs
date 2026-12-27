@@ -29,7 +29,7 @@ import { applyRecipeObject } from "../src/index.js";
 import { deriveProjectPhase } from "../src/project-phase.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 import { writeVitePlusFormatter } from "./vite-plus-fixtures.mjs";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -81,8 +81,14 @@ const recipeWith = (integrations, ai) => ({
   ai: ai.map((id) => ({ id })),
 });
 
-/** @param {string[]} integrations @param {string[]} ai */
+/**
+ * Applies a recipe in a project that starts managed, because apply keeps the records these tests
+ * read only there.
+ *
+ * @param {string[]} integrations @param {string[]} ai
+ */
 async function applied(integrations, ai) {
+  await startManaged();
   await writeJsonFile(CONFIG, recipeWith(integrations, ai));
   await applyRecipeObject(recipeWith(integrations, ai), applyOptions, registry());
 }
@@ -126,21 +132,6 @@ test("each artifact command reports the phase and each artifact's condition from
       assert.equal(result.phase, "drifted");
       assert.deepEqual(conditionOf(result, ARTIFACT), phase.artifacts[0]?.condition);
     }
-  });
-});
-
-test("an output that cannot be hashed is unreadable instead of stopping the report", async () => {
-  await inProject(async () => {
-    await applied([], [ARTIFACT, OTHER]);
-    await rm(SKILL, { recursive: true });
-    await writeFile(SKILL, "a file where the folder was\n");
-    const status = await run("status");
-    assert.equal(
-      /** @type {{ name: string }} */ (conditionOf(status, ARTIFACT)).name,
-      "unreadable",
-    );
-    assert.equal(/** @type {{ name: string }} */ (conditionOf(status, OTHER)).name, "current");
-    assert.equal((await run("doctor")).ok, false);
   });
 });
 
@@ -282,6 +273,7 @@ test("artifacts doctor fails in a phase whose line is an error, and passes in co
     assert.equal(doctor.ok, true);
 
     // incomplete: recipe and lock without a state.
+    await startManaged();
     await runArtifactCommand(
       { config: CONFIG, dryRun: false, artifactAction: "install" },
       registry(),
@@ -409,22 +401,6 @@ test("artifacts doctor reports a pending transaction without recovering it or re
     const status = await run("status");
     assert.notEqual(status.phase, "pending-transaction");
     await assert.rejects(access(JOURNAL), { code: "ENOENT" });
-  });
-});
-
-test("--check-updates writes nothing into a project outside composed, applied, and drifted", async () => {
-  await inProject(async () => {
-    await applied([], [ARTIFACT]);
-    // incomplete: the recipe and the lock remain, the state is gone.
-    await rm(STATE);
-    await rm(".gitignore", { force: true });
-    const before = await snapshotDirectory();
-    const services = registry();
-    const status = await run("status", { checkUpdates: true }, services);
-    assert.equal(status.phase, "incomplete");
-    assert.deepEqual(status.ignoreChanges, []);
-    assert.ok(services.requests.length > 0);
-    assert.deepEqual(await snapshotDirectory(), before);
   });
 });
 

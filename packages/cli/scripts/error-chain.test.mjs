@@ -19,6 +19,7 @@ import { describeCommandFailure } from "../src/index.js";
 import { createMcpServer, runMcpEntrypoint, toolErrorResult } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { errorChain, formatErrorChain } from "../src/utils/error-chain.js";
+import { startManaged } from "./project-snapshot.mjs";
 import { json, libraryManifest, vitePlusConfig } from "./vite-plus-fixtures.mjs";
 import { temporaryFolder } from "../../../scripts/temporary-folder.mjs";
 
@@ -501,8 +502,8 @@ function artifactFixturePayloadPath(id) {
 }
 
 /**
- * Runs `artifacts install` for skill-project-goal in a new temporary project
- * and returns the error it rejects with.
+ * Runs `artifacts install`, which needs a managed project, for skill-project-goal
+ * in a new temporary project and returns the error it rejects with.
  *
  * @param {{ resolve?: () => Promise<never>, conflict?: boolean }} options
  */
@@ -538,6 +539,7 @@ async function artifactInstallFailure({ resolve, conflict = false }) {
 
   try {
     process.chdir(projectDirectory);
+    await startManaged();
     await writeFile(
       "calavera.config.json",
       json({ ...buildRecipe("minimal", [], "npm", [], {}), ai: [{ id: "skill-project-goal" }] }),

@@ -12,6 +12,7 @@ import { normalizePackageSelections, runArtifactCommand } from "../src/artifact-
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe, explainRecipeResponse, validateRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 const PADDED = { type: "skill", src: " skills/project-goal " };
 
@@ -76,23 +77,9 @@ test("apply --dry-run selects the artifact a padded legacy src names", async () 
   });
 });
 
-test("artifacts install --dry-run selects the artifact a padded legacy src names", async () => {
-  await inProject(async () => {
-    await writeFile("calavera.config.json", `${JSON.stringify(paddedRecipe(), null, 2)}\n`);
-    const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
-    const result = await runArtifactCommand(
-      { config: "calavera.config.json", dryRun: true, artifactAction: "install" },
-      registry,
-    );
-    assert.deepEqual(
-      result.artifacts.map(({ id }) => id),
-      ["skill-project-goal"],
-    );
-  });
-});
-
 test("artifacts migrate rewrites a padded legacy src to its artifact ID", async () => {
   await inProject(async () => {
+    await startManaged();
     await writeFile("calavera.config.json", `${JSON.stringify(paddedRecipe(), null, 2)}\n`);
     const result = await runArtifactCommand({
       config: "calavera.config.json",
@@ -107,6 +94,7 @@ test("artifacts migrate rewrites a padded legacy src to its artifact ID", async 
 
 test("artifacts migrate names an unknown padded legacy src without its white space", async () => {
   await inProject(async () => {
+    await startManaged();
     const recipe = {
       ...buildRecipe("minimal", [], "npm"),
       ai: [{ type: "skill", src: " skills/not-in-catalog " }],

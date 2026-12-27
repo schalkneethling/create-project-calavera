@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 
@@ -57,6 +58,7 @@ test("Given apply installed a legacy skill entry, doctor reports no issue and ex
   await inProject(async () => {
     const recipe = recipeWith([{ type: "skill", src: "skills/project-goal" }]);
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
+    await startManaged();
     await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry);
     await writeRecipe(recipe);
 
@@ -101,6 +103,7 @@ test("Given a legacy entry selects a wired artifact apply installed, doctor trea
   await inProject(async () => {
     const id = "skill-protected-branch-guard";
     const registry = stubRegistry(new Map([[id, "0.1.0"]]));
+    await startManaged();
     await callMcpTool(
       "apply_recipe",
       { recipe: recipeWith([{ id, inputs: { protectedBranch: "main" } }]), noInstall: true },

@@ -16,6 +16,7 @@ import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { applyRecipeObject, newProject, parseArgs } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 import { copyReleaseFixture } from "./vite-plus-fixtures.mjs";
 
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -51,10 +52,12 @@ function runCli(cwd, args) {
  *
  * @param {string} cwd
  * @param {string[]} args
+ * @param {number} [code] The exit code the run must have, when it matters.
  * @returns {Promise<unknown>}
  */
-async function resultCommand(cwd, args) {
+async function resultCommand(cwd, args, code) {
   const result = await runCli(cwd, args);
+  if (code !== undefined) assert.equal(result.code, code, result.stdout);
   try {
     return JSON.parse(result.stdout).command;
   } catch {
@@ -84,14 +87,20 @@ async function inDirectory(directory, callback) {
 let project;
 /** A project with a recipe, where each success run below succeeds. */
 let succeeding = "";
+/** @type {{ root: string, [Symbol.asyncDispose]: () => Promise<void> }} */
+let managedProject;
 /** A project whose state cannot be parsed and that has no recipe, where each failure run fails. */
 let failing = "";
 
 before(async () => {
   project = await copyReleaseFixture("library");
   succeeding = project.root;
-  const init = await runCli(succeeding, ["init", "--json", "--yes", "--no-install"]);
-  assert.equal(init.code, 0, init.stderr);
+  managedProject = await copyReleaseFixture("library");
+  await startManaged(managedProject.root);
+  for (const root of [succeeding, managedProject.root]) {
+    const init = await runCli(root, ["init", "--json", "--yes", "--no-install"]);
+    assert.equal(init.code, 0, init.stderr);
+  }
 
   failing = await mkdtemp(join(tmpdir(), "calavera-1227-names-"));
   await writeFile(join(failing, "package.json"), "{}\n");
@@ -101,9 +110,11 @@ before(async () => {
 
 after(async () => {
   await project?.[Symbol.asyncDispose]();
+  await managedProject?.[Symbol.asyncDispose]();
   if (failing) await rm(failing, { recursive: true, force: true });
 });
 
+// `managed` marks a command that succeeds only in a project Calavera manages.
 const cases = [
   {
     command: "init",
@@ -132,6 +143,7 @@ const cases = [
   },
   {
     command: "update",
+    managed: true,
     success: ["update", "--json", "--dry-run"],
     failure: ["update", "--json", "--config", "missing.json"],
     name: "apply",
@@ -157,15 +169,19 @@ const cases = [
   },
   ...["status", "doctor", "migrate", "install"].map((action) => ({
     command: `artifacts ${action}`,
+    managed: ["migrate", "install"].includes(action),
     success: ["artifacts", action, "--json", "--dry-run"],
     failure: ["artifacts", action, "--json", "--all"],
     name: `artifacts ${action}`,
   })),
 ];
 
-for (const { command, success, failure, name } of cases) {
+for (const { command, managed = false, success, failure, name } of cases) {
   test(`${command} names its error results ${name}, as its success result does`, async () => {
-    const succeeded = await resultCommand(succeeding, success);
+    // An error result names the same command, so a managed case must exit with 0 to prove anything.
+    const succeeded = managed
+      ? await resultCommand(managedProject.root, success, 0)
+      : await resultCommand(succeeding, success);
     const stopped = await resultCommand(failing, failure);
     const refused = await resultCommand(failing, [...success, "--bogus"]);
 
@@ -178,6 +194,7 @@ for (const { command, success, failure, name } of cases) {
 // the process with a registry stand-in instead of the CLI.
 test("artifacts update names its error results artifacts update, as its success result does", async () => {
   await using fixture = await copyReleaseFixture("library");
+  await startManaged(fixture.root);
   const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
   const recipe = { ...buildRecipe("default", [], "pnpm", []), ai: [{ id: "skill-project-goal" }] };
   const succeeded = await inDirectory(fixture.root, async () => {

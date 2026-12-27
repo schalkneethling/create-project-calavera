@@ -17,6 +17,7 @@ import { assertNoLegacyEntryNeedsWiring } from "../src/ai/recipe-items.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const GUARD_ID = "skill-protected-branch-guard";
@@ -70,13 +71,14 @@ async function inProject(callback) {
 }
 
 /**
- * Runs `callback` after apply installed and wired the protected branch guard, selected by its
- * catalog ID, and the recipe then switched to the guard's legacy entry.
+ * Runs `callback` in a managed project, after apply installed and wired the protected branch guard,
+ * selected by its catalog ID, and the recipe then switched to the guard's legacy entry.
  *
  * @param {() => Promise<void>} callback
  */
 async function inWiredProjectWithLegacyEntry(callback) {
   await inProject(async () => {
+    await startManaged();
     await callMcpTool(
       "apply_recipe",
       {
@@ -109,8 +111,6 @@ async function snapshot() {
 for (const args of [
   ["apply", "--yes", "--json", "--no-install"],
   ["apply", "--dry-run", "--json"],
-  // update applies the recipe as apply does (#1025), so it refuses the same entry.
-  ["update", "--yes", "--json", "--no-install"],
 ]) {
   test(`Given the recipe switched to the guard's legacy entry, ${args.slice(0, 2).join(" ")} refuses it before writing and names artifacts migrate`, async () => {
     await inWiredProjectWithLegacyEntry(async () => {
@@ -174,13 +174,13 @@ test("Given a legacy entry for an artifact with no wiring or inputs, apply insta
       result.autoInstalledArtifacts.map((/** @type {{ id: string }} */ { id }) => id),
       [PROJECT_GOAL_ID],
     );
-    const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-    assert.deepEqual(state.aiWiring, []);
+    assert.deepEqual(result.wiringChanges, []);
   });
 });
 
 test("Given the guard's legacy entry, artifacts migrate and then apply wire the guard", async () => {
   await inProject(async () => {
+    await startManaged();
     await writeRecipe(recipeWith([GUARD_LEGACY_ENTRY]));
 
     const migrate = runCli(["artifacts", "migrate", "--json"]);

@@ -11,6 +11,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { callMcpTool } from "../src/mcp.js";
+import { startManaged } from "./project-snapshot.mjs";
 
 const cliPath = fileURLToPath(new URL("../bin/create-project-calavera.js", import.meta.url));
 
@@ -84,6 +85,7 @@ for (const [label, block] of Object.entries(BLOCKS)) {
 
   test(`no command changes, reports, or stops on a ${label} earlier block`, async () => {
     await inProject(gitignore, async () => {
+      await startManaged();
       const unchanged = async (/** @type {string} */ step) =>
         assert.ok((await readFile(".gitignore", "utf8")).startsWith(gitignore), step);
       for (const args of [

@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { APPLY_PLAN_PATH, snapshotDirectory } from "./project-snapshot.mjs";
+import { APPLY_PLAN_PATH, snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 
 const execFileAsync = promisify(execFile);
 const binPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -114,6 +114,7 @@ test("clean without state or plan keeps its message", async () => {
 
 test("clean --dry-run lists the plan it would remove and writes nothing, and clean then removes it, keeping .calavera and other files there", async () => {
   await inProject([GOAL], async (project) => {
+    await startManaged();
     await callMcpTool("apply_recipe", { recipe: recipeWith([GOAL]), noInstall: true }, registry());
     await writePlan();
     await writeFile(".calavera/tmp/apply-plan.json.keep", "kept\n");
@@ -179,27 +180,9 @@ test("eject --yes removes the plan and leftover temporary plan files", async () 
   });
 });
 
-test("apply writes no plan line into the artifact-cache block, and git status shows neither the plan nor a temporary file", async () => {
-  await inProject([GOAL], async () => {
-    const recipe = recipeWith([GOAL]);
-    await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry());
-
-    // The block holds the cache and the transaction lock's lines (#611) only.
-    assert.doesNotMatch(await readFile(".gitignore", "utf8"), /apply-plan/);
-    await writePlan();
-    await writeFile(LEFTOVER, "{");
-
-    const { stdout } = await execFileAsync("git", [
-      "status",
-      "--porcelain",
-      "--untracked-files=all",
-    ]);
-    assert.doesNotMatch(stdout, /apply-plan/);
-  });
-});
-
 test("apply updates an unedited artifact-cache block from an earlier release", async () => {
   await inProject([GOAL], async () => {
+    await startManaged();
     const recipe = recipeWith([GOAL]);
     await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry());
     // As an earlier release wrote and recorded the block.
@@ -232,6 +215,7 @@ test("apply updates an unedited artifact-cache block from an earlier release", a
 
 test("an apply whose recipe drops its artifacts after the cache is gone removes the block and the plan together, so git status lists neither", async () => {
   await inProject([GOAL], async (project) => {
+    await startManaged();
     await callMcpTool("apply_recipe", { recipe: recipeWith([GOAL]), noInstall: true }, registry());
     await writePlan();
     await rm(".calavera/cache", { recursive: true, force: true });

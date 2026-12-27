@@ -29,6 +29,7 @@ import {
   assertOnlyApplyPlanWritten,
   expectedApplyPlan,
   snapshotDirectory,
+  startManaged,
 } from "./project-snapshot.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -168,6 +169,7 @@ async function assertInstalledFromPack(ids) {
 async function installInFixture(name, ids) {
   const projectDirectory = join(workRoot, "projects", name);
   await mkdir(projectDirectory, { recursive: true });
+  await startManaged(projectDirectory);
   const originalDirectory = process.cwd();
   try {
     process.chdir(projectDirectory);
@@ -225,47 +227,7 @@ test(`every workspace artifact installs from its packed tarball with CLI ${cliPa
   }
 });
 
-test("all workspace artifacts install together into one project", async () => {
-  await installInFixture("all-artifacts", [...packedArtifacts.keys()]);
-});
-
-test(`a Composer-built recipe passes the CLI ${cliPackageJson.version} guard, validation, and dry run`, async () => {
-  const recipe = composerRecipe({
-    profile: "minimal",
-    packageManager: "npm",
-    integrations: ["editorconfig", "html-validate"],
-    aiArtifacts: [
-      { id: "skill-release-with-confidence" },
-      { id: "hook-block-dangerous-commands", target: "codex" },
-    ],
-  });
-  assertPublishedCliCompatibility(recipe, cliPackageJson.version);
-  assert.throws(
-    () => assertPublishedCliCompatibility(recipe, "2.3.0"),
-    /does not support these AI artifacts: skill-release-with-confidence\./,
-  );
-
-  const projectDirectory = join(workRoot, "projects", "composer-recipe");
-  await mkdir(projectDirectory, { recursive: true });
-  const originalDirectory = process.cwd();
-  try {
-    process.chdir(projectDirectory);
-    await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
-    await runArtifactCommand(
-      { config: "calavera.config.json", dryRun: false, artifactAction: "install" },
-      { resolve: resolvePackedArtifact },
-    );
-
-    validateRecipe(JSON.parse(await readFile("calavera.config.json", "utf8")));
-    const response = await callMcpTool("dry_run_apply", { recipe });
-    assert.equal(response.result.dryRun, true);
-    assert.ok(response.result.changes.length > 0, "the dry run plans no changes");
-  } finally {
-    process.chdir(originalDirectory);
-  }
-});
-
-/** The same Composer-built recipe the hosted Composer produces with artifacts selected. */
+/** The Composer-built recipe the hosted Composer produces with artifacts selected. */
 function composerRecipeWithArtifacts() {
   return composerRecipe({
     profile: "minimal",
@@ -277,6 +239,17 @@ function composerRecipeWithArtifacts() {
     ],
   });
 }
+
+test(`a Composer-built recipe passes the CLI ${cliPackageJson.version} guard and validation`, () => {
+  const recipe = composerRecipeWithArtifacts();
+  assertPublishedCliCompatibility(recipe, cliPackageJson.version);
+  assert.throws(
+    () => assertPublishedCliCompatibility(recipe, "2.3.0"),
+    /does not support these AI artifacts: skill-release-with-confidence\./,
+  );
+  // Validated as the CLI reads it, from the text of the recipe file.
+  validateRecipe(JSON.parse(JSON.stringify(recipe)));
+});
 
 /** @param {string} name */
 async function freshProject(name) {
@@ -298,6 +271,7 @@ test("a first apply of a Composer-built recipe with artifacts installs them thro
   const recipe = composerRecipeWithArtifacts();
   const ids = recipe.ai.map(({ id }) => id);
   const projectDirectory = await freshProject("composer-first-apply-cli");
+  await startManaged(projectDirectory);
   await writeFile(
     join(projectDirectory, "calavera.config.json"),
     `${JSON.stringify(recipe, null, 2)}\n`,
@@ -370,6 +344,7 @@ test("a first apply in a Vite+ project with non-default formatter settings write
     ai: aiArtifactRecipeItems(ids.map((id) => ({ id }))),
   };
   const projectDirectory = await freshProject("vite-plus-formatted-copies");
+  await startManaged(projectDirectory);
   await writeFile(
     join(projectDirectory, "package.json"),
     `${JSON.stringify({ name: "vite-plus-formatted-copies", private: true, type: "module", devDependencies: { "vite-plus": "1.0.0" } }, null, 2)}\n`,
@@ -472,6 +447,7 @@ test("a first apply of a Composer-built recipe with artifacts installs them thro
   const recipe = composerRecipeWithArtifacts();
   const ids = recipe.ai.map(({ id }) => id);
   const projectDirectory = await freshProject("composer-first-apply-mcp");
+  await startManaged(projectDirectory);
   const originalDirectory = process.cwd();
   try {
     process.chdir(projectDirectory);

@@ -81,17 +81,17 @@ const WRITERS = [
   ["--init", bootstrap],
 ];
 
+/** The state of a project that a release without the mode field applied. */
+const EARLIER = { version: 1, profile: "minimal" };
+
 for (const [name, run] of WRITERS) {
   test(`${name} records the mode in a project that an earlier release applied`, async () => {
-    await inProject(
-      { [RECIPE]: withSkill, [STATE]: { version: 1, profile: "minimal" } },
-      async () => {
-        await run();
-        const state = await readState();
-        assert.equal(state.managed, true);
-        assert.deepEqual(Object.keys(state).slice(0, 3), ["version", "managed", "profile"]);
-      },
-    );
+    await inProject({ [RECIPE]: withSkill, [STATE]: EARLIER }, async () => {
+      await run();
+      const state = await readState();
+      assert.equal(state.managed, true);
+      assert.deepEqual(Object.keys(state).slice(0, 3), ["version", "managed", "profile"]);
+    });
   });
 }
 
@@ -105,7 +105,7 @@ const failing = {
 };
 
 test("the cache block that artifacts install records before it resolves anything carries the mode", async () => {
-  await inProject({ [RECIPE]: withSkill }, async () => {
+  await inProject({ [RECIPE]: withSkill, [STATE]: EARLIER }, async () => {
     const options = { config: RECIPE, dryRun: false, artifactAction: "install" };
     await assert.rejects(runArtifactCommand(options, failing), offline);
     assert.equal((await readState()).managed, true);
@@ -113,7 +113,7 @@ test("the cache block that artifacts install records before it resolves anything
 });
 
 test("an apply that stops after it created package.json leaves a state with the mode", async () => {
-  await inProject({ [RECIPE]: withSkill }, async () => {
+  await inProject({ [RECIPE]: withSkill, [STATE]: EARLIER }, async () => {
     await rm("package.json");
     await assert.rejects(
       applyRecipeObject(

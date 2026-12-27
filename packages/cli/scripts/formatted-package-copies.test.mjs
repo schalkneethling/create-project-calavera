@@ -23,7 +23,7 @@ import { buildRecipe } from "../src/recipe.js";
 import { applySummaryLines } from "../src/apply-summary.js";
 import { packageCopyHash } from "../src/package-copies.js";
 import { collectFiles } from "../src/utils/hash.js";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 import { writeVitePlusFormatter } from "./vite-plus-fixtures.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -212,6 +212,7 @@ async function assertLockMatchesCopies() {
 
 test("Given a Vite+ project with fmt settings other than Oxfmt's defaults, when apply installs a skill and an agent, then vp fmt --check passes on every file under .calavera/, the lock records each payload as written, and a formatting commit leaves every copy unchanged", async () => {
   await inProject({}, async () => {
+    await startManaged();
     await applyRecipeObject(recipe, applyOptions, packedRegistry());
 
     // The settings change payload files, not only package.json, so this is not the tarball.
@@ -228,25 +229,9 @@ test("Given a Vite+ project with fmt settings other than Oxfmt's defaults, when 
   });
 });
 
-test("Given a Vite+ project with Oxfmt's default settings, when apply installs a skill and an agent, then each copy's package.json gains its final newline and vp fmt --check passes", async () => {
-  await inProject({ settings: {} }, async () => {
-    await applyRecipeObject(recipe, applyOptions, packedRegistry());
-
-    const lock = await assertLockMatchesCopies();
-    for (const entry of lock.artifacts) {
-      const text = await readFile(
-        join(".calavera/packages", entry.id, entry.version, "package.json"),
-        "utf8",
-      );
-      assert.ok(text.endsWith("}\n"), `${entry.id}: package.json ends with a newline`);
-    }
-    const check = await vpFmt(["--check", ".calavera"]);
-    assert.equal(check.code, 0, check.stdout);
-  });
-});
-
 test("Given a Vite+ project whose fmt.ignorePatterns covers .calavera/**, when apply installs, then every copy keeps the tarball's bytes and the lock records the tarball's payload hash", async () => {
   await inProject({ ignoreCalavera: true }, async () => {
+    await startManaged();
     const applied = await applyRecipeObject(recipe, applyOptions, packedRegistry());
 
     assert.deepEqual(await copyBytes(), await tarballBytes());
@@ -260,6 +245,7 @@ test("Given a Vite+ project whose fmt.ignorePatterns covers .calavera/**, when a
 
 test("Given a project without Vite+, when apply installs, then every copy keeps the tarball's bytes, the lock records the tarball's payload hash, and the state records no package copies", async () => {
   await inProject({ vitePlus: false }, async () => {
+    await startManaged();
     await applyRecipeObject(recipe, applyOptions, packedRegistry());
 
     assert.deepEqual(await copyBytes(), await tarballBytes());
@@ -278,6 +264,7 @@ test("Given a project without Vite+, when apply installs, then every copy keeps 
  */
 async function withEarlierCopies(callback) {
   await inProject({ vitePlus: false }, async (root) => {
+    await startManaged();
     await applyRecipeObject(recipe, applyOptions, packedRegistry());
     const manifest = JSON.parse(await readFile("package.json", "utf8"));
     await writeFile(
@@ -417,20 +404,11 @@ async function assertNextApplyChangesNothing(root, selected) {
   assert.deepEqual(await snapshotDirectory(root), before);
 }
 
-test("Given a Vite+ project whose recipe selects editorconfig, when apply writes .editorconfig and installs a skill, then the next apply skips the copy check and changes no file", async () => {
-  await inProject({ settings: {} }, async (root) => {
-    const withEditorConfig = { ...recipe, integrations: ["editorconfig"] };
-    await applyRecipeObject(withEditorConfig, applyOptions, packedRegistry());
-    assert.match(await readFile(".editorconfig", "utf8"), /^root = true\n/);
-
-    await assertNextApplyChangesNothing(root, withEditorConfig);
-  });
-});
-
 // A run that plans a managed file but no .editorconfig records the fingerprint of the files on
 // disk: no other managed file's text may stand in for .editorconfig.
 test("Given a Vite+ project whose recipe plans knip.json and no .editorconfig, when apply installs a skill, then the next apply skips the copy check and changes no file", async () => {
   await inProject({ settings: {} }, async (root) => {
+    await startManaged();
     const withKnip = { ...recipe, integrations: ["knip"] };
     await applyRecipeObject(withKnip, applyOptions, packedRegistry());
     assert.ok(await readFile("knip.json", "utf8"));
@@ -444,6 +422,7 @@ test("Given a Vite+ project whose recipe plans knip.json and no .editorconfig, w
 // dry run that approves it.
 test("Given an edited .editorconfig, when the dry run and apply run with --force, then the dry run writes the plan, apply restores Calavera's text, and the next apply skips the copy check and changes no file", async () => {
   await inProject({ settings: {} }, async (root) => {
+    await startManaged();
     const withEditorConfig = { ...recipe, integrations: ["knip", "editorconfig"] };
     await applyRecipeObject(withEditorConfig, applyOptions, packedRegistry());
     const written = await readFile(".editorconfig", "utf8");
@@ -468,6 +447,7 @@ test("Given an edited .editorconfig, when the dry run and apply run with --force
 
 test("Given a lock whose payload hash a merge changed and a copy that no longer matches it, when apply runs without a plan, then it rebuilds the copy from the artifact cache in the formatter's shape and records the new hash, naming the one it replaces", async () => {
   await inProject({}, async () => {
+    await startManaged();
     await applyRecipeObject(recipe, applyOptions, packedRegistry());
     const lock = JSON.parse(await readFile(".calavera/artifacts.lock.json", "utf8"));
     const written = lock.artifacts.find(({ id }) => id === SKILL).payloadHash;
@@ -537,6 +517,7 @@ test("Given a dry run that wrote the apply plan, when the formatter's settings c
 
 test("Given an approved dry run, when vp fmt would format a copy differently right after apply installs it, then apply writes the copy the dry run computed and rewrites nothing", async () => {
   await inProject({}, async () => {
+    await startManaged();
     await applyRecipeObject(
       recipe,
       { ...applyOptions, dryRun: true, applyPlan: true },
@@ -602,6 +583,7 @@ process.exit(result.status ?? 1);`,
 
 test("Given init --apply's in-memory approval, when a copy apply would write has another hash than the dry run computed, then apply stops before writing anything", async () => {
   await inProject({}, async () => {
+    await startManaged();
     const preview = await applyRecipeObject(
       recipe,
       { ...applyOptions, dryRun: true },

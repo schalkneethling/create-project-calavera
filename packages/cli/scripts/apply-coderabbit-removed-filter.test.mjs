@@ -18,6 +18,7 @@ import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 import { createTemporaryFixture } from "./vite-plus-fixtures.mjs";
 
 const binPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -341,6 +342,7 @@ test("artifacts install records the filters it adds, and leaves out one the proj
   const registry = () => stubRegistry(new Map([[SKILL_ID, "1.0.0"]]));
   const originalDirectory = process.cwd();
   process.chdir(fixture.root);
+  await startManaged();
 
   try {
     await runArtifactCommand(options, registry());
@@ -412,6 +414,7 @@ test("an apply that installs the skill first keeps the record the install wrote"
   const registry = () => stubRegistry(new Map([[SKILL_ID, "1.0.0"]]));
   const originalDirectory = process.cwd();
   process.chdir(fixture.root);
+  await startManaged();
 
   try {
     await applyRecipeObject(recipe, options, registry());

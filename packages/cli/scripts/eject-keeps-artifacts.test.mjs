@@ -21,7 +21,7 @@ import { agentBootstrap } from "../src/index.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 
 const cliPath = fileURLToPath(new URL("../bin/create-project-calavera.js", import.meta.url));
 
@@ -71,6 +71,8 @@ test("eject --yes from a member keeps every installed skill, subagent, and hook,
   await mkdir(join(root, "packages/app"), { recursive: true });
   await writeFile(join(root, "package.json"), '{ "name": "root", "workspaces": ["packages/*"] }\n');
   await writeFile(join(root, "packages/app/package.json"), '{ "name": "app" }\n');
+  // The records and marker lines of the installs stay for `eject` only in a managed workspace.
+  await startManaged(root);
   try {
     for (const [folder, ids] of Object.entries(ARTIFACTS)) {
       process.chdir(join(root, folder));

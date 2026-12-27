@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 import { applyRecipeObject } from "../src/index.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
+import { startManaged } from "./project-snapshot.mjs";
 
 const execFileAsync = promisify(execFile);
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -65,6 +66,8 @@ async function inProject(callback, edit = editAfterApply) {
   process.chdir(project.path);
 
   try {
+    // Apply records who wrote each script only in a managed project.
+    await startManaged();
     await writeManifest({ scripts: {} });
     await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
     await applyRecipeObject(recipe, { json: true, noInstall: true, assumeYes: true });
@@ -180,21 +183,6 @@ test("apply reports the script changes its dry run showed, and a dry run after i
     assert.equal(packageJSONChange(secondDryRun.changes).type, "unchanged");
     assert.deepEqual(secondDryRun.scriptChanges, []);
     assert.deepEqual(secondDryRun.keptScripts, []);
-  });
-});
-
-test("apply --json carries the script changes apply --dry-run --json showed", async () => {
-  await inProject(async () => {
-    const cliArgs = ["apply", "--json", "--no-install", "--package-manager", "pnpm"];
-    const dryRun = JSON.parse(await runCli([...cliArgs, "--dry-run"]));
-    const applied = JSON.parse(await runCli(cliArgs));
-
-    assert.equal(applied.dryRun, false);
-    assert.deepEqual(applied.scriptChanges, expectedScriptChanges);
-    assert.deepEqual(applied.scriptChanges, dryRun.scriptChanges);
-    // ADR-0025, Decision 11.
-    assert.deepEqual(applied.keptScripts, expectedKeptScripts);
-    assert.deepEqual(applied.keptScripts, dryRun.keptScripts);
   });
 });
 

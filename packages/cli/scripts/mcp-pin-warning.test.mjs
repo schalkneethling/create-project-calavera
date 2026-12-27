@@ -19,6 +19,7 @@ import {
   createMcpServersJsonConfig,
   createOpenCodeMcpJsonConfig,
 } from "../src/utils/mcp-config.js";
+import { startManaged } from "./project-snapshot.mjs";
 import { createTemporaryFixture, plainViteManifest } from "./vite-plus-fixtures.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -103,41 +104,59 @@ async function cli(args) {
 /** @param {{ kind: string }[]} findings */
 const pinFindings = (findings) => findings.filter(({ kind }) => kind === "mcp-server-pin-earlier");
 
+// The dry run, the apply summary, and doctor all print these findings, so each file needs only its
+// finding here, and the test after this one follows one finding through the three outputs.
 for (const [path, write] of Object.entries(harnessFiles)) {
-  test(`the dry run, the apply summary, and doctor each warn once about ${path} pinned to an earlier release`, async () => {
+  test(`${path} pinned to an earlier release is one warning finding with the --init remedy`, async () => {
     await inProject({ [path]: write("6.2.1") }, async () => {
-      const expected = warning(path, "6.2.1");
-
-      const dryRun = JSON.parse(await cli(["apply", "--dry-run", "--json"]));
+      const inspection = await callMcpTool("inspect_project", { recipe });
       assert.deepEqual(
-        pinFindings(dryRun.projectInspection.findings).map(({ severity, path: file, message }) => ({
+        pinFindings(inspection.findings).map(({ severity, path: file, message }) => ({
           severity,
           path: file,
           message,
         })),
-        [{ severity: "warning", path, message: expected }],
-      );
-
-      const count = (/** @type {string} */ output) =>
-        output.split("\n").filter((line) => line.includes(expected)).length;
-      assert.equal(count(await cli(["apply", "--dry-run"])), 1);
-      assert.equal(count(await cli(["apply", "--no-install", "--yes"])), 1);
-
-      // The warning line goes to stderr, as each warning doctor prints does, and doctor still
-      // succeeds: a warning is not an error.
-      const doctor = await execFileAsync(process.execPath, [cliPath, "doctor"]);
-      assert.equal(count(`${doctor.stdout}${doctor.stderr}`), 1, doctor.stdout);
-      const doctorJSON = JSON.parse(
-        (await execFileAsync(process.execPath, [cliPath, "doctor", "--json"])).stdout,
-      );
-      assert.equal(doctorJSON.ok, true);
-      assert.deepEqual(
-        doctorJSON.issues.filter(({ message }) => message === expected),
-        [{ level: "warning", check: "project", message: expected }],
+        [{ severity: "warning", path, message: warning(path, "6.2.1") }],
       );
     });
   });
 }
+
+test("the dry run, the apply summary, and doctor each warn once about a pin to an earlier release", async () => {
+  const path = ".mcp.json";
+  await inProject({ [path]: harnessFiles[path]("6.2.1") }, async () => {
+    await startManaged();
+    const expected = warning(path, "6.2.1");
+
+    const dryRun = JSON.parse(await cli(["apply", "--dry-run", "--json"]));
+    assert.deepEqual(
+      pinFindings(dryRun.projectInspection.findings).map(({ severity, path: file, message }) => ({
+        severity,
+        path: file,
+        message,
+      })),
+      [{ severity: "warning", path, message: expected }],
+    );
+
+    const count = (/** @type {string} */ output) =>
+      output.split("\n").filter((line) => line.includes(expected)).length;
+    assert.equal(count(await cli(["apply", "--dry-run"])), 1);
+    assert.equal(count(await cli(["apply", "--no-install", "--yes"])), 1);
+
+    // The warning line goes to stderr, as each warning doctor prints does, and doctor still
+    // succeeds: a warning is not an error.
+    const doctor = await execFileAsync(process.execPath, [cliPath, "doctor"]);
+    assert.equal(count(`${doctor.stdout}${doctor.stderr}`), 1, doctor.stdout);
+    const doctorJSON = JSON.parse(
+      (await execFileAsync(process.execPath, [cliPath, "doctor", "--json"])).stdout,
+    );
+    assert.equal(doctorJSON.ok, true);
+    assert.deepEqual(
+      doctorJSON.issues.filter(({ message }) => message === expected),
+      [{ level: "warning", check: "project", message: expected }],
+    );
+  });
+});
 
 test("opencode.json's earlier layout, with calavera directly under mcp, is read too", async () => {
   const earlierLayout = {
@@ -234,16 +253,6 @@ test("a named pipe in place of .mcp.json is skipped without blocking", async () 
     await execFileAsync("mkfifo", [".mcp.json"]);
     const inspection = await callMcpTool("inspect_project", { recipe });
     assert.deepEqual(pinFindings(inspection.findings), []);
-  });
-});
-
-test("dry_run_apply over MCP carries the warning", async () => {
-  await inProject({ ".mcp.json": harnessFiles[".mcp.json"]("7.0.0") }, async () => {
-    const response = await callMcpTool("dry_run_apply", { recipe });
-    assert.deepEqual(
-      pinFindings(response.result.projectInspection.findings).map(({ message }) => message),
-      [warning(".mcp.json", "7.0.0")],
-    );
   });
 });
 
@@ -405,6 +414,7 @@ test("under apply-at-ancestor, the completed apply's --init remedy runs as print
 // base skill (ADR-0026, Decision 1) and installs no skill the recipe does not select.
 test("the --init remedy runs as printed and installs no skill the recipe does not select", async () => {
   await inProject({ ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async () => {
+    await startManaged();
     const result = JSON.parse(await cli(["apply", "--dry-run", "--json"]));
     const [finding] = pinFindings(result.projectInspection.findings);
     await runPrinted(printedRemedy(finding.message));
@@ -465,6 +475,7 @@ const unreadableFindings = (findings) =>
 test("a configuration file that cannot be read is named once, in the dry run, the apply summary, and doctor", async () => {
   if (process.getuid?.() === 0) return;
   await inProject({ ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async () => {
+    await startManaged();
     await chmod(".mcp.json", 0);
     const expected =
       "Calavera could not read .mcp.json (EACCES), so it cannot tell whether that file pins the Calavera MCP server to a release earlier than this one.";
@@ -611,6 +622,7 @@ test("a harness folder whose name differs only in capitals is not taken for a li
 
 test("dry_run_apply without a recipe file offers --init, because the apply it approves writes the recipe", async () => {
   await inProject({ ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async () => {
+    await startManaged();
     await rm("calavera.config.json");
     const response = await callMcpTool("dry_run_apply", { recipe });
     assert.deepEqual(

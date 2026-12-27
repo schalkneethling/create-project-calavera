@@ -16,6 +16,7 @@ import {
   assertOnlyApplyPlanWritten,
   expectedApplyPlan,
   snapshotDirectory as snapshot,
+  startManaged,
 } from "./project-snapshot.mjs";
 
 // #846: the default is the repository's default branch. These repositories start on main with no
@@ -153,6 +154,7 @@ test("apply_recipe refuses an input the recipe does not record and leaves the pr
 
 test("apply_recipe with the dry run's recipe writes the skill and its wiring, and the next dry run finds them unchanged", async () => {
   await inProject(async (registry) => {
+    await startManaged();
     git(["switch", "--quiet", "-c", "745-guard"]);
     const { result: preview } = await callMcpTool(
       "dry_run_apply",
@@ -194,6 +196,7 @@ test("apply_recipe with the dry run's recipe writes the skill and its wiring, an
 
 test("an edited guard block stops apply before any skill or any wiring is written", async () => {
   await inProject(async (registry) => {
+    await startManaged();
     const recipe = { ...composed(), ai: [{ id, inputs: { protectedBranch: "main" } }] };
     await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry);
     await writeFile(

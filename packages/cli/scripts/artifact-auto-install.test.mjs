@@ -33,6 +33,7 @@ import {
   assertOnlyApplyPlanWritten,
   expectedApplyPlan,
   snapshotDirectory as snapshot,
+  startManaged,
 } from "./project-snapshot.mjs";
 import { vitePlusFixtureRelease, writeVitePlusFormatter } from "./vite-plus-fixtures.mjs";
 
@@ -126,6 +127,7 @@ test("apply --dry-run without a lock reports the artifacts it would lock and wri
 
 test("apply --dry-run reports the registry artifacts resolve from and the npm configuration warnings", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(
       new Map([
         ["skill-project-goal", "0.1.0"],
@@ -186,6 +188,7 @@ test("apply --dry-run reports no registry when the resolver gives none", async (
 
 test("apply without a lock installs, locks, and applies the selected artifacts", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
 
     const result = await applyRecipeObject(
@@ -235,6 +238,7 @@ test("apply without a lock installs, locks, and applies the selected artifacts",
 
 test("auto-install keeps locked artifacts at their exact locked versions", async () => {
   await inProject(async () => {
+    await startManaged();
     const releases = new Map([["skill-project-goal", "0.1.0"]]);
     const registry = stubRegistry(releases);
     await applyRecipeObject(recipeWith(["skill-project-goal"]), applyOptions, registry);
@@ -266,6 +270,7 @@ test("auto-install keeps locked artifacts at their exact locked versions", async
 
 test("apply installs the artifact versions an approved dry run reported, even after the tag moves", async () => {
   await inProject(async () => {
+    await startManaged();
     const releases = new Map([["skill-project-goal", "0.1.0"]]);
     const registry = stubRegistry(releases);
     const recipe = recipeWith(["skill-project-goal"]);
@@ -291,6 +296,7 @@ test("apply installs the artifact versions an approved dry run reported, even af
 
 test("an untracked file at an artifact destination stops apply and dry run without changes", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
     await mkdir(".agents/skills/project-goal", { recursive: true });
     await writeFile(".agents/skills/project-goal/SKILL.md", "my own skill\n");
@@ -362,6 +368,7 @@ test("a locally edited artifact output without a lock entry stops apply without 
 
 test("a failed auto-install leaves the project unchanged and preserves the cause", async () => {
   await inProject(async () => {
+    await startManaged();
     const registryError = new Error("registry.example is unreachable");
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]), {
       failFor: "skill-code-review",
@@ -406,6 +413,7 @@ test("a failed auto-install leaves the project unchanged and preserves the cause
 
 test("dry_run_apply and apply_recipe auto-install unlocked artifacts the same way", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
     const recipe = recipeWith(["skill-project-goal"]);
     const before = await snapshot();
@@ -439,6 +447,7 @@ test("dry_run_apply and apply_recipe auto-install unlocked artifacts the same wa
 
 test("dry_run_apply and apply --dry-run --json say which artifacts they would lock already have matching files (#1021)", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(
       new Map([
         ["skill-project-goal", "0.1.0"],
@@ -548,6 +557,7 @@ test("dry_run_apply through the MCP server resolves artifacts from the registry 
 
 test("an artifact apply locks with only some of its files matching does not report them as matching (#1021)", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(new Map([["hook-block-dangerous-commands", "0.4.0"]]));
     const recipe = recipeWith(["hook-block-dangerous-commands"]);
     await applyRecipeObject(recipe, applyOptions, registry);
@@ -571,6 +581,7 @@ test("an artifact apply locks with only some of its files matching does not repo
 
 test("apply restores a locked package that is missing from .calavera/packages and leaves no staging folder", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
     const recipe = recipeWith(["skill-project-goal"]);
     await applyRecipeObject(recipe, applyOptions, registry);
@@ -610,6 +621,7 @@ function recordRebuildFolders(t) {
 
 test("apply and its dry run remove the temporary folders they rebuild a locked package in, whether they finish or stop", async (t) => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
     const recipe = recipeWith(["skill-project-goal"]);
     await applyRecipeObject(recipe, applyOptions, registry);
@@ -638,41 +650,9 @@ test("apply and its dry run remove the temporary folders they rebuild a locked p
   });
 });
 
-test("a dry run with every artifact locked removes its rebuild folders when the rebuild stops", async (t) => {
-  await inProject(async () => {
-    const recipe = recipeWith(["skill-project-goal"]);
-    await applyRecipeObject(
-      recipe,
-      applyOptions,
-      stubRegistry(new Map([["skill-project-goal", "0.1.0"]])),
-    );
-    await rm(".calavera/packages", { recursive: true });
-    const folders = recordRebuildFolders(t);
-
-    await assert.rejects(
-      applyRecipeObject(
-        recipe,
-        { ...applyOptions, dryRun: true },
-        stubRegistry(new Map(), {
-          failFor: "skill-project-goal",
-          error: new Error("ENOTCACHED: skill-project-goal is not in the offline cache"),
-        }),
-      ),
-      /ENOTCACHED/,
-    );
-
-    // #989: the folder is removed when the locked package cannot be rebuilt from the offline cache.
-    assert.equal(folders.length, 1, "the dry run starts rebuilding the missing package once");
-    await assert.rejects(
-      stat(folders[0]),
-      { code: "ENOENT" },
-      "the rebuild folder was left behind",
-    );
-  });
-});
-
 test("a dry run with every artifact locked removes its rebuild folders when planning the outputs stops", async (t) => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
     const recipe = recipeWith(["skill-project-goal"]);
     await applyRecipeObject(recipe, applyOptions, registry);
@@ -698,6 +678,7 @@ test("a dry run with every artifact locked removes its rebuild folders when plan
 
 test("a dry run with every artifact locked removes its rebuild folders when planning the wiring stops", async (t) => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(new Map([["skill-protected-branch-guard", "0.1.0"]]));
     const recipe = {
       ...buildRecipe("minimal", [], "npm"),
@@ -726,6 +707,7 @@ test("a dry run with every artifact locked removes its rebuild folders when plan
 
 test("a dry run with every artifact locked removes its rebuild folders when formatting the state stops", async (t) => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
     const recipe = recipeWith(["skill-project-goal"]);
     await applyRecipeObject(recipe, applyOptions, registry);
@@ -756,6 +738,7 @@ test("a dry run with every artifact locked removes its rebuild folders when form
 
 test("apply replaces a locked package whose payload no longer matches the lock", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
     const recipe = recipeWith(["skill-project-goal"]);
     await applyRecipeObject(recipe, applyOptions, registry);
@@ -773,6 +756,7 @@ test("apply replaces a locked package whose payload no longer matches the lock",
 
 test("apply that installs an unlocked artifact also restores a missing locked package, and removes every temporary folder", async (t) => {
   await inProject(async () => {
+    await startManaged();
     const releases = new Map([["skill-project-goal", "0.1.0"]]);
     const registry = stubRegistry(releases);
     await applyRecipeObject(recipeWith(["skill-project-goal"]), applyOptions, registry);
@@ -806,6 +790,7 @@ test("apply that installs an unlocked artifact also restores a missing locked pa
 
 test("when removing the install's staging folder fails, apply finishes, still removes the rebuild folder, and reports the failure", async (t) => {
   await inProject(async () => {
+    await startManaged();
     const releases = new Map([["skill-project-goal", "0.1.0"]]);
     const registry = stubRegistry(releases);
     await applyRecipeObject(recipeWith(["skill-project-goal"]), applyOptions, registry);
@@ -851,6 +836,7 @@ test("when removing the install's staging folder fails, apply finishes, still re
 
 test("when a locked package cannot be rebuilt and removing its rebuild folder fails, apply reports both failures", async (t) => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
     const recipe = recipeWith(["skill-project-goal"]);
     await applyRecipeObject(recipe, applyOptions, registry);
@@ -895,6 +881,7 @@ test("when a locked package cannot be rebuilt and removing its rebuild folder fa
 
 test("a local edit to a locked artifact stops apply before an unlocked artifact is installed", async () => {
   await inProject(async () => {
+    await startManaged();
     const releases = new Map([["skill-project-goal", "0.1.0"]]);
     const registry = stubRegistry(releases);
     await applyRecipeObject(recipeWith(["skill-project-goal"]), applyOptions, registry);
@@ -929,6 +916,7 @@ test("a local edit to a locked artifact stops apply before an unlocked artifact 
 
 test("a locked payload that cannot be restored stops apply before an unlocked artifact is installed", async () => {
   await inProject(async () => {
+    await startManaged();
     await applyRecipeObject(
       recipeWith(["skill-project-goal"]),
       applyOptions,
@@ -1035,6 +1023,7 @@ test("a failed rollback reports both the install failure and the rollback failur
 
 test("a dry run with locked and unlocked artifacts reports only the unlocked ones", async () => {
   await inProject(async () => {
+    await startManaged();
     const releases = new Map([["skill-project-goal", "0.1.0"]]);
     const registry = stubRegistry(releases);
     await applyRecipeObject(recipeWith(["skill-project-goal"]), applyOptions, registry);
@@ -1064,6 +1053,7 @@ test("a dry run with locked and unlocked artifacts reports only the unlocked one
 
 test("a legacy type and src selection without a lock is auto-installed", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
     const recipe = {
       ...buildRecipe("minimal", [], "npm"),

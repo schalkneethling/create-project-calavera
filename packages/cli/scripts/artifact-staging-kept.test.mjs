@@ -26,9 +26,9 @@ import {
   prepareArtifactSources,
   runArtifactCommand,
 } from "../src/artifact-lifecycle.js";
-import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 const RECIPE = { ...buildRecipe("minimal", [], "npm"), ai: [{ id: "skill-code-review" }] };
 
@@ -42,19 +42,9 @@ async function inProject(callback) {
       "package.json",
       `${JSON.stringify({ name: "fixture", scripts: {} }, null, 2)}\n`,
     );
-    // An applied project, so the cache block replaces .gitignore and the state, and the install
-    // replaces the state: each commit then has a backup to keep when it stops part way.
-    await applyRecipeObject(
-      buildRecipe("minimal", [], "npm"),
-      {
-        json: true,
-        noInstall: true,
-        assumeYes: true,
-        writeConfig: true,
-        config: "calavera.config.json",
-      },
-      stubRegistry(new Map()),
-    );
+    // A managed project, so the cache block and the install both replace the state: each commit then
+    // has a backup to keep when it stops part way.
+    await startManaged();
     await writeFile("calavera.config.json", `${JSON.stringify(RECIPE, null, 2)}\n`);
     await callback();
   } finally {

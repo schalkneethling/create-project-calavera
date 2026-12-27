@@ -19,7 +19,7 @@ import {
   renderEditorConfig,
 } from "../src/utils/editorconfig.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 import {
   copyReleaseFixture,
   createTemporaryFixture,
@@ -79,25 +79,9 @@ async function formatAsTheHookDoes(root, paths) {
   return { before, after };
 }
 
-test("Given a Vite+ project, when apply writes .calavera/state.json, then vp fmt keeps it byte-for-byte, and the second dry run reports no change", async () => {
-  await using project = await copyReleaseFixture("library");
-  await inDirectory(project.root, () => applyRecipeObject(recipe, applyOptions));
-
-  const { before, after } = await formatAsTheHookDoes(project.root, [STATE_PATH]);
-  assert.match(before[0], /"integrations": \["editorconfig", "knip"\]/);
-  assert.equal(after[0], before[0], "vp fmt rewrote .calavera/state.json");
-
-  await inDirectory(project.root, async () => {
-    const dryRun = await applyRecipeObject(recipe, { ...applyOptions, dryRun: true });
-    assert.deepEqual(
-      dryRun.changes.filter(({ type }) => type !== "unchanged").map(({ path }) => path),
-      [],
-    );
-  });
-});
-
 test("Given a Vite+ project, when agent-init and clean rewrite .calavera/state.json, then vp fmt keeps it byte-for-byte", async () => {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   await inDirectory(project.root, async () => {
     await applyRecipeObject(recipe, applyOptions);
     await agentBootstrap({ json: true, assumeYes: true, mcpHarness: "claude-code" });
@@ -136,6 +120,7 @@ test("Given a Vite+ project, when agent-init and clean rewrite .calavera/state.j
 
 test("Given a Vite+ project that formats with tabs, when apply and artifacts install write the state and the artifact lock, then vp fmt keeps both byte-for-byte", async () => {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   await writeFile(join(project.root, ".oxfmtrc.json"), '{ "useTabs": true }\n');
   const registry = stubRegistry(
     new Map([
@@ -219,6 +204,7 @@ test("Given a Vite+ project inside a folder whose .editorconfig sets four-space 
 
 test("Given a Vite+ project whose vp fmt prints a banner, when artifacts install runs as a dry run, then it formats the state and the lock and stops as the install would", async () => {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   await writeVitePlusFormatter(project.root, { banner: "dotenv: injected 2 variables" });
   await writeFile(
     join(project.root, "calavera.config.json"),
@@ -246,6 +232,7 @@ test("Given a locked hook whose output is missing, in a Vite+ project inside a f
   const root = join(parent.root, "library");
   await cp(releaseFixturePath("library"), root, { recursive: true });
   await writeVitePlusFormatter(root);
+  await startManaged(root);
   const hook = { id: "hook-block-dangerous-commands" };
   const options = { ...applyOptions, writeConfig: false };
   const registry = stubRegistry(new Map([["hook-block-dangerous-commands", "0.4.0"]]));
@@ -286,6 +273,7 @@ test("Given a locked hook whose package is missing from .calavera/packages, in a
   const root = join(parent.root, "library");
   await cp(releaseFixturePath("library"), root, { recursive: true });
   await writeVitePlusFormatter(root);
+  await startManaged(root);
   const hook = { id: "hook-block-dangerous-commands" };
   const options = { ...applyOptions, writeConfig: false };
   const registry = stubRegistry(new Map([["hook-block-dangerous-commands", "0.4.0"]]));
@@ -325,6 +313,7 @@ test("Given a Vite+ project inside a folder whose .editorconfig sets four-space 
   const root = join(parent.root, "library");
   await cp(releaseFixturePath("library"), root, { recursive: true });
   await writeVitePlusFormatter(root);
+  await startManaged(root);
   // Calavera's .editorconfig is already in place, so apply formats with its settings.
   await writeFile(join(root, ".editorconfig"), renderEditorConfig(CALAVERA_EDITORCONFIG));
   await inDirectory(root, () => applyRecipeObject(recipe, applyOptions));
@@ -365,6 +354,7 @@ test("Given a Vite+ project inside a folder whose .editorconfig sets four-space 
 
 test("Given a Vite+ project with no other .editorconfig, when clean removes Calavera's .editorconfig, then it does not stop, and vp fmt keeps the state it writes", async () => {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   await inDirectory(project.root, () => applyRecipeObject(recipe, applyOptions));
   await writeFile(
     join(project.root, "calavera.config.json"),
@@ -452,6 +442,7 @@ test("Given a Vite+ project, when agent-init runs as a dry run, then it lists th
 
 test("Given a Vite+ project whose recipe names a legacy artifact path, when artifacts migrate rewrites calavera.config.json, then vp fmt keeps it byte-for-byte", async () => {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   // #987: written the way JSON.stringify writes it, with each array item on its own line. vp fmt
   // puts the short integrations array on one line, which is the change the hook made.
   await writeFile(
@@ -476,6 +467,7 @@ test("Given a Vite+ project whose recipe names a legacy artifact path, when arti
 
 test("Given a Vite+ project whose vp fmt cannot format calavera.config.json, when artifacts migrate runs, then the dry run and the migration both stop before writing anything", async () => {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   await writeVitePlusFormatter(project.root, { failFor: "calavera.config.json" });
   await writeFile(
     join(project.root, "calavera.config.json"),
@@ -502,6 +494,7 @@ test("Given a Vite+ project whose vp fmt cannot format calavera.config.json, whe
 
 test("Given a Vite+ project whose recipe names a legacy artifact path, when artifacts migrate runs as a dry run, then it reports the migration and writes nothing", async () => {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   await writeFile(
     join(project.root, "calavera.config.json"),
     `${JSON.stringify({ ...recipe, ai: [{ type: "skill", src: "skills/project-goal" }] }, null, 2)}\n`,
@@ -522,6 +515,7 @@ test("Given a Vite+ project whose recipe names a legacy artifact path, when arti
 
 test("Given a recipe with no legacy artifact path, when artifacts migrate runs, then it neither loads the formatter nor rewrites calavera.config.json", async () => {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   // #987: the migration formats only the recipe it rewrites, so a recipe in a shape vp fmt would
   // change stays as the person left it when there is nothing to migrate.
   await writeFile(

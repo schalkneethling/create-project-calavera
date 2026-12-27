@@ -60,7 +60,7 @@ async function assertRecordCarried(record) {
 
 for (const [name, record] of Object.entries(records)) {
   test(`artifacts install keeps ${name} as it is`, async () => {
-    await inProjectWithRecord(record, async () => {
+    await inProjectWithRecord({ managed: true, ...record }, async () => {
       const recipe = { ...buildRecipe("minimal", [], "npm"), ai: [{ id: "skill-project-goal" }] };
       await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
 
