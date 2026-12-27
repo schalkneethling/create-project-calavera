@@ -193,20 +193,17 @@ test("an item whose folder the person deleted after the list counts as removed",
 
 test("a harness file that is not UTF-8 is reported and never planned", async () => {
   await inProject(async (root) => {
-    const latin = Buffer.from([0xe9]);
-    const json = MCP_ENTRY.replace("{", '{ "name": "%",').split("%");
+    // In Latin-1, "é" is the single byte E9, which is not valid UTF-8.
     await writeFile(
       ".mcp.json",
-      Buffer.concat([Buffer.from(json[0] ?? ""), latin, Buffer.from(json[1] ?? "")]),
+      JSON.stringify({ name: "é", mcpServers: { calavera: mcpLaunchCommands[0] } }),
+      "latin1",
     );
     await mkdir(".codex");
     await writeFile(
       ".codex/config.toml",
-      Buffer.concat([
-        Buffer.from('name = "'),
-        latin,
-        Buffer.from('"\n[mcp_servers.calavera]\nargs = ["create-project-calavera-mcp"]\n'),
-      ]),
+      'name = "é"\n[mcp_servers.calavera]\nargs = ["create-project-calavera-mcp"]\n',
+      "latin1",
     );
     const { items, reported, problems } = await listOne(root);
     assert.deepEqual([items, problems], [[], []]);
