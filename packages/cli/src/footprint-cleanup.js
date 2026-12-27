@@ -1,0 +1,355 @@
+// @ts-check
+// The cleanup of an apply in a project that Calavera does not manage (ADR-0035, Decision 5). Such a run
+// installs the tooling and then removes Calavera's own files. This module says what a dry run lists,
+// and at the end of apply it lists the footprint again and removes only what the person approved or
+// what the run itself wrote. `eject.js` makes both lists and does the removal.
+import { readFile, readdir, rmdir } from "node:fs/promises";
+import { basename, dirname, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+
+import { REMOVAL_KINDS } from "./apply-plan.js";
+import { LOCK_PATH, STATE_PATH, TRANSACTION_LOCK_PATH } from "./artifact-lifecycle.js";
+import { changedItems, removeItems, visibleItem } from "./eject.js";
+import { holdsText, identityIn } from "./eject-location.js";
+import { removedMarkerLines } from "./eject-markers.js";
+import { packageCopyHash } from "./package-copies.js";
+import { findProjectMode } from "./project-mode.js";
+import { TRANSIENT_ROOT } from "./transient-folder.js";
+import { canonicalJSON, digest } from "./utils/digest.js";
+
+/**
+ * @typedef {import("./eject.js").EjectItem} EjectItem
+ * @typedef {import("./eject.js").EjectPlan} EjectPlan
+ * @typedef {import("./eject.js").EjectReport} FootprintNote Something of Calavera's that the run
+ *   leaves, with what the person can do. It does not make the cleanup unfinished.
+ * @typedef {import("./apply-plan.js").PlannedRemoval} PlannedRemoval
+ *
+ * @typedef {ReturnType<typeof visibleItem> & { outcome: "planned" | "kept", digest?: string }} ListedRemoval
+ *   An item a dry run lists. `kept` is one that Calavera cannot read, so it stays. Only an item with a
+ *   `digest` is compared later.
+ * @typedef {{ kind: import("./eject.js").EjectItemKind, path: string, outcome: "removed" | "kept" | "failed", reason?: string }} FootprintRemoval
+ *   What the cleanup did with an item. `kept` and `failed` have a reason, and leave the cleanup
+ *   unfinished.
+ *
+ * @typedef {object} RunWrites What this run wrote into the footprint.
+ * @property {Map<string, string>} texts The text of each file, by its path in the project. For a file
+ *   that is also the person's, it is the whole text.
+ * @property {Map<string, string>} packages The hash of each package folder, by its path.
+ * @property {boolean} cache Whether the run could write the package cache.
+ */
+
+/** How the list before the first write speaks of the run. */
+export const BEFORE_WRITES = {
+  command: "apply",
+  stopped: "Calavera stopped before writing anything",
+  again: "run apply again",
+};
+
+/** How the cleanup, and the list it asks for, speak of the run. Only `eject` can finish it. */
+export const AFTER_INSTALL = {
+  command: "apply",
+  stopped: "Calavera installed the tooling, and stopped before removing any of its own files",
+  again: "run eject",
+};
+
+const CALAVERA_ROOT = dirname(STATE_PATH);
+const CHANGED = "It changed while apply was working, so apply kept it.";
+const APPEARED = "It appeared while apply was working, so apply kept it.";
+
+/** @param {{ kind: string, path: string }} item */
+const keyOf = ({ kind, path }) => JSON.stringify([kind, path]);
+
+/** @param {unknown} error */
+const messageOf = (error) => (error instanceof Error ? error.message : String(error));
+
+/** @param {unknown} error */
+const codeOf = (error) => /** @type {NodeJS.ErrnoException} */ (error).code;
+
+/**
+ * Whether a change of the item stops the run or keeps the item (ADR-0035, Decision 6). The others
+ * change between a dry run and its apply without the person, and hold nothing of theirs that the dry
+ * run does not name.
+ *
+ * @param {EjectItem} item
+ */
+const isGuarded = ({ kind, path }) =>
+  REMOVAL_KINDS.includes(kind) &&
+  !(kind === "transient" && path === TRANSIENT_ROOT) &&
+  !(kind === "empty-folder" && path === CALAVERA_ROOT);
+
+/**
+ * What the person approves about an item: for a file they share with Calavera only the lines that go,
+ * so a line of their own that they add in the meantime changes nothing.
+ *
+ * @param {EjectItem} item
+ */
+function removalDigest({ seen, removedLines }) {
+  return digest(
+    removedLines === undefined
+      ? seen
+      : canonicalJSON({ entry: identityIn(seen), lines: removedLines }),
+  );
+}
+
+/**
+ * The items of the list that the person has to approve, as the plan records them. An item that
+ * Calavera cannot read stays, so there is nothing to approve.
+ *
+ * @param {EjectItem[]} items
+ * @returns {PlannedRemoval[]}
+ */
+export function plannedRemovals(items) {
+  return items
+    .filter((item) => isGuarded(item) && item.unreadable === undefined)
+    .map((item) => ({ kind: item.kind, path: item.path, digest: removalDigest(item) }));
+}
+
+/**
+ * The items a dry run shows. It leaves out a plan file, which apply deletes anyway, and
+ * `.calavera/tmp/` when only Calavera's own files are in it.
+ *
+ * @param {EjectItem[]} items
+ * @returns {ListedRemoval[]}
+ */
+export function listedRemovals(items) {
+  const digests = new Map(plannedRemovals(items).map((item) => [keyOf(item), item.digest]));
+  return items
+    .filter(
+      ({ kind, path, reason }) =>
+        kind !== "apply-plan" && (path !== TRANSIENT_ROOT || reason !== undefined),
+    )
+    .map((item) => {
+      const approvable = digests.get(keyOf(item));
+      return {
+        ...visibleItem(item),
+        ...(item.unreadable === undefined
+          ? { outcome: /** @type {const} */ ("planned") }
+          : { outcome: /** @type {const} */ ("kept"), reason: item.unreadable }),
+        ...(approvable === undefined ? {} : { digest: approvable }),
+      };
+    });
+}
+
+/**
+ * What the run leaves of Calavera's without counting it as unfinished, as `eject` does.
+ *
+ * @param {Pick<EjectPlan, "reported" | "problems" | "kept" | "keptRecords">} plan
+ * @returns {FootprintNote[]}
+ */
+export function footprintNotes({ reported, problems, kept, keptRecords }) {
+  return [
+    ...reported.filter(({ path }) => !keptRecords.includes(path)),
+    ...problems.map(({ path, reason, remedy }) => ({
+      path,
+      reason: `${reason}. ${remedy}, then ${AFTER_INSTALL.again}.`,
+    })),
+    ...kept.map((path) => ({
+      path,
+      reason: "Calavera does not name it, so apply keeps it and the folder that holds it.",
+    })),
+  ];
+}
+
+/**
+ * Whether the item is something this run wrote and still holds exactly that.
+ *
+ * @param {string} root
+ * @param {EjectItem} item
+ * @param {RunWrites} writes
+ */
+async function holdsWhatRunWrote(root, item, writes) {
+  if (item.kind === "cache") return writes.cache && item.wholeFolder === true;
+  if (item.kind === "package-folder") {
+    const hash = writes.packages.get(item.path);
+    return (
+      hash !== undefined &&
+      item.wholeFolder === true &&
+      (await packageCopyHash(resolve(root, item.path))) === hash
+    );
+  }
+  const text = writes.texts.get(item.path);
+  if (text === undefined) return false;
+  return item.kind === "gitignore" || item.kind === "hook-script"
+    ? isDeepStrictEqual(item.removedLines, removedMarkerLines(item.path, text, AFTER_INSTALL))
+    : holdsText(item.seen, text);
+}
+
+/**
+ * The records that the list keeps and reports, such as a folder in place of the lock.
+ *
+ * @param {EjectPlan} plan
+ * @returns {KeptItem[]}
+ */
+function keptRecords({ keptRecords: paths, reported }) {
+  return paths.map((path) => ({
+    kind: path === STATE_PATH ? "state" : path === LOCK_PATH ? "lock" : "recipe",
+    path,
+    reason: reported.find((report) => report.path === path)?.reason ?? CHANGED,
+  }));
+}
+
+/** @typedef {{ kind: import("./eject.js").EjectItemKind, path: string, reason: string }} KeptItem */
+
+/**
+ * Removes Calavera's footprint at the end of a run that has installed the tooling. It never throws,
+ * because the tooling is there: what stays is in the result, with the state, so that `eject` can
+ * finish.
+ *
+ * @param {string} root The project folder, as a real, absolute path.
+ * @param {object} input
+ * @param {() => Promise<EjectPlan>} input.list Lists the footprint of `root`, with `AFTER_INSTALL`,
+ *   without the transaction lock that the run still holds.
+ * @param {PlannedRemoval[]} input.approved
+ * @param {RunWrites} input.writes
+ * @param {string} input.dryRunCommand The dry run that shows the mode.
+ * @returns {Promise<{ removals: FootprintRemoval[], notes: FootprintNote[] }>}
+ */
+export async function cleanUpFootprint(root, { list, approved, writes, dryRunCommand }) {
+  /**
+   * Nothing is removed, and the state stands for what the run wrote.
+   *
+   * @param {string} reason
+   * @returns {{ removals: FootprintRemoval[], notes: FootprintNote[] }}
+   */
+  const keepAll = (reason) => ({
+    removals: [
+      ...approved.filter(({ kind }) => kind !== "state"),
+      { kind: /** @type {const} */ ("state"), path: STATE_PATH },
+    ].map(({ kind, path }) => ({ kind, path, outcome: "kept", reason })),
+    notes: [],
+  });
+
+  try {
+    // ADR-0035, Decision 2: a `git pull` during a long install can bring in a managed folder.
+    const { mode, directory, cause } = await findProjectMode(root);
+    if (mode !== "not-managed") {
+      return keepAll(
+        `${mode === "managed" ? `Calavera manages ${directory} now` : `Calavera cannot tell anymore whether it manages ${directory}${cause === undefined ? "" : ` (${messageOf(cause)})`}`}, so apply removed nothing and kept its records. Run ${dryRunCommand} to see what an apply does now, and then apply.`,
+      );
+    }
+    const plan = await list();
+    return await removeApproved(root, plan, { approved, writes });
+  } catch (error) {
+    return keepAll(messageOf(error));
+  }
+}
+
+/**
+ * @param {string} root
+ * @param {EjectPlan} plan The footprint as it is now.
+ * @param {{ approved: PlannedRemoval[], writes: RunWrites }} input
+ * @returns {Promise<{ removals: FootprintRemoval[], notes: FootprintNote[] }>}
+ */
+async function removeApproved(root, plan, { approved, writes }) {
+  const approvedDigests = new Map(approved.map((item) => [keyOf(item), item.digest]));
+  /** @type {KeptItem[]} */
+  const kept = keptRecords(plan);
+  /** @type {EjectItem[]} */
+  const going = [];
+  for (const item of plan.items) {
+    const approvedDigest = approvedDigests.get(keyOf(item));
+    if (item.unreadable !== undefined) {
+      kept.push({ kind: item.kind, path: item.path, reason: item.unreadable });
+    } else if (
+      !isGuarded(item) ||
+      approvedDigest === removalDigest(item) ||
+      (await holdsWhatRunWrote(root, item, writes))
+    ) {
+      going.push(item);
+    } else {
+      const known =
+        approvedDigest !== undefined ||
+        writes.texts.has(item.path) ||
+        writes.packages.has(item.path);
+      kept.push({ kind: item.kind, path: item.path, reason: known ? CHANGED : APPEARED });
+    }
+  }
+
+  const listed = new Set([...plan.items, ...kept].map(({ path }) => path));
+  const gone = approved.filter(({ path }) => !listed.has(path));
+  for (const { kind, path } of gone) {
+    const report = plan.reported.find((candidate) => candidate.path === path);
+    if (report !== undefined) kept.push({ kind, path, reason: report.reason });
+  }
+
+  // The list ran the project's formatter, which takes time, and the removal compares nothing itself.
+  const late = new Set(await changedItems({ root, items: going.filter(isGuarded) }));
+  const unchanged = going.filter(({ path }) => !late.has(path));
+  for (const { kind, path } of going.filter(({ path: item }) => late.has(item))) {
+    kept.push({ kind, path, reason: CHANGED });
+  }
+
+  const outcome = await removeItems({ root, items: unchanged }, AFTER_INSTALL, kept);
+  const keptPaths = new Set(kept.map(({ path }) => path));
+  return {
+    removals: [
+      ...[...outcome.removed, ...gone.filter(({ path }) => !keptPaths.has(path))].map(
+        ({ kind, path }) => ({ kind, path, outcome: /** @type {const} */ ("removed") }),
+      ),
+      ...kept.map((item) => ({ ...item, outcome: /** @type {const} */ ("kept") })),
+      ...outcome.skipped.map(({ item: { kind, path }, reason }) => ({
+        kind,
+        path,
+        outcome: /** @type {const} */ ("kept"),
+        reason,
+      })),
+      ...outcome.failed.map(({ item: { kind, path }, error }) => ({
+        kind,
+        path,
+        outcome: /** @type {const} */ ("failed"),
+        reason: error.message,
+      })),
+    ],
+    notes: footprintNotes(plan).filter(({ path }) => !keptPaths.has(path)),
+  };
+}
+
+/**
+ * Whether something of Calavera's stayed that a completed run had to remove.
+ *
+ * @param {{ outcome: string }[]} removals
+ */
+export const isUnfinished = (removals) => removals.some(({ outcome }) => outcome !== "removed");
+
+/**
+ * Removes the `.calavera/` folder that is empty once the run has released its lock. A folder that holds
+ * something else stays, because the cleanup has already named it, or another command is using it.
+ *
+ * @returns {Promise<FootprintRemoval | undefined>} What stayed, when it should not have.
+ */
+export async function removeCalaveraFolder() {
+  const remedy = `Delete ${CALAVERA_ROOT} yourself.`;
+  try {
+    await rmdir(CALAVERA_ROOT);
+    return undefined;
+  } catch (error) {
+    if (codeOf(error) === "ENOENT") return undefined;
+    if (await holdsOnlyOwnLock()) {
+      return {
+        kind: "transaction-lock",
+        path: TRANSACTION_LOCK_PATH,
+        outcome: "failed",
+        reason: `Calavera could not remove the lock of this run. ${remedy}`,
+      };
+    }
+    const isEmpty = (await readdir(CALAVERA_ROOT).catch(() => undefined))?.length === 0;
+    if (!isEmpty) return undefined;
+    return {
+      kind: "empty-folder",
+      path: CALAVERA_ROOT,
+      outcome: "failed",
+      reason: `${messageOf(error)}. ${remedy}`,
+    };
+  }
+}
+
+/** Whether `.calavera/` holds nothing but a transaction lock that this process wrote. */
+async function holdsOnlyOwnLock() {
+  try {
+    const names = await readdir(CALAVERA_ROOT);
+    if (names.length !== 1 || names[0] !== basename(TRANSACTION_LOCK_PATH)) return false;
+    return JSON.parse(await readFile(TRANSACTION_LOCK_PATH, "utf8")).pid === process.pid;
+  } catch {
+    return false;
+  }
+}

@@ -537,7 +537,7 @@ export async function pendingRollbackFiles() {
  * @param {boolean} dryRun
  * @param {ArtifactServices | undefined} services
  * @param {((sources: Map<string, string>) => Promise<unknown>) | undefined} preflight Checks the complete set of sources before the install commits.
- * @param {{ managed: boolean, entries?: ArtifactLockEntry[], copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy }} approval
+ * @param {{ managed: boolean, entries?: ArtifactLockEntry[], copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, wrote?: WroteText, overwrites?: import("./overwrites.js").AiOverwritePolicy }} approval
  *   `managed` is the mode the state records (ADR-0035, Decision 1).
  *   `entries` are the artifacts a dry run reported; an unlocked selection listed there installs at
  *   exactly that version and tag, with that integrity, instead of resolving its tag again.
@@ -546,10 +546,11 @@ export async function pendingRollbackFiles() {
  *   anything is written (ADR-0029, Decision 6). Without it, nothing is compared.
  *   `dryRunCommand` is the dry run a refusal of an approved version tells the person to run again.
  *   `afterCommit` runs right after the install's artifact transaction commits, before anything
- *   else, so apply can delete the plan it installed from (ADR-0024, Decision 4). `overwrites`
+ *   else, so apply can delete the plan it installed from (ADR-0024, Decision 4). `wrote` receives
+ *   each shared or Calavera-owned file the install wrote (ADR-0035, Decision 5). `overwrites`
  *   decides what happens to an output of an unlocked selection that differs from its package
  *   (ADR-0031); the install only stages it, and `preflight` checks it before the commit.
- * @returns {Promise<{ sources: Map<string, string>, installed: ArtifactLockEntry[], changes: AiChange[], copies: PackageCopyPlan, restore: () => Promise<unknown[]>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
+ * @returns {Promise<{ sources: Map<string, string>, installed: ArtifactLockEntry[], changes: AiChange[], copies: PackageCopyPlan, restore: (wrote?: WroteText) => Promise<unknown[]>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
  *   `restore` returns the failures to remove its staging folders, which apply reports.
  */
 export async function prepareArtifactSources(recipe, dryRun, services = {}, preflight, approval) {
@@ -611,6 +612,7 @@ export async function prepareArtifactSources(recipe, dryRun, services = {}, pref
         copies: approval.copies,
         dryRunCommand: approval.dryRunCommand,
         afterCommit: approval.afterCommit,
+        wrote: approval.wrote,
         overwrites: approval.overwrites,
       },
       artifactFormatterLoader(services),
@@ -642,7 +644,7 @@ export async function prepareArtifactSources(recipe, dryRun, services = {}, pref
         formatterInputs: locked.copies.formatterInputs ?? installCopies.formatterInputs,
         unchecked: [...locked.copies.unchecked, ...stagedInstall.copies.unchecked],
       },
-      restore: () => locked.restore(),
+      restore: (wrote) => locked.restore(wrote),
       // Each folder is removed even when removing another fails (#988).
       dispose: () =>
         runCleanups([
@@ -668,7 +670,7 @@ export async function prepareArtifactSources(recipe, dryRun, services = {}, pref
  * @param {boolean} dryRun
  * @param {ArtifactRegistry} registry
  * @param {((sources: Map<string, string>) => Promise<unknown>) | undefined} preflight
- * @param {{ managed: boolean, byId: Map<string, ArtifactLockEntry>, copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy }} approval
+ * @param {{ managed: boolean, byId: Map<string, ArtifactLockEntry>, copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, wrote?: WroteText, overwrites?: import("./overwrites.js").AiOverwritePolicy }} approval
  *   Selections to install at an approved version, the hashes of the copies the approving dry run
  *   computed, the dry run a refusal of one of them names, and what runs right after the install
  *   commits.
@@ -722,6 +724,7 @@ async function installUnlockedArtifacts(
         approvedCopies: approval.copies,
         dryRunCommand: approval.dryRunCommand,
         afterCommit: approval.afterCommit,
+        wrote: approval.wrote,
         overwrites: approval.overwrites,
         advanceIds: new Set(),
         dryRun,
@@ -758,7 +761,9 @@ async function installUnlockedArtifacts(
         ? ""
         : refusesApprovedVersion(error)
           ? `Check that the registry is the one you expect, then run ${approval.dryRunCommand ?? "the dry run"} again and review the versions it shows before you apply.`
-          : "Review the install with create-project-calavera artifacts install --dry-run.";
+          : approval.managed
+            ? "Review the install with create-project-calavera artifacts install --dry-run."
+            : `Review the install with ${approval.dryRunCommand ?? "the dry run"}.`;
     const message = `${stopped}, so this step did not change the artifact lock, artifact outputs, or Calavera state. ${reason}${remedy === "" ? "" : ` ${remedy}`}`;
     // #611: a journal this install did not create, and the staging folders beside it, belong to
     // another transaction, so the install leaves them, and the folders around them, as they are.
@@ -780,7 +785,12 @@ async function installUnlockedArtifacts(
       for (const path of createdDirectories) {
         if (existedBefore.has(path)) continue;
         try {
-          if (path === ".calavera") await removeAllButTransactionLock(path);
+          // ADR-0035, Decision 5: a not-managed run recorded its mode right before the commit.
+          if (path === ".calavera")
+            await removeAllBut(path, [
+              TRANSACTION_LOCK_PATH,
+              ...(approval.managed ? [] : [STATE_PATH]),
+            ]);
           else await rm(path, { recursive: true, force: true });
         } catch (cleanupError) {
           cleanupErrors.push(cleanupError);
@@ -816,12 +826,14 @@ async function installUnlockedArtifacts(
 }
 
 /**
- * Removes everything in `folder` except the transaction lock, which the command still holds.
+ * Removes everything in `folder` except `kept`, such as the transaction lock, which the command still
+ * holds.
  *
  * @param {string} folder
+ * @param {string[]} kept Files directly in `folder`.
  */
-async function removeAllButTransactionLock(folder) {
-  const lockName = nodePath.basename(TRANSACTION_LOCK_PATH);
+async function removeAllBut(folder, kept) {
+  const keptNames = kept.map((path) => nodePath.basename(path));
   let names;
   try {
     names = await readdir(folder);
@@ -830,7 +842,7 @@ async function removeAllButTransactionLock(folder) {
     throw error;
   }
   for (const name of names) {
-    if (name !== lockName) await rm(join(folder, name), { recursive: true, force: true });
+    if (!keptNames.includes(name)) await rm(join(folder, name), { recursive: true, force: true });
   }
 }
 
@@ -843,6 +855,8 @@ async function holdsMoreThanTransactionLock(folder) {
   const lockName = nodePath.basename(TRANSACTION_LOCK_PATH);
   return (await readdir(folder)).some((name) => name !== lockName);
 }
+
+/** @typedef {(path: string, text: string) => void} WroteText Receives a file a command wrote. */
 
 /**
  * A package copy a command writes (ADR-0029). `hash` covers the whole copy as written (Decision 6),
@@ -933,7 +947,7 @@ function assertApprovedCopies(writes, approved, dryRunCommand) {
  * @param {ArtifactServices} [services]
  * @param {{ shapeCheck?: boolean }} [options] Without `shapeCheck`, copies that match their lock
  *   are not checked against the formatter (Decision 5), as for copies an install just wrote.
- * @returns {Promise<{ sources: Map<string, string>, copies: PackageCopyPlan, restore: () => Promise<unknown[]>, dispose: () => Promise<void> }>}
+ * @returns {Promise<{ sources: Map<string, string>, copies: PackageCopyPlan, restore: (wrote?: WroteText) => Promise<unknown[]>, dispose: () => Promise<void> }>}
  *   `restore` returns the failures to remove its staging folder, which the caller reports.
  */
 export async function lockedArtifactSources(
@@ -955,9 +969,9 @@ export async function lockedArtifactSources(
   const temporaryRoots = [];
   const dispose = () =>
     runCleanups(temporaryRoots.map((root) => () => removeTemporaryFolder(root)));
-  /** @returns {Promise<unknown[]>} */
-  const restore = async () =>
-    !dryRun && writes.length > 0 ? commitPackageCopies(writes, loadFormatter) : [];
+  /** @param {WroteText} [wrote] @returns {Promise<unknown[]>} */
+  const restore = async (wrote) =>
+    !dryRun && writes.length > 0 ? commitPackageCopies(writes, loadFormatter, wrote) : [];
   const packageSelections = Array.isArray(recipe.ai)
     ? recipe.ai.filter(
         (/** @type {unknown} */ item) =>
@@ -1127,9 +1141,12 @@ function lockWithPayloadHashes(lock, writes) {
  *
  * @param {(PackageCopyWrite & { stage: string })[]} writes
  * @param {() => Promise<ProjectFormatter>} loadFormatter
+ * @param {WroteText} [wrote] Receives the lock's text when the commit replaced it.
  * @returns {Promise<unknown[]>} The failures to remove the staging folder after the commit.
  */
-async function commitPackageCopies(writes, loadFormatter) {
+async function commitPackageCopies(writes, loadFormatter, wrote) {
+  /** @type {string | undefined} */
+  let lockText;
   const stagingRoot = resolve(TRANSACTION_ROOT, `${Date.now()}-${process.pid}-copies`);
   let commitStarted = false;
   try {
@@ -1142,7 +1159,7 @@ async function commitPackageCopies(writes, loadFormatter) {
       operations.push({ staged, target: resolve(write.path) });
     }
     if (writes.some(({ previousPayloadHash }) => previousPayloadHash !== undefined)) {
-      const lockText = await formatRecordText(
+      lockText = await formatRecordText(
         LOCK_PATH,
         lockWithPayloadHashes(await readLock(), writes),
         loadFormatter,
@@ -1155,6 +1172,7 @@ async function commitPackageCopies(writes, loadFormatter) {
     commitStarted = true;
     await commitArtifactTransaction(stagingRoot, operations);
     commitStarted = false;
+    if (lockText !== undefined) wrote?.(LOCK_PATH, lockText);
   } catch (error) {
     // A commit that failed part way leaves its journal and staging for recovery.
     if (commitStarted && !stoppedAtForeignJournal(error) && (await fileExists(TRANSACTION_PATH))) {
@@ -2273,7 +2291,7 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
  *
  * @param {{ ai?: unknown }} recipe
  * @param {ArtifactSelection[]} selections
- * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, approvedCopies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, managed: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
+ * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, approvedCopies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, wrote?: WroteText, overwrites?: import("./overwrites.js").AiOverwritePolicy, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, managed: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
  *   `loadFormatter` formats the state and the lock the transaction commits (#838), and, in a Vite+
  *   project, the package copies, whose payload hash the lock records as formatted (ADR-0029).
  *   `approvedCopies` holds the hash of each copy the approving dry run computed, which each staged
@@ -2474,6 +2492,10 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
       commitStarted = true;
       await commitArtifactTransaction(stagingRoot, operations);
       commitStarted = false;
+      plan.wrote?.(LOCK_PATH, lockText);
+      if (applied.codeRabbitText !== undefined) {
+        plan.wrote?.(CODE_RABBIT_CONFIG_PATH, applied.codeRabbitText);
+      }
       // ADR-0024, Decision 4: apply deletes its plan here, so no later step can fail between the
       // commit and the deletion. It reports a plan it cannot delete instead of throwing.
       await plan.afterCommit?.();

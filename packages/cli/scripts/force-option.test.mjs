@@ -203,7 +203,7 @@ test("the dry run with force lists every item with both versions, writes only th
       for (const path of TRANSIENT) delete after[path];
       assert.deepEqual(after, before, "the dry run wrote something other than the plan");
       const written = await plan();
-      assert.equal(written.schemaVersion, 3);
+      assert.equal(written.schemaVersion, 4);
       assert.equal(written.force, true);
       assert.deepEqual(
         written.overwrites.map((/** @type {any} */ item) => Object.keys(item)),

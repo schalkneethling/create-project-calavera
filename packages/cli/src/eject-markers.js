@@ -110,7 +110,21 @@ function planMarkerLines(path, text, { command, stopped, again }) {
       );
     }
   }
-  return { lines, goes, stays, broken, cacheLines };
+  const removedLines = [...goes]
+    .sort((a, b) => a - b)
+    .map((index) => /** @type {string} */ (lines[index]).replace(/\r$/, ""));
+  return { lines, goes, stays, broken, cacheLines, removedLines };
+}
+
+/**
+ * The lines that the list removes from a `.gitignore` or a hook script that holds `text`.
+ *
+ * @param {string} path
+ * @param {string} text
+ * @param {import("./eject.js").CommandWords} words
+ */
+export function removedMarkerLines(path, text, words) {
+  return planMarkerLines(path, text, words).removedLines;
 }
 
 /**
@@ -172,7 +186,11 @@ async function planMarkerFile(root, path, kind, { leadsOut, words, cacheEdit }) 
       ],
     };
   }
-  const { lines, goes, stays, broken, cacheLines } = planMarkerLines(path, entry.text, words);
+  const { lines, goes, stays, broken, cacheLines, removedLines } = planMarkerLines(
+    path,
+    entry.text,
+    words,
+  );
   const reported = broken.map((reason) => ({ path, reason }));
   if (goes.size === 0) return { reported };
   const contents = withoutIndexes(lines, goes);
@@ -195,9 +213,7 @@ async function planMarkerFile(root, path, kind, { leadsOut, words, cacheEdit }) 
         edits: reason === undefined ? "unedited" : "edited",
         ...(reason === undefined ? {} : { reason }),
         ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
-        removedLines: [...goes]
-          .sort((a, b) => a - b)
-          .map((index) => /** @type {string} */ (lines[index]).replace(/\r$/, "")),
+        removedLines,
         ...(deletesFile ? {} : { contents }),
         seen: entry.seen,
       },

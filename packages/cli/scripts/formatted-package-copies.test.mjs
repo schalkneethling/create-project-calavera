@@ -635,7 +635,7 @@ test("Given an apply plan an earlier release wrote, without package copy hashes,
     );
     await assert.rejects(
       applyRecipeObject(recipe, { ...applyOptions, applyPlan: true }, packedRegistry()),
-      /has schemaVersion 1, and this Calavera reads only schemaVersion 3/,
+      /has schemaVersion 1, and this Calavera reads only schemaVersion 4/,
     );
   });
 });

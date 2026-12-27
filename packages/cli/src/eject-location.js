@@ -141,6 +141,22 @@ export async function seenAt(root, path, { identityOnly }) {
 }
 
 /**
+ * The part of a `seenAt` value that identifies the entry, without its contents.
+ *
+ * @param {string} seen
+ * @returns {unknown}
+ */
+export const identityIn = (seen) => JSON.parse(seen)[0];
+
+/**
+ * Whether `seen`, the value `seenAt` read for a file, stands for exactly this text.
+ *
+ * @param {string} seen
+ * @param {string} text
+ */
+export const holdsText = (seen, text) => JSON.parse(seen)[1] === digest(Buffer.from(text));
+
+/**
  * Where a change to `path` happens: `real` is the real path of what it removes or writes, and
  * `inside` is whether that lies in the project folder and in the same Git repository. Removing a
  * link touches only the link, so its own target does not count; an edit writes through one, so there

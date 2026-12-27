@@ -259,6 +259,23 @@ const CANNOT_DETECT = "edits cannot be detected";
  *   The formatter that writes a JSON harness file's text once its entry is removed.
  */
 
+/**
+ * An item as a result shows it, without the value the check before removal compares. The text an MCP
+ * harness file or a hook script holds afterward can include tokens, so it stays internal too
+ * (ADR-0017, Amendment 3).
+ *
+ * @param {EjectItem} item
+ */
+export function visibleItem(item) {
+  const { seen: _seen, unreadable: _unreadable, wholeFolder: _wholeFolder, ...visible } = item;
+  if (item.kind === "mcp-entry" || item.kind === "hook-script") delete visible.contents;
+  // A file that goes whole with Calavera's own text loses no line of the person's.
+  if (item.kind === "guidance-section" && item.action === "delete" && item.edits === "unedited") {
+    delete visible.removedLines;
+  }
+  return visible;
+}
+
 /** The kinds whose path is a folder. A folder at the path of any other kind is not Calavera's. */
 const FOLDER_KINDS = new Set(["cache", "transient", "base-skill", "package-folder"]);
 /** The records whose presence means that Calavera's footprint is there (ADR-0033, Decision 2). */
@@ -2025,6 +2042,18 @@ export function assertEjectConfig(config) {
   }
 }
 
+/** The recipe path does not lead to a recipe that `eject` may delete. `why` follows the path's name. */
+export class RecipePathRefusal extends Error {
+  /** @param {string} config @param {string} why @param {unknown} [cause] */
+  constructor(config, why, cause) {
+    super(
+      `eject stopped before removing anything, because the recipe path ${config} ${why}. Pass the path of the Calavera recipe, or leave --config out to use ${CONFIG_FILE}.`,
+      cause === undefined ? undefined : { cause },
+    );
+    this.why = why;
+  }
+}
+
 /**
  * The path of the recipe that `--config` names, relative to `root`, or undefined when it names
  * `calavera.config.json`, which `eject` lists in every folder. Stops when the path does not lead to a
@@ -2039,11 +2068,7 @@ export function assertEjectConfig(config) {
  */
 export async function checkedRecipePath(root, config, { folders, readRecipe }) {
   /** @param {string} why @param {unknown} [cause] */
-  const refuse = (why, cause) =>
-    new Error(
-      `eject stopped before removing anything, because the recipe path ${config} ${why}. Pass the path of the Calavera recipe, or leave --config out to use ${CONFIG_FILE}.`,
-      cause === undefined ? undefined : { cause },
-    );
+  const refuse = (why, cause) => new RecipePathRefusal(config, why, cause);
   const absolute = resolve(root, config);
   const unresolved = isAbsolute(config) ? config : `${root}${sep}${config}`;
   // `resolve` reads `link/..` and a trailing slash as text, and the system does not, so the two can
@@ -2499,8 +2524,9 @@ function dependsOn(item) {
  * failed or was skipped, whatever the item, so a run that stops partway always leaves a record of
  * what is left (ADR-0030, Decision 6; ADR-0032).
  *
- * @param {EjectItem[]} items
- * @returns {EjectItem | undefined}
+ * @template {{ kind: EjectItemKind }} Item
+ * @param {Item[]} items
+ * @returns {Item | undefined}
  */
 function lastRecordOf(items) {
   for (const kind of /** @type {const} */ (["state", "calavera-link", "lock", "recipe"])) {
@@ -2552,17 +2578,19 @@ async function removeItem(root, item, words) {
  *
  * @param {Pick<EjectPlan, "root" | "items">} plan
  * @param {CommandWords} words
+ * @param {{ kind: EjectItemKind, path: string }[]} [kept] Items of the folder that the caller decided
+ *   to keep. What depends on them stays, as after a failed removal.
  * @returns {Promise<EjectOutcome>}
  */
-export async function removeItems({ root, items }, words) {
+export async function removeItems({ root, items }, words, kept = []) {
   const runAgain = words.again.charAt(0).toUpperCase() + words.again.slice(1);
   /** @type {EjectOutcome} */
   const outcome = { removed: [], failed: [], skipped: [] };
-  /** @type {Set<EjectItemKind>} The kinds whose removal failed. Every skip follows from one. */
-  const failedKinds = new Set();
+  /** @type {Set<EjectItemKind>} The kinds that stay. Every skip follows from one. */
+  const stayingKinds = new Set(kept.map(({ kind }) => kind));
   /** @param {EjectItem} item @param {unknown} error */
   const fail = (item, error) => {
-    failedKinds.add(item.kind);
+    stayingKinds.add(item.kind);
     outcome.removed = outcome.removed.filter((removed) => removed !== item);
     if (outcome.failed.some((failure) => failure.item === item)) return;
     outcome.failed.push({ item, error: error instanceof Error ? error : new Error(String(error)) });
@@ -2577,14 +2605,14 @@ export async function removeItems({ root, items }, words) {
   for (const item of items) if (!(await isGone(item))) remaining.push(item);
   // A record the person deleted after the plan protects nothing, so only one that is still there
   // counts.
-  const lastRecord = lastRecordOf(remaining);
+  const lastRecord = lastRecordOf([...kept, ...remaining]);
   /** @param {EjectItem} item */
   const remove = async (item) => {
-    const blocker = dependsOn(item).find((kind) => failedKinds.has(kind));
+    const blocker = dependsOn(item).find((kind) => stayingKinds.has(kind));
     const reason =
       blocker !== undefined
         ? `Kept, because removing the ${blocker} item it depends on failed. ${runAgain} once that is fixed.`
-        : item === lastRecord && failedKinds.size > 0
+        : item === lastRecord && stayingKinds.size > 0
           ? `Kept as the record of what is left, because another item could not be removed. ${runAgain} once that is fixed.`
           : undefined;
     if (reason !== undefined) {
@@ -2634,7 +2662,9 @@ export async function removeItems({ root, items }, words) {
   for (const folder of [...idFolders, PACKAGE_PATH, MCP_NOTES_ROOT]) {
     await removeEmptied(folder);
   }
-  if (lastRecord !== undefined) await remove(lastRecord);
+  // A record that the caller keeps already does its job.
+  const lastItem = remaining.find((item) => item === lastRecord);
+  if (lastItem !== undefined) await remove(lastItem);
   await removeEmptied(CALAVERA_ROOT);
   return outcome;
 }

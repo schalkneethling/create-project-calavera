@@ -458,6 +458,19 @@ export function recipeSelectsBootstrapSkill(recipe) {
 }
 
 /**
+ * The recipe without the base skill, or the same object when it does not select it.
+ *
+ * @template {{ ai?: unknown }} Recipe
+ * @param {Recipe} recipe A validated recipe.
+ * @returns {Recipe}
+ */
+export function withoutBaseSkill(recipe) {
+  if (!Array.isArray(recipe.ai) || !recipeSelectsBootstrapSkill(recipe)) return recipe;
+  const ids = normalizeAiItems(recipe.ai).map(({ catalogId }) => catalogId);
+  return { ...recipe, ai: recipe.ai.filter((_item, index) => ids[index] !== BOOTSTRAP_SKILL_ID) };
+}
+
+/**
  * ADR-0026, Decision 7: the note `apply` adds when the recipe does not select the base skill and
  * the state records a folder that is still there. `apply` keeps the files and the record, because
  * only `eject` removes the base skill (ADR-0017). It is a note, not a change, so a second dry run
@@ -798,7 +811,7 @@ async function aiOverwrite(artifact, path, reason, replacesLink) {
  *   agent bootstrap does (review of #1432). `overwrites` decides what happens to an output that
  *   differs from its package and its record, which is refused without it (ADR-0031).
  * @param {CalaveraState} previousState
- * @returns {Promise<{ artifacts: AiArtifactState[], changes: AiChange[], pointers: string[], codeRabbitFilters: CodeRabbitFilterRecord | undefined }>}
+ * @returns {Promise<{ artifacts: AiArtifactState[], changes: AiChange[], pointers: string[], codeRabbitFilters: CodeRabbitFilterRecord | undefined, codeRabbitText: string | undefined }>}
  *   `codeRabbitFilters` is the record of the filters Calavera added to `.coderabbit.yaml` after
  *   this run, for the state, and undefined when the run plans no `.coderabbit.yaml` (#1408).
  */
@@ -962,5 +975,6 @@ export async function buildAiApplyResult(recipe, options, previousState, sourceP
     changes,
     pointers: [...pointerSet],
     codeRabbitFilters: codeRabbitPlan?.record,
+    codeRabbitText: codeRabbitPlan?.type === "unchanged" ? undefined : codeRabbitPlan?.contents,
   };
 }
