@@ -79,14 +79,57 @@ export function releaseTag(packages, sha) {
   return cli ? `v${cli.version}` : `packages-${sha.slice(0, 12)}`;
 }
 
-export function hasPendingVersionBumps(output) {
-  return output
-    .split("\n")
-    .some(
-      (line) =>
-        /Packages to be bumped at (patch|minor|major):/i.test(line) &&
-        !/NO packages to be bumped/i.test(line),
+/**
+ * The packages that a Changesets release plan would version. A plan without the expected fields
+ * throws, so that a new Changesets version cannot make the check pass by changing its output.
+ */
+export function pendingReleases(plan) {
+  const releases = plan?.releases;
+  if (
+    !Array.isArray(releases) ||
+    !releases.every(
+      (release) =>
+        typeof release?.name === "string" &&
+        typeof release.type === "string" &&
+        typeof release.oldVersion === "string" &&
+        typeof release.newVersion === "string",
+    )
+  ) {
+    throw new ReleaseError(
+      "The release plan that changeset status wrote does not have the expected fields, so it does not show whether a changeset is pending. Compare pendingReleases in scripts/release-orchestrator.mjs with the installed @changesets/cli.",
     );
+  }
+  // Changesets lists an ignored package, such as a private application, with the type "none".
+  return releases.filter(({ type }) => type !== "none");
+}
+
+/**
+ * Throws when a changeset has not been turned into a version yet. It reads the plan that Changesets
+ * writes as JSON, not the messages it prints, because their wording is not an interface (#1617).
+ */
+export async function assertNothingToVersion({ rootDir = root } = {}) {
+  const directory = await mkdtemp(join(tmpdir(), "calavera-release-plan-"));
+  try {
+    const planPath = join(directory, "plan.json");
+    runQuiet(join(root, "node_modules", ".bin", "changeset"), ["status", "--output", planPath], {
+      cwd: rootDir,
+    });
+    const pending = pendingReleases(JSON.parse(await readFile(planPath, "utf8")));
+    if (pending.length > 0) {
+      throw new ReleaseError(
+        [
+          "Changesets still has packages to version:",
+          ...pending.map(
+            ({ name, type, oldVersion, newVersion }) =>
+              `- ${name} ${oldVersion} -> ${newVersion} (${type})`,
+          ),
+          "Merge the generated version PR first.",
+        ].join("\n"),
+      );
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
 export function validateReleaseMetadata(metadata, expected) {
@@ -265,20 +308,16 @@ export function runGate([command, args, remedy], runner = run) {
   }
 }
 
-function runGates(sha) {
+export async function runGates(sha, options = {}) {
+  const assertUnchanged = options.assertCandidateUnchanged ?? assertCandidateUnchanged;
   for (const gate of releaseGates) {
-    runGate(gate);
-    assertCandidateUnchanged(sha);
+    runGate(gate, options.run);
+    assertUnchanged(sha);
   }
 
-  const status = run("pnpm", ["release:status"], { capture: true });
-  process.stdout.write(status.stdout);
-  if (hasPendingVersionBumps(status.stdout)) {
-    throw new ReleaseError(
-      "Changesets still has packages to version; merge the generated version PR first.",
-    );
-  }
-  assertCandidateUnchanged(sha);
+  await assertNothingToVersion({ rootDir: options.rootDir });
+  console.info("Changesets has no packages left to version.");
+  assertUnchanged(sha);
 }
 
 function printPlan(plan) {
@@ -365,7 +404,7 @@ export async function prepareRelease(options = {}) {
   const packages = await (options.planPackages ?? planPublicPackages)();
   assertPackagesMinted(packages);
   assertStableAfterPlaceholder(packages);
-  (options.runGates ?? runGates)(sha);
+  await (options.runGates ?? runGates)(sha);
   const plan = { sha, packages };
   printPlan(plan);
   if (!options.allowPublished && packages.every(({ published }) => published)) {
