@@ -98,17 +98,18 @@ function reasonOf(error) {
  * at the plan's old path counts, and only regular files among the temporary ones. A linked
  * `.calavera` is not looked into.
  *
- * @returns {Promise<string[]>}
+ * @param {string} [root] The project folder.
+ * @returns {Promise<string[]>} Paths relative to `root`.
  */
-export async function oldPlanPaths() {
+export async function oldPlanPaths(root = ".") {
   /** @type {string[]} */
   const paths = [];
   try {
-    if (!(await lstat(CALAVERA_ROOT)).isDirectory()) return paths;
-    for (const name of await namesInCalaveraRoot()) {
+    if (!(await lstat(join(root, CALAVERA_ROOT))).isDirectory()) return paths;
+    for (const name of await namesInCalaveraRoot(root)) {
       if (name !== PLAN_NAME && !isTemporaryPlanName(name)) continue;
       const path = `${CALAVERA_ROOT}/${name}`;
-      const stats = await lstat(path);
+      const stats = await lstat(join(root, path));
       if (stats.isFile() || (name === PLAN_NAME && stats.isSymbolicLink())) paths.push(path);
     }
   } catch (error) {
@@ -118,9 +119,10 @@ export async function oldPlanPaths() {
 }
 
 // A `.calavera/` that can be entered but not listed still lets the plan's own name be looked up.
-async function namesInCalaveraRoot() {
+/** @param {string} root */
+async function namesInCalaveraRoot(root) {
   try {
-    return (await readdir(CALAVERA_ROOT)).sort();
+    return (await readdir(join(root, CALAVERA_ROOT))).sort();
   } catch (error) {
     const { code } = /** @type {NodeJS.ErrnoException} */ (error);
     if (code === "EACCES" || code === "EPERM") return [PLAN_NAME];
@@ -258,7 +260,7 @@ export async function writeApplyPlan(plan, loadFormatter) {
     };
     await attempt(() => rm(temporary, { force: true }));
     // rmdir removes only an empty folder, so nothing written by anyone else is lost.
-    if (createdFolder) await attempt(removeTransientFolderIfUnused);
+    if (createdFolder) await attempt(() => removeTransientFolderIfUnused());
     if (createdParent) await attempt(() => rmdir(CALAVERA_ROOT));
     const written = failure(error);
     if (cleanupErrors.length === 0) throw written;

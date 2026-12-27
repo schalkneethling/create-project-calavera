@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { executeEject, planEject, selectEjectItems } from "../src/eject.js";
+import { executeEject, planEject } from "./eject-one-folder.mjs";
 import { agentBootstrap, agentBootstrapTexts } from "../src/index.js";
 import { normalizePinnedVersion } from "../src/utils/earlier-guidance.js";
 import { snapshotDirectory } from "./project-snapshot.mjs";
@@ -89,7 +89,7 @@ const withSection = (before = MINE, after = "") =>
  */
 async function ejectApproved(texts = guidance) {
   const found = await plan({ texts });
-  const outcome = await executeEject(selectEjectItems(found, { assumeYes: false }).remove);
+  const outcome = await executeEject(found.items);
   assert.deepEqual(outcome.failed, []);
   return { found, outcome };
 }
@@ -168,11 +168,8 @@ test("the guidance and notes the bootstrap writes are planned as unedited and re
     const found = await plan();
     for (const path of ["AGENTS.md", "CALAVERA.md", MCP_NOTES]) {
       assert.equal(item(found, path).edits, "unedited", path);
-      assert.equal(item(found, path).matchesRecords, true, path);
     }
-    const { remove } = selectEjectItems(found, { assumeYes: true });
-    assert.ok(remove.some(({ path }) => path === "AGENTS.md"));
-    await executeEject(remove);
+    await executeEject(found.items);
     await assert.rejects(lstat("AGENTS.md"), { code: "ENOENT" });
     await assert.rejects(lstat(MCP_NOTES), { code: "ENOENT" });
     // ADR-0017 Decision 2: `.agents/calavera/` goes once eject has emptied it.
@@ -191,14 +188,13 @@ test("the section the bootstrap adds to an existing AGENTS.md and an earlier fal
     assert.equal(section.kind, "guidance-section");
     assert.equal(section.action, "edit");
     assert.equal(section.edits, "unedited");
-    assert.equal(section.matchesRecords, true);
     assert.equal(section.contents, MINE);
     assert.equal(item(found, "CALAVERA.md").kind, "calavera-guidance");
     assert.equal(item(found, "AGENTS.calavera.md").edits, "unedited");
     assert.equal(item(found, "AGENTS.calavera.md").action, "delete");
     assert.deepEqual(found.reported, []);
 
-    await executeEject(selectEjectItems(found, { assumeYes: true }).remove);
+    await executeEject(found.items);
     assert.equal(await readFile("AGENTS.md", "utf8"), MINE);
     await assert.rejects(lstat("CALAVERA.md"), { code: "ENOENT" });
     await assert.rejects(lstat("AGENTS.calavera.md"), { code: "ENOENT" });
@@ -212,7 +208,6 @@ test("a whole-file AGENTS.md an earlier release wrote is unedited and removed", 
     assert.equal(item(found, "AGENTS.md").kind, "guidance-file");
     assert.equal(item(found, "AGENTS.md").action, "delete");
     assert.equal(item(found, "AGENTS.md").edits, "unedited");
-    assert.equal(item(found, "AGENTS.md").matchesRecords, true);
     assert.deepEqual(found.reported, []);
     await ejectApproved();
     await assert.rejects(lstat("AGENTS.md"), { code: "ENOENT" });
@@ -283,7 +278,7 @@ test("an edited whole-file AGENTS.md is kept and reported, even after approval",
     const found = await plan();
     assert.equal(named(found, "AGENTS.md"), false);
     assert.match(report(found, "AGENTS.md").reason, /no section markers/);
-    assert.equal(found.nothingToDo, true);
+    assert.deepEqual(found.items, []);
 
     await ejectApproved();
     assert.deepEqual(await snapshotDirectory(), before);
@@ -317,7 +312,7 @@ test("an AGENTS.md without any Calavera marker is neither removed nor reported",
   });
 });
 
-test("an edited section is kept and reported, the current one and an earlier release's alike", async () => {
+test("an edited section is listed as edited and removed, the current one and an earlier release's alike", async () => {
   const earlier = await fixture(new URL("section/7.1.0.md", FIXTURES));
   for (const text of [
     withSection().replace("When you work with Calavera", "When you work with Calavera (mine)"),
@@ -327,10 +322,12 @@ test("an edited section is kept and reported, the current one and an earlier rel
     await inProject(async () => {
       await write("AGENTS.md", text);
       const found = await plan();
-      assert.equal(named(found, "AGENTS.md"), false);
-      assert.match(report(found, "AGENTS.md").reason, /section/);
+      assert.equal(item(found, "AGENTS.md").edits, "edited");
+      assert.match(item(found, "AGENTS.md").reason ?? "", /section/);
+      assert.deepEqual(found.reported, []);
       await ejectApproved();
-      assert.equal(await readFile("AGENTS.md", "utf8"), text);
+      // Every line outside the section stays.
+      assert.equal(await readFile("AGENTS.md", "utf8"), MINE);
     });
   }
 });
@@ -422,7 +419,7 @@ test("the section is checked against the text the project's formatter gives", as
     assert.equal(item(await plan({ texts: formatted }), "AGENTS.md").edits, "unedited");
     // Text that is neither what the formatter gives nor what a release wrote is an edit.
     await write("AGENTS.md", `${MINE}\n${formatted.section.replace("WHEN", "When ever")}`);
-    assert.equal(named(await plan({ texts: formatted }), "AGENTS.md"), false);
+    assert.equal(item(await plan({ texts: formatted }), "AGENTS.md").edits, "edited");
   });
 });
 
@@ -471,23 +468,17 @@ test("AGENTS.calavera.md is unedited when it holds the current or an earlier rel
       const fallback = item(await plan(), "AGENTS.calavera.md");
       assert.equal(fallback.kind, "fallback-guidance");
       assert.equal(fallback.edits, "unedited");
-      assert.equal(fallback.matchesRecords, true);
     });
   }
 });
 
-test("an edited AGENTS.calavera.md is listed as edited and removed only after approval", async () => {
+test("an edited AGENTS.calavera.md is listed as edited, and removed", async () => {
   await inProject(async () => {
     await write("AGENTS.calavera.md", `${guidance.file}- Mine.\n`);
     const found = await plan();
     const fallback = item(found, "AGENTS.calavera.md");
     assert.equal(fallback.edits, "edited");
-    assert.equal(fallback.matchesRecords, false);
     assert.match(fallback.reason ?? "", /AGENTS\.calavera\.md/);
-    assert.deepEqual(
-      selectEjectItems(found, { assumeYes: true }).leave.map(({ path }) => path),
-      ["AGENTS.calavera.md"],
-    );
     await ejectApproved();
     await assert.rejects(lstat("AGENTS.calavera.md"), { code: "ENOENT" });
   });
@@ -504,7 +495,6 @@ test("the MCP setup notes are unedited for every package manager and for an earl
       const notes = item(await plan(), MCP_NOTES);
       assert.equal(notes.kind, "mcp-notes");
       assert.equal(notes.edits, "unedited");
-      assert.equal(notes.matchesRecords, true);
     });
   }
 });
@@ -519,7 +509,6 @@ test("edited MCP setup notes are listed as edited, and notes pinning an unreleas
       await write(MCP_NOTES, text);
       const notes = item(await plan(), MCP_NOTES);
       assert.equal(notes.edits, "edited");
-      assert.equal(notes.matchesRecords, false);
       assert.match(notes.reason ?? "", /mcp\.md differs from the MCP setup notes/);
     });
   }
@@ -543,12 +532,12 @@ test(".agents/calavera stays, and is listed, while it holds a file eject does no
   });
 });
 
-test("an empty .agents/calavera that eject did not empty is left alone", async () => {
+test("an empty .agents/calavera that eject did not empty goes", async () => {
   await inProject(async () => {
     await mkdir(".agents/calavera", { recursive: true });
     await write("AGENTS.calavera.md", guidance.file);
     await ejectApproved();
-    assert.ok((await lstat(".agents/calavera")).isDirectory());
+    await assert.rejects(lstat(".agents/calavera"), { code: "ENOENT" });
   });
 });
 
@@ -574,7 +563,7 @@ test("a folder in place of a Calavera guidance file is reported and left", async
   }
 });
 
-test("a guidance file that is a symbolic link needs approval, and approval removes only the link", async () => {
+test("a guidance file that is a symbolic link is removed as a link", async () => {
   for (const [path, text] of [
     ["AGENTS.md", guidance.file],
     ["AGENTS.calavera.md", guidance.file],
@@ -587,7 +576,6 @@ test("a guidance file that is a symbolic link needs approval, and approval remov
       const found = await plan();
       const link = item(found, path);
       assert.equal(link.edits, "cannot-detect", path);
-      assert.equal(link.matchesRecords, false, path);
       assert.equal(
         link.reason,
         `${path} is a symbolic link, which no record covers; edits cannot be detected. eject removes only the link, not what it leads to.`,
@@ -605,7 +593,6 @@ test("a linked guidance file with edited text is listed as edited, and its reaso
     await symlink("target/guidance.md", "AGENTS.calavera.md");
     const link = item(await plan(), "AGENTS.calavera.md");
     assert.equal(link.edits, "edited");
-    assert.equal(link.matchesRecords, false);
     assert.match(link.reason ?? "", /symbolic link.*holds edits\. eject removes only the link/);
   });
 });
@@ -643,10 +630,7 @@ test("a link in the middle of a chain retargeted after the plan stops the edit",
     const found = await plan();
     await rm("hop.md");
     await symlink("two/AGENTS.md", "hop.md");
-    await assert.rejects(
-      executeEject(selectEjectItems(found, { assumeYes: true }).remove),
-      /AGENTS\.md changed since eject listed/,
-    );
+    await assert.rejects(executeEject(found.items), /AGENTS\.md changed since eject listed/);
     assert.equal(await readFile("two/AGENTS.md", "utf8"), withSection());
   });
 });
@@ -685,7 +669,7 @@ async function assertStopsAfter(path, text, change) {
     await change(path, text);
     const before = await snapshotDirectory();
     await assert.rejects(
-      executeEject(selectEjectItems(found, { assumeYes: false }).remove),
+      executeEject(found.items),
       new RegExp(`${path.replaceAll(".", "\\.")} changed since eject listed`),
     );
     assert.deepEqual(await snapshotDirectory(), before);
@@ -718,7 +702,7 @@ for (const { path, text, kind } of RECHECKS) {
       await write(path, text());
       const found = await plan();
       await rm(path);
-      const outcome = await executeEject(selectEjectItems(found, { assumeYes: false }).remove);
+      const outcome = await executeEject(found.items);
       assert.deepEqual(outcome.failed, []);
       assert.ok(outcome.removed.some((removed) => removed.path === path));
       await assert.rejects(lstat(path), { code: "ENOENT" });
@@ -733,11 +717,10 @@ test("a linked .agents/calavera retargeted to identical notes after the plan sto
     await mkdir(".agents", { recursive: true });
     await symlink("../shared/a", ".agents/calavera");
     const found = await plan();
-    assert.equal(item(found, MCP_NOTES).matchesRecords, true);
     await rm(".agents/calavera");
     await symlink("../shared/b", ".agents/calavera");
     await assert.rejects(
-      executeEject(selectEjectItems(found, { assumeYes: true }).remove),
+      executeEject(found.items),
       /\.agents\/calavera\/mcp\.md changed since eject listed/,
     );
     assert.equal(await readFile("shared/b/mcp.md", "utf8"), guidance.mcp[0]);
@@ -754,7 +737,7 @@ test("a linked guidance file retargeted to identical text after the plan stops t
     await rm("AGENTS.calavera.md");
     await symlink("two/guidance.md", "AGENTS.calavera.md");
     await assert.rejects(
-      executeEject(selectEjectItems(found, { assumeYes: false }).remove),
+      executeEject(found.items),
       /AGENTS\.calavera\.md changed since eject listed/,
     );
     assert.ok((await lstat("AGENTS.calavera.md")).isSymbolicLink());
@@ -769,10 +752,7 @@ test("a linked AGENTS.md whose target holds a section is retargeted after the pl
     const found = await plan();
     await rm("AGENTS.md");
     await symlink("two/AGENTS.md", "AGENTS.md");
-    await assert.rejects(
-      executeEject(selectEjectItems(found, { assumeYes: false }).remove),
-      /AGENTS\.md changed since eject listed/,
-    );
+    await assert.rejects(executeEject(found.items), /AGENTS\.md changed since eject listed/);
     assert.equal(await readFile("two/AGENTS.md", "utf8"), withSection());
   });
 });
@@ -784,7 +764,7 @@ test("a second run after eject has nothing to do, and still reports kept guidanc
     await write(MCP_NOTES, guidance.mcp[1] ?? "");
     await ejectApproved();
     const again = await plan({ dryRun: true });
-    assert.equal(again.nothingToDo, true);
+    assert.deepEqual(again.items, []);
     assert.deepEqual(again.items, []);
     assert.equal(again.reported.length, 1);
   });

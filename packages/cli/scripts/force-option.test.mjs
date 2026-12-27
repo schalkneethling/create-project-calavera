@@ -856,6 +856,37 @@ for (const [path, before, ai, integrations] of /** @type {const} */ ([
   });
 }
 
+// ADR-0033, Decision 6 (#1602): apply does not repeat a line the person already has, which is no edit.
+test("lines the person already has in .gitignore and a hook script never stop apply --force", async () => {
+  const recipe = recipeWith([GOAL, GUARD]);
+  await inProject({}, async () => {
+    await dryRun(recipe);
+    await apply(recipe);
+    /** @type {Record<string, string>} */
+    const bare = {};
+    for (const path of [".gitignore", ".vite-hooks/pre-commit"]) {
+      const lines = (await readFile(path, "utf8")).split("\n");
+      bare[path] = lines.filter((line) => !line.includes("calavera:")).join("\n");
+      assert.notEqual(bare[path], lines.join("\n"), `${path} had marker lines`);
+      await writeFile(path, bare[path]);
+    }
+    await rm(".calavera", { recursive: true });
+    await writeFile(CONFIG, "mine\n");
+
+    const { result } = await dryRun(recipe);
+    assert.deepEqual(
+      result.overwrites.map((/** @type {{ path: string }} */ { path }) => path),
+      [CONFIG],
+    );
+    await apply(recipe);
+
+    assert.notEqual(await readFile(CONFIG, "utf8"), "mine\n");
+    for (const [path, text] of Object.entries(bare)) {
+      assert.equal(await readFile(path, "utf8"), text);
+    }
+  });
+});
+
 test("an edit to a locked hook's settings fragment while its script is written is kept, and the error names the script", async () => {
   const recipe = recipeWith([HOOK]);
   await inProject({}, async () => {

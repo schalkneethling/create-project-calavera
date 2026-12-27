@@ -1475,6 +1475,13 @@ test("standard MCP server exposes Calavera recipe composition tools", async () =
     assert.match(dryRunDescription ?? "", /ignoreChanges/);
     assert.match(dryRunDescription ?? "", /\.gitignore/);
     assert.match(dryRunDescription ?? "", /\.htmlvalidateignore/);
+    // ADR-0033, Decision 6: the agent shows the lines apply leaves to the person.
+    assert.match(dryRunDescription ?? "", /skippedLines/);
+    const dryRunSchema = JSON.stringify(
+      tools.find(({ name }) => name === "dry_run_apply")?.outputSchema,
+    );
+    assert.match(dryRunSchema, /"ignoreChanges":.*"skippedLines":.*"negatedBy":/);
+    assert.match(dryRunSchema, /"wiringChanges":.*"skippedLines":/);
     assert.equal(
       tools.find(({ name }) => name === "inspect_project")?.description,
       recipeToolDescriptions.inspect_project,

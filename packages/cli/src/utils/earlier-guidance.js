@@ -90,10 +90,11 @@ const GUIDANCE = [
     sha256: ["59efb4a8630fe9d2277ede3566eba3c32b198ad1abc24121024b4bc4f82d9c37"],
   },
   {
-    // ADR-0030, Decision 9 (#1599): the plan's path is `.calavera/tmp/apply-plan.json`.
-    // ADR-0031 (#1600): `force`, and that the plan also records the items it replaces.
+    // ADR-0030, Decision 9 (#1599): the plan's path is `.calavera/tmp/apply-plan.json`. ADR-0031
+    // (#1600): `force`, and that the plan also records the items it replaces. ADR-0033, Decision 1
+    // (#1602): the text says that Calavera generated the file.
     releases: ["8.0.0"],
-    sha256: ["cea95b8b86f77c6b7486b8550f89ce221bb20ab9df71bf600d710059a1a8a46d"],
+    sha256: ["01386ee80928a31dbf9ac0b0fe95ee7bac04e13e2ef1f6dcab2766429719fe58"],
   },
 ];
 
@@ -266,15 +267,16 @@ const MCP = [
     ],
   },
   {
-    // ADR-0030, Decision 9 (#1599): the plan's path is `.calavera/tmp/apply-plan.json`.
-    // ADR-0031 (#1600): `force`, and that the plan also records the items it replaces.
+    // ADR-0030, Decision 9 (#1599): the plan's path is `.calavera/tmp/apply-plan.json`. ADR-0031
+    // (#1600): `force`, and that the plan also records the items it replaces. ADR-0033, Decision 1
+    // (#1602): the text says that Calavera generated the file.
     releases: ["8.0.0"],
     pinned: true,
     sha256: [
-      "8aada075e9b265b58e2e0cf3e934b2711ff8ef9fb8385139c33a61fa81ff53c1",
-      "4ec60bdd17bddfb848b57473e7ccb28b8c980cdd5d1cca24cc8d504e81feb23b",
-      "00e51f3381c470b46f529ab18abde3e60bc75d66f3e634e80725527b100b472a",
-      "d8512d8c7071a68472a885f324e26effb87e15e3503ca0880963df4c302655c8",
+      "152f7bfdf76878697f9b4c120ca52c01dbb6748d273ee8d6b15084314e749af5",
+      "c3bf4a0eb765edea92cd6bbe4e16866241a7cb0ba7db155d027904c5b604890f",
+      "cd6d2791343d106f52562ed7ff02258f9478c61c3df057dd77199f086b933951",
+      "db4483518183d0ead92600510fd3420fd47aea69a59bec2b18dfcc7666ff553a",
     ],
   },
 ];

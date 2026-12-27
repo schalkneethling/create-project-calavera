@@ -14,7 +14,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   isDeepStrictEqual,
@@ -87,7 +87,7 @@ import { integrationCatalog, removedToolchainIntegrations } from "./catalog.js";
 import {
   applySummaryLines,
   formatArtifactRegistry,
-  ignoreChangeLine,
+  ignoreChangeLines,
   VP_RUNNER_NOTE_PREFIX,
 } from "./apply-summary.js";
 import {
@@ -99,13 +99,27 @@ import {
 } from "./clean-summary.js";
 import {
   assertEjectConfig,
-  executeEject,
+  assertSameList,
+  assertUnchanged,
+  checkedRecipePath,
+  foldersWithPendingTransaction,
   footprintIn,
+  holdsRecord,
+  EJECT_WORDS,
   planEject,
+  recoverPendingTransactions,
+  recoveredClauses,
+  recoveredPrefix,
+  refuseProblems,
+  removeItems,
   scriptRunsCalavera,
-  selectEjectItems,
 } from "./eject.js";
 import { ejectSummaryLines } from "./eject-summary.js";
+import {
+  findProjectFolders,
+  memberPatternsIn,
+  workspaceMemberManifests,
+} from "./workspace-folders.js";
 import {
   initApplyDryRunLines,
   initDefaultInputLines,
@@ -573,29 +587,34 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @typedef {import("./artifact-lifecycle.js").ArtifactServices} ArtifactServices
  * @typedef {ApplyResult | CleanResult | DoctorResult | InitResult | AgentInitResult | NewResult | EjectResult | ArtifactCommandResult} CommandResult
  *
- * @typedef {Omit<import("./eject.js").EjectItem, "seen"> & { outcome: "planned" | "removed" | "left" | "failed" | "skipped", error?: string, keptRecord?: true }} EjectResultItem
+ * @typedef {Omit<import("./eject.js").EjectItem, "seen"> & { outcome: "planned" | "removed" | "failed" | "skipped", error?: string }} EjectResultItem
  *   One footprint item and what this run did with it: `planned` in a dry run, a refused run, or a
- *   cancelled one; `left` for an item `--yes` leaves for an interactive approval. `error` holds
- *   the cause of a failed removal, or why a skipped item was kept. `keptRecord` marks a record
- *   that matches but that `--yes` keeps while an item it leaves needs it (Decision 5). The check
+ *   cancelled one. `error` holds
+ *   the cause of a failed removal, or why a skipped item was kept. The check
  *   values the plan records stay internal.
+ *
+ * @typedef {object} EjectFolderResult What `eject` found in one folder of the project, and did there.
+ * @property {string} directory The folder, relative to the root of the project; `.` is the root.
+ * @property {EjectResultItem[]} items
+ * @property {import("./eject.js").EjectReport[]} reported
+ * @property {string[]} kept
+ * @property {{ scripts: { name: string, value: string }[], devDependency?: { name: string, removeCommand: string }, problem?: string }} packageJson
+ *   What `eject` reports in `package.json` and never changes (ADR-0017, Decision 4).
+ * @property {RolledBackTransaction} [rolledBackTransaction] Present when eject first rolled back an
+ *   artifact transaction that an interrupted command left (#612), as apply reports it.
  *
  * @typedef {object} EjectResult
  * @property {"eject"} command
  * @property {boolean} dryRun
  * @property {"nothing-to-do" | "dry-run" | "refused" | "cancelled" | "ejected" | "failed"} status
  *   `refused` is a run that cannot ask and has no `--yes`; `failed` is a run in which a removal
- *   failed or was skipped, with every other item removed.
+ *   failed or was skipped, or that kept a record, with every other item removed.
  * @property {string} message
- * @property {EjectResultItem[]} items
- * @property {import("./eject.js").EjectReport[]} reported
- * @property {string[]} kept
- * @property {{ scripts: { name: string, value: string }[], devDependency?: { name: string, removeCommand: string }, problem?: string }} packageJson
- *   What `eject` reports in `package.json` and never changes (ADR-0017, Decision 4).
- * @property {{ directory: string, paths: string[] }[]} elsewhere A footprint in another directory
- *   of the workspace, relative to this one, which `eject` names and does not remove (Decision 8).
- * @property {RolledBackTransaction} [rolledBackTransaction] Present when eject first rolled back an
- *   artifact transaction that an interrupted command left (#612), as apply reports it.
+ * @property {EjectFolderResult[]} folders The folders of the project with anything to report, in the
+ *   order `eject` works through them, the root last (ADR-0033, Decision 9).
+ * @property {{ directory: string, reason: string, paths: string[] }[]} elsewhere A footprint in a
+ *   folder that is not part of the project, relative to the root of the project, and why it is not,
+ *   which `eject` names and does not remove.
  *
  * @typedef {object} EjectRuntime
  * @property {boolean} [interactive] Whether eject can ask for approval; `canPrompt` by default.
@@ -704,10 +723,7 @@ async function workspacePackagePatterns(directory, packageJSON, packageManager) 
     listed = Array.isArray(workspaces) ? workspaces : workspaces?.packages;
   }
 
-  const patterns = Array.isArray(listed)
-    ? listed.filter((pattern) => typeof pattern === "string" && pattern.trim() !== "")
-    : [];
-  return patterns.length > 0 ? patterns : undefined;
+  return memberPatternsIn(listed);
 }
 
 /**
@@ -737,38 +753,6 @@ async function workspaceDefinesTestScript(directory, packageJSON, patterns) {
   }
 
   return false;
-}
-
-/**
- * The `package.json` of each workspace member, relative to the workspace root `directory`.
- * Members are found as npm's `@npmcli/map-workspaces` and pnpm find them: each pattern names
- * directories holding a `package.json`; a pattern starting with an odd number of `!` excludes
- * directories, and a leading `./` or `/` is ignored. `node_modules` is never searched. Unlike npm,
- * an exclusion applies whatever its position in the list.
- *
- * @param {string} directory
- * @param {string[]} patterns
- * @returns {AsyncGenerator<string>}
- */
-async function* workspaceMemberManifests(directory, patterns) {
-  /** @type {string[]} */
-  const included = [];
-  /** @type {string[]} */
-  const excluded = ["**/node_modules/**"];
-
-  for (const pattern of patterns) {
-    const negation = pattern.match(/^!+/)?.[0] ?? "";
-    const cleaned = pattern
-      .slice(negation.length)
-      .replace(/^\.?\/+/, "")
-      .replace(/\/+$/, "");
-    (negation.length % 2 === 1 ? excluded : included).push(cleaned);
-  }
-
-  yield* glob(
-    included.map((pattern) => `${pattern}/package.json`),
-    { cwd: directory, exclude: excluded },
-  );
 }
 
 /**
@@ -5612,7 +5596,7 @@ function planAgentsSection(current, guidanceText, guidanceWritten) {
     AGENT_BOOTSTRAP_GUIDANCE_FILE,
     current,
     AGENT_BOOTSTRAP_SECTION_BLOCK,
-    "--init",
+    "run --init again",
   );
   if ("reason" in found) return { type: "skip", reason: found.reason };
 
@@ -8261,26 +8245,16 @@ async function cleanManagedItems(options, outcome, holders) {
 }
 
 /**
- * The start of an eject summary when eject first rolled back an artifact transaction that an
- * earlier command left pending, naming what the rollback restored and removed (#612), so the
- * person knows what that change was.
- *
- * @param {RolledBackTransaction | undefined} rolledBack
- */
-function ejectRolledBackPrefix(rolledBack) {
-  return rolledBack === undefined ? "" : `eject first ${rolledBackTransactionClause(rolledBack)}. `;
-}
-
-/**
- * `eject` (#678, ADR-0017): removes Calavera's footprint from the current directory and keeps the
- * tooling it installed. The planner and the removal are in `eject.js`; this function chooses how
- * the person approves the list. A dry run lists and changes nothing. An interactive run shows the
- * list, with each item marked edited, unedited, or "edits cannot be detected", and removes
- * nothing until the person approves all of it. A run that cannot ask refuses unless `--yes` is
- * given, and `--yes` removes only the items that match Calavera's records exactly (Decision 5).
+ * `eject` (#678, ADR-0017, ADR-0033): removes Calavera's footprint from every folder of the project
+ * and keeps the tooling it installed. The list, the check before removal, and the removal are in
+ * `eject.js`; this function finds the folders and chooses how the person approves the list. A dry run
+ * lists and changes nothing. An interactive run shows the list, with each item marked edited,
+ * unedited, or "edits cannot be detected", and removes nothing until the person approves all of it. A
+ * run that cannot ask refuses unless `--yes` is given. An approved run and `--yes` remove the same
+ * items: every one on the list.
  * Every run also reports what it keeps for the person: footprint text it does not remove, the
- * `package.json` scripts and development dependency that call Calavera, and a footprint elsewhere
- * in the workspace.
+ * `package.json` scripts and development dependency that call Calavera, and a footprint in a folder
+ * that is not part of the project.
  *
  * @param {CliOptions} options
  * @param {EjectRuntime} [runtime]
@@ -8290,104 +8264,161 @@ export async function ejectProject(options, runtime = {}) {
   const interactive = runtime.interactive ?? canPrompt(options);
   const refuse = !options.dryRun && !options.assumeYes && !interactive;
   assertEjectConfig(options.config);
-  const packageJSON = await readEjectPackageJSON();
-  const pendingTransaction = await fileExists(EJECT_TRANSACTION_PATH);
-  /** @type {RolledBackTransaction | undefined} What the rollback changed, once planEject ran it. */
-  let rolledBack;
-  /** @param {EjectResult["status"]} status @param {string} message @param {EjectResultItem[]} items @param {Pick<EjectResult, "reported" | "kept">} [found] */
-  const result = async (status, message, items, found = { reported: [], kept: [] }) => ({
+  const start = await realpath(process.cwd());
+  /** The folders that this run covers, and the recipe that `--config` adds. */
+  const findCovered = async () => {
+    const workspace = await findProjectFolders(start);
+    const [cause] = workspace.unreadable;
+    if (cause !== undefined) {
+      // Without that file, `eject` cannot know which folders belong to the project.
+      throw new Error(
+        `${EJECT_WORDS.stopped}. ${cause.message.replace(/\.$/, "")}. Repair the file, then ${EJECT_WORDS.again}.`,
+        { cause },
+      );
+    }
+    const recipePath = await checkedRecipePath(start, options.config, {
+      folders: workspace.folders,
+      readRecipe,
+    });
+    // ADR-0033, Decision 2: a workspace without a record of Calavera's is ignored.
+    const hasFootprint =
+      recipePath !== undefined || (await holdsRecord(workspace.folders, EJECT_WORDS));
+    const covered = hasFootprint
+      ? workspace
+      : { ...workspace, root: start, folders: [start], outside: [] };
+    return { workspace, recipePath, ...covered };
+  };
+  const { workspace, recipePath, root, folders, outside } = await findCovered();
+  // Read before anything is removed, so no failure here can hide what the run removed.
+  const elsewhere = await ejectFootprintElsewhere({ ...workspace, root, outside });
+
+  /** @param {string} folder */
+  const nameOf = (folder) => relative(root, folder).split(sep).join("/") || ".";
+  /** @type {import("./eject.js").Recovered} */
+  let recovered = new Map();
+  /** @type {import("./eject.js").EjectPlan[]} */
+  let plans = [];
+  /** @param {EjectResult["status"]} status @param {string} message @param {Map<import("./eject.js").EjectPlan, EjectResultItem[]>} [items] The items of each folder; as planned without it. */
+  const result = async (status, message, items) => ({
     command: /** @type {const} */ ("eject"),
     dryRun: options.dryRun,
     status,
     message,
-    items,
-    ...found,
-    packageJson: await ejectPackageJsonReport(packageJSON),
-    elsewhere: await ejectFootprintElsewhere(packageJSON.manifest),
-    ...(rolledBack === undefined ? {} : { rolledBackTransaction: rolledBack }),
+    folders: (
+      await Promise.all(
+        folders.map(async (folder) => {
+          const plan = plans.find((candidate) => candidate.root === folder);
+          const rolledBack = recovered.get(folder);
+          return {
+            directory: nameOf(folder),
+            items:
+              plan === undefined
+                ? []
+                : (items?.get(plan) ?? plan.items.map((item) => ejectResultItem(item, "planned"))),
+            reported: plan?.reported ?? [],
+            kept: plan?.kept ?? [],
+            packageJson: await ejectPackageJsonReport(folder, root),
+            ...(rolledBack === undefined ? {} : { rolledBackTransaction: rolledBack }),
+          };
+        }),
+      )
+    ).filter(hasEjectReport),
+    elsewhere,
   });
 
-  // A refused run writes nothing, so it cannot recover a pending artifact transaction, and
-  // without that recovery it cannot list the footprint (Decision 7).
-  if (refuse && pendingTransaction) {
+  // A dry run and a refused run write nothing, so they cannot recover a pending artifact
+  // transaction, and without that recovery they cannot list the footprint (ADR-0017, Decision 7).
+  const pending = (await foldersWithPendingTransaction(folders)).map((folder) =>
+    posix.join(nameOf(folder), EJECT_TRANSACTION_PATH),
+  );
+  if (pending.length > 0 && options.dryRun) {
+    throw new Error(
+      `eject --dry-run stopped, because ${pending.join(" and ")} ${pending.length === 1 ? "records" : "each record"} a pending artifact transaction, and recovering it writes files. Run eject without --dry-run, in a terminal or with --yes, or any artifacts command in that folder, to recover it first, then run eject --dry-run again.`,
+    );
+  }
+  if (pending.length > 0 && refuse) {
     return result(
       "refused",
-      `${ejectRefusal(options)} ${EJECT_TRANSACTION_PATH} also records a pending artifact transaction, which eject recovers before it lists anything; a run in a terminal or with --yes recovers it first.`,
-      [],
+      `${ejectRefusal(options)} ${pending.join(" and ")} also ${pending.length === 1 ? "records" : "each record"} a pending artifact transaction, which eject recovers before it lists anything; a run in a terminal or with --yes recovers it first.`,
     );
   }
-
-  const loadFormatter = projectFormatterLoader(process.cwd());
-  const guidance = await agentBootstrapTexts(loadFormatter);
-  // A refused run plans as a dry run, so it writes nothing.
-  const plan = await planEject({
-    dryRun: options.dryRun || refuse,
-    config: options.config,
-    guidance,
-    loadFormatter,
-  });
-  rolledBack = plan.rolledBackTransaction;
-  const found = { reported: plan.reported, kept: plan.kept };
-  // What --yes would do, so the list the person sees says it: the items it leaves for an
-  // approval, and the records it keeps while one of those items needs them (Decision 5).
-  const yesLeaves = new Set(selectEjectItems(plan, { assumeYes: true }).leave);
+  // Not even for a journal that arrived since the search above.
+  if (!options.dryRun && !refuse) recovered = await recoverPendingTransactions(folders);
+  const prefix = recoveredPrefix(folders, recovered);
+  const list = () =>
+    planEject(folders, {
+      words: EJECT_WORDS,
+      sources: {
+        mcpLaunchCommands: mcpLaunchCommands(),
+        guidanceTexts: (folder) => agentBootstrapTexts(projectFormatterLoader(folder)),
+        loadFormatter: (folder) => projectFormatterLoader(folder)(),
+      },
+      ...(recipePath === undefined ? {} : { recipe: { root: start, path: recipePath } }),
+    });
   /**
-   * The item as the result shows it, without the check values, which hold whole file texts.
+   * #612: what a rollback restored and removed is reported before the error that stops the run after
+   * it, because the rollback already changed files.
    *
-   * @param {import("./eject.js").EjectItem} item
-   * @param {EjectResultItem["outcome"]} outcome
-   * @param {string} [error]
-   * @returns {EjectResultItem}
+   * @param {() => Promise<void>} step
    */
-  const describe = (item, outcome, error) => {
-    // An MCP entry's text afterward can hold the person's other servers and their tokens, so it
-    // stays internal and the result shows `around` (ADR-0017, Amendment 3).
-    const { seen: _seen, ...visible } = item;
-    if (item.kind === "mcp-entry") delete visible.contents;
-    return {
-      ...visible,
-      outcome,
-      ...(error === undefined ? {} : { error }),
-      ...((outcome === "planned" || outcome === "left") &&
-      item.matchesRecords &&
-      yesLeaves.has(item)
-        ? { keptRecord: true }
-        : {}),
-    };
+  const afterRollback = async (step) => {
+    try {
+      await step();
+    } catch (error) {
+      if (prefix === "") throw error;
+      throw new Error(`${prefix}${error instanceof Error ? error.message : String(error)}`, {
+        cause: error,
+      });
+    }
   };
-  const planned = plan.items.map((item) => describe(item, "planned"));
-  const listed = `eject would remove ${pluralizeCount(plan.items.length, "item")}${yesSummary(
-    plan.items.filter((item) => yesLeaves.has(item)),
-    false,
-  )}.`;
-  const recovered = ejectRolledBackPrefix(rolledBack);
+  let coveredAtList = folders;
+  await afterRollback(async () => {
+    // The rollback can put something else where the recipe was, and it removes a journal, which can be
+    // all that made a folder a member. That folder stays on the list.
+    if (recovered.size > 0) coveredAtList = (await findCovered()).folders;
+    plans = await list();
+    refuseProblems(plans);
+  });
 
-  if (plan.nothingToDo) {
-    return result(
-      "nothing-to-do",
-      `${recovered}eject found no Calavera footprint to remove here.`,
-      [],
-      found,
-    );
+  const all = plans.flatMap(({ items }) => items);
+  const count = all.filter(({ unreadable }) => unreadable === undefined).length;
+  const unreadable = all.length - count;
+  const listed = plans.filter(({ items }) => items.length > 0).length;
+  const inFolders = folders.length > 1 ? ` in ${pluralizeCount(listed, "folder")}` : "";
+  const scope =
+    folders.length > 1
+      ? ` The list covers the ${folders.length} folders of the workspace at ${root}${start === root ? "" : `, although you ran eject in ${nameOf(start)}`}.`
+      : "";
+  const keptRecords = plans.flatMap((plan) =>
+    plan.keptRecords.map((path) => posix.join(nameOf(plan.root), path)),
+  );
+  const stillManaged =
+    keptRecords.length > 0
+      ? ` eject keeps ${keptRecords.join(" and ")}, for the reason below, so a part of Calavera stays in the project. Fix that, then run eject again.`
+      : "";
+
+  if (all.length === 0 && keptRecords.length === 0) {
+    return result("nothing-to-do", `${prefix}eject found no Calavera footprint to remove here.`);
   }
-
+  const left =
+    unreadable > 0
+      ? ` It cannot read ${pluralizeCount(unreadable, "item")}, and leaves ${unreadable === 1 ? "it" : "them"}.`
+      : "";
+  const summary = `eject would remove ${pluralizeCount(count, "item")}${inFolders}.${left}${scope}${stillManaged}`;
   if (options.dryRun) {
-    return result("dry-run", `Dry run complete. Nothing was changed. ${listed}`, planned, found);
+    return result("dry-run", `Dry run complete. Nothing was changed. ${summary}`);
   }
+  if (refuse) return result("refused", `${ejectRefusal(options)}${scope}`);
 
-  if (refuse) {
-    return result("refused", ejectRefusal(options), planned, found);
-  }
-
-  if (!options.assumeYes) {
+  if (!options.assumeYes && count > 0) {
     const show =
       runtime.show ??
       ((lines) => {
         for (const { text } of lines) logger.info(text);
       });
     // The same list the dry run prints, so the approval covers exactly what it names. A rollback
-    // that planEject ran has already changed files, so the list says so before the question (#612).
-    show(ejectSummaryLines(await result("dry-run", `${recovered}${listed}`, planned, found)));
+    // has already changed files, so the list says so before the question (#612).
+    show(ejectSummaryLines(await result("dry-run", `${prefix}${summary}`)));
     const ask =
       runtime.confirm ??
       (async (message) => {
@@ -8395,87 +8426,135 @@ export async function ejectProject(options, runtime = {}) {
         return answer === true && !isCancel(answer);
       });
     const approved = await ask(
-      `Remove the ${pluralizeCount(plan.items.length, "item")} listed above, including any marked edited?`,
+      `Remove the ${pluralizeCount(count, "item")} listed above${inFolders}, including any marked edited?`,
     );
     if (!approved) {
       return result(
         "cancelled",
-        rolledBack === undefined
+        prefix === ""
           ? "eject cancelled. Nothing was changed."
-          : `eject cancelled. It first ${rolledBackTransactionClause(rolledBack)}, and changed nothing else.`,
-        planned,
-        found,
+          : `eject cancelled. It first ${recoveredClauses(folders, recovered).join(", and ")}, and changed nothing else.`,
       );
     }
   }
 
-  const { remove, leave } = selectEjectItems(plan, { assumeYes: options.assumeYes });
-  const outcome = await executeEject(remove);
-  /** @type {Map<import("./eject.js").EjectItem, EjectResultItem>} */
+  // These checks cover every folder before anything goes in any of them.
+  await afterRollback(async () => {
+    await assertUnchanged(plans);
+    if (!isDeepStrictEqual((await findCovered()).folders, coveredAtList)) {
+      throw new Error(
+        `${EJECT_WORDS.stopped}, because the folders of the workspace changed since eject listed what it would remove. Run eject again to see the new list.`,
+      );
+    }
+    const again = await list();
+    refuseProblems(again);
+    assertSameList(plans, again);
+    // Once more, because the second list runs the project's formatter, which takes time. An edit made
+    // meanwhile must stop the run too.
+    await assertUnchanged(plans);
+  });
+  /** @type {Map<import("./eject.js").EjectPlan, EjectResultItem[]>} */
   const done = new Map();
-  for (const item of outcome.removed) done.set(item, describe(item, "removed"));
-  for (const { item, error } of outcome.failed)
-    done.set(item, describe(item, "failed", error.message));
-  for (const { item, reason } of outcome.skipped) done.set(item, describe(item, "skipped", reason));
-  for (const item of leave) done.set(item, describe(item, "left"));
-  const items = [
-    ...plan.items.flatMap((item) => done.get(item) ?? []),
-    // What the run created, such as `.calavera/tmp/` for staging, is in no plan, but a failure to
-    // remove it is listed.
-    ...outcome.failed
-      .filter(({ item }) => !plan.items.some(({ path }) => path === item.path))
-      .flatMap(({ item }) => done.get(item) ?? []),
-  ];
+  for (const plan of plans)
+    done.set(plan, ejectOutcomeItems(plan, await removeItems(plan, EJECT_WORDS)));
+
   // Counted from the list, so the message never counts what the person cannot see.
-  const notRemoved = items.filter(
-    ({ outcome }) => outcome === "failed" || outcome === "skipped",
-  ).length;
-  const removed = `${recovered}Removed ${pluralizeCount(outcome.removed.length, "item")}${yesSummary(leave, true)}.`;
-  const approveLeft =
-    leave.length > 0 ? " Run eject in a terminal to review and approve what is left." : "";
-  if (notRemoved > 0) {
-    return result(
-      "failed",
-      `${removed} ${pluralizeCount(notRemoved, "item")} could not be removed; each one says why below. Fix the cause, then run eject again.${approveLeft}`,
-      items,
-      found,
-    );
+  const outcomes = [...done.values()].flat().map(({ outcome }) => outcome);
+  const removed = outcomes.filter((outcome) => outcome === "removed").length;
+  const notRemoved = outcomes.length - removed;
+  // A run in a folder always covers that folder, also when the workspace holds no record anymore.
+  const failedIn = plans
+    .filter((plan) => done.get(plan)?.some(({ outcome }) => outcome !== "removed"))
+    .map(({ root: folder }) => (folder === root ? "the workspace root" : nameOf(folder)));
+  const headline = `${prefix}Removed ${pluralizeCount(removed, "item")}${inFolders}.`;
+  if (notRemoved > 0 || keptRecords.length > 0) {
+    const failures =
+      notRemoved > 0
+        ? ` ${pluralizeCount(notRemoved, "item")} could not be removed; each one says why below. Fix the cause, then run eject again${folders.length > 1 ? ` in ${failedIn.join(" and ")}` : ""}.`
+        : "";
+    return result("failed", `${headline}${failures}${stillManaged}`, done);
   }
-  return result("ejected", `${removed}${approveLeft}`, items, found);
+  return result("ejected", headline, done);
 }
 
 /**
- * What `--yes` leaves, in words: the items that need an approval, and the records it keeps while
- * one of them needs them. Empty when it leaves nothing. A kept record never comes without an item
- * that needs an approval, because only such an item needs a record.
+ * An item as the result shows it, without the value the check before removal compares. The text an MCP
+ * harness file or a hook script holds afterward can include tokens, so it stays internal too
+ * (ADR-0017, Amendment 3).
  *
- * @param {import("./eject.js").EjectItem[]} leave From `selectEjectItems` with `assumeYes`.
- * @param {boolean} done Whether `--yes` has run, so the words are in the past tense.
+ * @param {import("./eject.js").EjectItem} item
+ * @param {EjectResultItem["outcome"]} outcome
+ * @param {string} [error]
+ * @returns {EjectResultItem}
  */
-function yesSummary(leave, done) {
-  if (leave.length === 0) return "";
-  const approvals = leave.filter(({ matchesRecords }) => !matchesRecords).length;
-  const records = leave.length - approvals;
-  const [leaves, keeps, left] = done
-    ? ["left", "kept", "left"]
-    : ["would leave", "would keep", "leaves"];
-  const needing = approvals === 1 ? `the item it ${left} needs` : `the items it ${left} need`;
-  return `; --yes ${leaves} ${pluralizeCount(approvals, "item")} for an interactive approval${records > 0 ? `, and ${keeps} ${pluralizeCount(records, "record")} that ${needing}` : ""}`;
+function ejectResultItem(item, outcome, error) {
+  const { seen: _seen, unreadable: _unreadable, wholeFolder: _wholeFolder, ...visible } = item;
+  if (item.kind === "mcp-entry" || item.kind === "hook-script") delete visible.contents;
+  // A file that goes whole with Calavera's own text loses no line of the person's.
+  if (item.kind === "guidance-section" && item.action === "delete" && item.edits === "unedited") {
+    delete visible.removedLines;
+  }
+  return { ...visible, outcome, ...(error === undefined ? {} : { error }) };
 }
 
 /**
- * The project's `package.json`, which `eject` only reads for its reports. A file that cannot be
- * read stops nothing, because `eject` never writes it; the report says why it is missing.
+ * The items of one folder with what the run did to each, in the order of the list. What the run
+ * created, such as `.calavera/tmp/` for staging, is in no list, but a failure to remove it is shown.
  *
+ * @param {import("./eject.js").EjectPlan} plan
+ * @param {import("./eject.js").EjectOutcome} outcome
+ * @returns {EjectResultItem[]}
+ */
+function ejectOutcomeItems(plan, { removed, failed, skipped }) {
+  /** @type {Map<import("./eject.js").EjectItem, EjectResultItem>} */
+  const done = new Map([
+    ...removed.map((item) => /** @type {const} */ ([item, ejectResultItem(item, "removed")])),
+    ...failed.map(
+      ({ item, error }) =>
+        /** @type {const} */ ([item, ejectResultItem(item, "failed", error.message)]),
+    ),
+    ...skipped.map(
+      ({ item, reason }) => /** @type {const} */ ([item, ejectResultItem(item, "skipped", reason)]),
+    ),
+  ]);
+  const listed = plan.items.flatMap((item) => done.get(item) ?? []);
+  const unlisted = failed.filter(({ item }) => !plan.items.includes(item));
+  return [...listed, ...unlisted.flatMap(({ item }) => done.get(item) ?? [])];
+}
+
+/**
+ * Whether a folder has anything to say. The others are left out of the result.
+ *
+ * @param {EjectFolderResult} folder
+ */
+function hasEjectReport({ items, reported, kept, packageJson: manifest, rolledBackTransaction }) {
+  return (
+    items.length > 0 ||
+    reported.length > 0 ||
+    kept.length > 0 ||
+    manifest.scripts.length > 0 ||
+    manifest.devDependency !== undefined ||
+    manifest.problem !== undefined ||
+    rolledBackTransaction !== undefined
+  );
+}
+
+/**
+ * The `package.json` of a folder, which `eject` only reads for its reports. A file that cannot be
+ * read stops nothing here, because `eject` never writes it; the report says why it is missing. The
+ * search for the folders of the project has already stopped when it needed the file.
+ *
+ * @param {string} directory
  * @returns {Promise<{ manifest: PackageJSON, problem?: string }>}
  */
-async function readEjectPackageJSON() {
+async function readEjectPackageJSON(directory) {
   try {
-    const manifest = await readPackageJSONIfPresent();
+    const manifest = await readJSON(join(directory, "package.json"));
     return isPlainObject(manifest)
       ? { manifest }
       : { manifest: {}, problem: "package.json does not hold a JSON object" };
   } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return { manifest: {} };
     return {
       manifest: {},
       problem: `package.json could not be read (${error instanceof Error ? error.message : String(error)})`,
@@ -8493,7 +8572,7 @@ function ejectRefusal(options) {
     ...(options.json ? ["--json is set"] : []),
     ...(process.stdin.isTTY ? [] : ["stdin is not a terminal"]),
   ];
-  return `eject cannot ask for confirmation because ${reasons.length > 0 ? reasons.join(" and ") : "it is not running interactively"}, so it changed nothing. Run eject in a terminal to review and approve the list, or pass --yes to remove only the items that match Calavera's records exactly.`;
+  return `eject cannot ask for confirmation because ${reasons.length > 0 ? reasons.join(" and ") : "it is not running interactively"}, so it changed nothing. Run eject in a terminal to review and approve the list, or pass --yes to remove everything on the list, including files you edited.`;
 }
 
 /**
@@ -8502,14 +8581,16 @@ function ejectRefusal(options) {
  * when Vite+ manages the project. `eject` reports them and never writes `package.json` (ADR-0017,
  * Decision 4).
  *
- * @param {{ manifest: PackageJSON, problem?: string }} read From `readEjectPackageJSON`.
- * @returns {Promise<EjectResult["packageJson"]>}
+ * @param {string} directory A folder of the project.
+ * @param {string} root The root of the project, whose package manager a member uses.
+ * @returns {Promise<EjectFolderResult["packageJson"]>}
  */
-async function ejectPackageJsonReport({ manifest: packageJSON, problem }) {
+async function ejectPackageJsonReport(directory, root) {
+  const { manifest: packageJSON, problem } = await readEjectPackageJSON(directory);
   if (problem !== undefined) {
     return {
       scripts: [],
-      problem: `${problem}, so eject cannot report the scripts or the development dependency that call Calavera, or name a footprint in the workspace packages it lists. eject never changes package.json; fix it and run eject again to see them.`,
+      problem: `${problem}, so eject cannot report the scripts or the development dependency that call Calavera. eject never changes package.json; fix it and run eject again to see them.`,
     };
   }
   const scripts = Object.entries(packageJSON.scripts ?? {}).flatMap(([name, value]) =>
@@ -8522,46 +8603,42 @@ async function ejectPackageJsonReport({ manifest: packageJSON, problem }) {
   if (!Object.hasOwn(devDependencies, name)) {
     return { scripts };
   }
-  const packageManager = detectPackageManager(packageJSON) ?? "npm";
-  const command = devDependencyRemoveCommand(packageManager, await detectVitePlus(process.cwd()), [
+  const packageManager =
+    detectPackageManager(packageJSON, directory) ??
+    detectPackageManager((await readEjectPackageJSON(root)).manifest, root) ??
+    "npm";
+  const command = devDependencyRemoveCommand(packageManager, await detectVitePlus(directory), [
     name,
   ]);
   return { scripts, devDependency: { name, removeCommand: formatCommand(command) } };
 }
 
 /**
- * The footprint in other directories of the workspace, which `eject` names so the person can run
- * it there too (ADR-0017, Decision 8): at the repository root, when `eject` runs below it, and in
- * each workspace package, when it runs at a workspace root.
+ * The footprint in folders that are not part of the project, which `eject` names so the person can
+ * run it there too: a folder that a workspace root lists but that `findProjectFolders` left out, and
+ * the root of the Git repository (ADR-0033, Decision 2).
  *
- * @param {PackageJSON} packageJSON
+ * @param {import("./workspace-folders.js").ProjectFolders} project
  * @returns {Promise<EjectResult["elsewhere"]>}
  */
-async function ejectFootprintElsewhere(packageJSON) {
-  const directory = process.cwd();
-  /** @type {string[]} */
-  const locations = [];
-  const repositoryRoot = findRepositoryRoot(directory);
-  if (repositoryRoot !== undefined) locations.push(repositoryRoot);
-  const patterns =
-    (await workspacePackagePatterns(directory, packageJSON, "pnpm")) ??
-    (await workspacePackagePatterns(directory, packageJSON, "npm"));
-  if (patterns) {
-    /** @type {string[]} */
-    const members = [];
-    for await (const manifestPath of workspaceMemberManifests(directory, patterns)) {
-      members.push(join(directory, dirname(manifestPath)));
-    }
-    locations.push(...members.sort());
+async function ejectFootprintElsewhere({ root, folders, outside }) {
+  const repositoryRoot = findRepositoryRoot(root);
+  const locations = [...outside];
+  if (
+    repositoryRoot !== undefined &&
+    ![...folders, ...outside.map(({ directory }) => directory)].includes(repositoryRoot)
+  ) {
+    locations.unshift({
+      directory: repositoryRoot,
+      reason: "it is the root of the Git repository, and its workspace does not list this project",
+    });
   }
   /** @type {EjectResult["elsewhere"]} */
   const elsewhere = [];
-  // A workspace that lists `.` among its packages, or a root met twice, is not elsewhere.
-  for (const location of new Set(locations)) {
-    if (location === directory) continue;
-    const paths = await footprintIn(location);
+  for (const { directory, reason } of locations) {
+    const paths = await footprintIn(directory);
     if (paths.length > 0) {
-      elsewhere.push({ directory: relative(directory, location).split(sep).join("/"), paths });
+      elsewhere.push({ directory: relative(root, directory).split(sep).join("/"), reason, paths });
     }
   }
   return elsewhere;
@@ -8738,8 +8815,9 @@ Options:
   --check-updates      Allow artifacts status to query the registry
   --mcp-harness <host> claude-code, codex, cursor, opencode, or skip
   --json               Print JSON output
-  --yes                Use defaults and skip prompts; with eject, remove only the
-                       items that match Calavera's records exactly; init --yes
+  --yes                Use defaults and skip prompts; eject --yes removes
+                       everything eject --dry-run lists, edited files
+                       included, in every folder of the workspace; init --yes
                        never replaces a calavera.config.json that differs
   --no-install         Write files without installing dependencies during apply
   --force              With apply, update, or init --apply: replace the managed
@@ -9002,9 +9080,10 @@ function printResult(result, asJSON = false, { dryRun: commandDryRun = false, no
 function printArtifactCacheBlock(result) {
   if (result.dryRun) {
     for (const change of /** @type {IgnoreChange[]} */ (result.ignoreChanges ?? [])) {
-      // No file line above it, so the line names the file (#1135).
-      if (change.type !== "unchanged") {
-        logger.info(ignoreChangeLine(change, true, { namePath: true }));
+      // No file line above it, so the line names the file (#1135). A block that is in place needs
+      // no line, but the lines Calavera leaves to the person do (ADR-0033, Decision 6).
+      if (change.type !== "unchanged" || change.skippedLines !== undefined) {
+        for (const line of ignoreChangeLines(change, true, { namePath: true })) logger.info(line);
       }
     }
   }

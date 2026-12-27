@@ -160,7 +160,7 @@ test("a transactions folder that cannot be removed gets one warning, no leftover
     await writeFile("calavera.config.json", `${JSON.stringify(RECIPE, null, 2)}\n`);
     const rmdir = fsPromises.rmdir;
     t.mock.method(fsPromises, "rmdir", (/** @type {string} */ path, ...rest) =>
-      path === TRANSACTION_ROOT
+      resolve(path) === resolve(TRANSACTION_ROOT)
         ? Promise.reject(
             Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }),
           )
@@ -210,7 +210,7 @@ test("a rollback that cannot remove the emptied transactions folder warns, and s
     t.mock.restoreAll();
     const rmdir = fsPromises.rmdir;
     t.mock.method(fsPromises, "rmdir", (/** @type {string} */ path, ...rest) =>
-      path === TRANSACTION_ROOT
+      resolve(path) === resolve(TRANSACTION_ROOT)
         ? Promise.reject(
             Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }),
           )

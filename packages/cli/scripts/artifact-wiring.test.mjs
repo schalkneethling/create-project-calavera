@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -1014,5 +1014,100 @@ test("Given a recorded wiring file that cannot be read, doctor reports an error 
   assert.equal(
     findings[2]?.message,
     `.claude/settings.json cannot be read (EISDIR), so doctor cannot check the ${id} groups Calavera recorded there, and the next apply stops. Make .claude/settings.json a readable file and run doctor again.`,
+  );
+});
+
+// ADR-0033, Decision 6: a hook line that stands outside Calavera's block is the person's.
+test("Given hook scripts that hold the guard's lines already, when the guard is planned, then apply writes and records no block for them", async () => {
+  const contents = `vp staged\n${line("commit")}\n`;
+  await using project = await createTemporaryFixture("wiring-skipped", {
+    ".vite-hooks/pre-commit": contents,
+  });
+  const result = await plan(project.root);
+
+  assert.deepEqual(result.changes[0], {
+    artifact: id,
+    path: ".vite-hooks/pre-commit",
+    kind: "vite-hook",
+    type: "unchanged",
+    skippedLines: [{ line: line("commit") }],
+  });
+  assert.equal(result.files[0]?.type, "unchanged");
+  assert.deepEqual(Object.keys(result.records[0]?.viteHooks ?? {}), [
+    "prepare-commit-msg",
+    "pre-push",
+  ]);
+
+  // Once the artifact is deselected, the person's line stays.
+  await writeArtifactWiring(result.files, project.root);
+  const deselected = await plan(project.root, {
+    recipe: { ai: [] },
+    artifacts: [],
+    previousRecords: result.records,
+  });
+  assert.equal(
+    deselected.files.some(({ path }) => path === ".vite-hooks/pre-commit"),
+    false,
+  );
+});
+
+test("Given a recorded block the person emptied, with its line elsewhere in the script, when the guard is planned, then the block and its record go", async () => {
+  await using project = await createTemporaryFixture("wiring-emptied", {
+    ".vite-hooks/pre-commit": `# calavera:${id}:start\n# calavera:${id}:end\nvp staged\n${line("commit")}\n`,
+  });
+  const result = await plan(project.root, {
+    previousRecords: [{ artifact: id, viteHooks: { "pre-commit": line("commit") } }],
+  });
+  assert.equal(result.files[0]?.contents, `vp staged\n${line("commit")}\n`);
+  assert.deepEqual(result.changes[0], {
+    artifact: id,
+    path: ".vite-hooks/pre-commit",
+    kind: "vite-hook",
+    type: "update",
+    removedBlock: "",
+    skippedLines: [{ line: line("commit") }],
+  });
+  assert.equal(result.records[0]?.viteHooks?.["pre-commit"], undefined);
+});
+
+test("Given a recorded line that stands outside a block, doctor reads it as present, and still checks its script", async () => {
+  await using project = await createTemporaryFixture("wiring-doctor-outside", {
+    ".vite-hooks/pre-commit": `vp staged\n${line("commit")}\n`,
+    // The person emptied the block and kept its line; the next apply drops the block.
+    ".vite-hooks/pre-push": `# calavera:${id}:start\n# calavera:${id}:end\n${line("pre-push")}\n`,
+    [`${skillDirectory}/scripts/guard.mjs`]: "",
+  });
+  const findings = (/** @type {Set<string>} */ selected) =>
+    artifactWiringFindings({
+      records: [
+        {
+          artifact: id,
+          viteHooks: { "pre-commit": line("commit"), "pre-push": line("pre-push") },
+        },
+      ],
+      selected,
+      skillDirectoryFor: () => skillDirectory,
+      cwd: project.root,
+    });
+
+  assert.deepEqual(await findings(new Set([id])), []);
+  // The next apply stops on an emptied block of an artifact the recipe no longer selects.
+  assert.deepEqual(
+    (await findings(new Set())).map(({ kind, path }) => [kind, path]),
+    [["block-edited", ".vite-hooks/pre-push"]],
+  );
+
+  await rm(join(project.root, skillDirectory), { recursive: true });
+  const [selectedFinding] = await findings(new Set([id]));
+  assert.equal(selectedFinding?.kind, "script-missing");
+  assert.match(
+    selectedFinding?.message ?? "",
+    /^\.vite-hooks\/pre-commit: your own line for skill-protected-branch-guard, outside Calavera's block, runs .*guard\.mjs, which does not exist/,
+  );
+  assert.ok(!selectedFinding?.detail.includes(id), selectedFinding?.detail);
+  const [deselectedFinding] = await findings(new Set());
+  assert.match(
+    deselectedFinding?.message ?? "",
+    /Because the recipe no longer selects skill-protected-branch-guard, remove that line; Calavera never removes it\./,
   );
 });

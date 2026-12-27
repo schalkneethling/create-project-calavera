@@ -22,8 +22,8 @@ import test from "node:test";
 import semver from "semver";
 import { TomlError } from "smol-toml";
 
-import { executeEject, planEject, selectEjectItems } from "../src/eject.js";
-import { agentBootstrap, agentBootstrapTexts } from "../src/index.js";
+import { executeEject, planEject } from "./eject-one-folder.mjs";
+import { agentBootstrap, agentBootstrapTexts, ejectProject, parseArgs } from "../src/index.js";
 import { EARLIER_TEMPLATES, normalizePinnedVersion } from "../src/utils/earlier-guidance.js";
 import {
   createCodexMcpTomlBlock,
@@ -100,7 +100,7 @@ function report(found, path) {
 /** Plans, approves every item, and removes them. */
 async function ejectApproved() {
   const found = await plan();
-  const outcome = await executeEject(selectEjectItems(found, { assumeYes: false }).remove);
+  const outcome = await executeEject(found.items);
   assert.deepEqual(outcome.failed, []);
   return { found, outcome };
 }
@@ -116,7 +116,7 @@ async function assertKeptAndReported(path, reason) {
   const found = await plan();
   assert.equal(named(found, path), false);
   assert.match(report(found, path).reason, reason);
-  await executeEject(selectEjectItems(found, { assumeYes: false }).remove);
+  await executeEject(found.items);
   assert.equal(await readFile(path, "utf8"), before);
 }
 
@@ -173,13 +173,10 @@ for (const { harness, path, written } of HARNESSES) {
       assert.equal(entry.kind, "mcp-entry");
       assert.equal(entry.action, "edit");
       assert.equal(entry.edits, "unedited");
-      assert.equal(entry.matchesRecords, true);
       assert.deepEqual(await snapshotDirectory(), before);
 
       const found = await plan();
-      const { remove } = selectEjectItems(found, { assumeYes: true });
-      assert.ok(remove.some((candidate) => candidate.path === path));
-      const outcome = await executeEject(remove);
+      const outcome = await executeEject(found.items);
       assert.deepEqual(outcome.failed, []);
       // The file stays, emptied of everything Calavera added (ADR-0017, Decision 2).
       assert.equal(await readFile(path, "utf8"), harness === "codex" ? "" : "{}\n");
@@ -284,7 +281,7 @@ for (const { harness, path, written } of HARNESSES) {
       const found = await plan();
       assert.equal(named(found, path), false);
       assert.deepEqual(found.reported, []);
-      assert.equal(found.nothingToDo, true);
+      assert.deepEqual(found.items, []);
     });
   });
 
@@ -293,7 +290,7 @@ for (const { harness, path, written } of HARNESSES) {
       await write(path, written(npmLaunch));
       await ejectApproved();
       const again = await plan();
-      assert.equal(again.nothingToDo, true);
+      assert.deepEqual(again.items, []);
       assert.deepEqual(again.reported, []);
     });
   });
@@ -419,11 +416,10 @@ for (const { harness, path, written } of JSON_HARNESSES) {
       await write(path, written(npmLaunch));
       const entry = item(await plan(), path);
       assert.equal(entry.note, undefined);
-      assert.equal(entry.matchesRecords, true);
     });
   });
 
-  test(`${harness}: --yes leaves an entry whose removal would change the layout of the rest of the file`, async () => {
+  test(`${harness}: an entry whose removal changes the layout of the rest of the file goes, and the list says so`, async () => {
     await inProject(async () => {
       const text = JSON.stringify(
         { ...JSON.parse(written(npmLaunch)), theirs: { keep: [1, 2] } },
@@ -432,16 +428,7 @@ for (const { harness, path, written } of JSON_HARNESSES) {
       );
       await write(path, text);
       const found = await plan();
-      assert.equal(item(found, path).matchesRecords, false);
-      const { remove, leave } = selectEjectItems(found, { assumeYes: true });
-      assert.equal(
-        remove.some((candidate) => candidate.path === path),
-        false,
-      );
-      assert.ok(leave.some((candidate) => candidate.path === path));
-      await executeEject(remove);
-      assert.equal(await readFile(path, "utf8"), text);
-      // An approved run, which showed the text afterward, removes it.
+      assert.match(item(found, path).note ?? "", /layout/);
       await ejectApproved();
       const kept = /** @type {Record<string, unknown>} */ ({ theirs: { keep: [1, 2] } });
       if (harness === "opencode") kept.$schema = SCHEMA;
@@ -465,7 +452,7 @@ for (const { harness, path, written } of JSON_HARNESSES) {
     await inProject(async () => {
       await write(path, `{\n  // my servers\n  "${keys[0]}": {}\n}\n`);
       const found = await plan();
-      assert.equal(found.nothingToDo, true);
+      assert.deepEqual(found.items, []);
       assert.deepEqual(found.reported, []);
     });
   });
@@ -572,7 +559,7 @@ test("a JSON harness file whose top level is not an object holds no entry", asyn
     await write("opencode.json", "null\n");
     await write(".cursor/mcp.json", json({ mcpServers: [npmLaunch] }));
     const found = await plan();
-    assert.equal(found.nothingToDo, true);
+    assert.deepEqual(found.items, []);
     assert.deepEqual(found.reported, []);
   });
 });
@@ -723,7 +710,7 @@ async function assertStopsAfter(path, text, change) {
     await change(path, text);
     const before = await snapshotDirectory();
     await assert.rejects(
-      executeEject(selectEjectItems(found, { assumeYes: false }).remove),
+      executeEject(found.items),
       new RegExp(`${path.replaceAll(".", "\\.")} changed since eject listed`),
     );
     assert.deepEqual(await snapshotDirectory(), before);
@@ -756,7 +743,7 @@ for (const { harness, path, written } of HARNESSES) {
       await write(path, written(npmLaunch));
       const found = await plan();
       await rm(path);
-      const outcome = await executeEject(selectEjectItems(found, { assumeYes: false }).remove);
+      const outcome = await executeEject(found.items);
       assert.deepEqual(outcome.failed, []);
       assert.ok(outcome.removed.some((removed) => removed.path === path));
       await assert.rejects(lstat(path), { code: "ENOENT" });
@@ -774,10 +761,7 @@ for (const { harness, path, written } of HARNESSES) {
       assert.equal(item(found, path).edits, "unedited");
       await rm("hop");
       await symlink("two/file", "hop");
-      await assert.rejects(
-        executeEject(selectEjectItems(found, { assumeYes: true }).remove),
-        /changed since eject listed/,
-      );
+      await assert.rejects(executeEject(found.items), /changed since eject listed/);
       assert.equal(await readFile("two/file", "utf8"), written(npmLaunch));
     });
   });
@@ -794,10 +778,7 @@ for (const { harness, path, written } of HARNESSES.filter(({ path: p }) => p.inc
       assert.equal(item(found, path).edits, "unedited");
       await rm(dirname(path));
       await symlink("shared/b", dirname(path));
-      await assert.rejects(
-        executeEject(selectEjectItems(found, { assumeYes: true }).remove),
-        /changed since eject listed/,
-      );
+      await assert.rejects(executeEject(found.items), /changed since eject listed/);
       assert.equal(await readFile(`shared/b/${file}`, "utf8"), written(npmLaunch));
     });
   });
@@ -831,7 +812,7 @@ test("an edited entry is reported on every run, and a second run has nothing to 
     await write(CODEX, codexBlock);
     await ejectApproved();
     const again = await plan();
-    assert.equal(again.nothingToDo, true);
+    assert.deepEqual(again.items, []);
     assert.deepEqual(
       again.reported.map(({ path }) => path),
       [".mcp.json"],
@@ -876,7 +857,7 @@ test("a .gitignore that links out of the project without the block is neither pl
   await inProject(async () => {
     await symlink(join(outside.path, "gitignore"), ".gitignore");
     const found = await plan();
-    assert.equal(found.nothingToDo, true);
+    assert.deepEqual(found.items, []);
     assert.deepEqual(found.reported, []);
   });
 });
@@ -917,7 +898,7 @@ test("a .gitignore inside the project has its block planned, and nothing is repo
   await inProject(async () => {
     await write(".gitignore", `node_modules/\n${CACHE_BLOCK}`);
     const found = await plan();
-    assert.equal(item(found, ".gitignore").kind, "artifact-cache-block");
+    assert.equal(item(found, ".gitignore").kind, "gitignore");
     assert.deepEqual(found.reported, []);
   });
 });
@@ -970,8 +951,7 @@ for (const quotes of ['"""', "'''"]) {
       const found = await plan();
       const entry = item(found, CODEX);
       assert.equal(entry.edits, "unedited");
-      assert.equal(entry.matchesRecords, true);
-      await executeEject(selectEjectItems(found, { assumeYes: true }).remove);
+      await executeEject(found.items);
       assert.equal(await readFile(CODEX, "utf8"), theirs);
     });
   });
@@ -1016,7 +996,7 @@ test("codex: a calavera table under another name is neither planned nor reported
   await inProject(async () => {
     await write(CODEX, codexBlock.replace(CODEX_TABLE_LINE, "[other.calavera]"));
     const found = await plan();
-    assert.equal(found.nothingToDo, true);
+    assert.deepEqual(found.items, []);
     assert.deepEqual(found.reported, []);
   });
 });
@@ -1065,7 +1045,7 @@ for (const [label, linked, config] of [
           new RegExp(`\\.mcp\\.json and ${linked.replaceAll(".", "\\.")} lead to the same file`),
         );
       }
-      await executeEject(selectEjectItems(found, { assumeYes: false }).remove);
+      await executeEject(found.items);
       assert.equal(await readFile(".mcp.json", "utf8"), before);
     });
   });
@@ -1125,17 +1105,16 @@ test("a deleted link that leads to a harness file does not stop that file's edit
   });
 });
 
-test("two deletes of one file are not a conflict, because the second finds it gone", async () => {
+test("a recipe path that names one of Calavera's records is refused, so no file is planned twice", async () => {
   await inProject(async () => {
     await write(".calavera/state.json", "{}\n");
-    const found = await planEject({
-      dryRun: false,
-      config: ".calavera/state.json",
-      guidance,
-      loadFormatter,
-    });
-    assert.deepEqual(found.reported, []);
-    assert.deepEqual(found.items.map(({ kind }) => kind).sort(), ["recipe", "state"]);
+    await assert.rejects(
+      ejectProject(parseArgs(["eject", "--yes", "--config", ".calavera/state.json"]), {
+        interactive: false,
+      }),
+      /the recipe path \.calavera\/state\.json lies in \.calavera, where Calavera keeps its own files/,
+    );
+    assert.equal(await readFile(".calavera/state.json", "utf8"), "{}\n");
   });
 });
 
@@ -1168,9 +1147,9 @@ for (const { harness, path } of HARNESSES) {
       await inProject(async () => {
         await write(path, text);
         const found = await plan();
-        assert.equal(found.nothingToDo, true);
+        assert.deepEqual(found.items, []);
         assert.deepEqual(found.reported, []);
-        await executeEject(selectEjectItems(found, { assumeYes: false }).remove);
+        await executeEject(found.items);
         assert.equal(await readFile(path, "utf8"), text);
       });
     });
@@ -1373,7 +1352,7 @@ test("opencode: two edited entries are both kept and both reported", async () =>
         .map(({ reason }) => reason.match(/^The calavera entry under (\S+)/)?.[1]),
       ["mcp", "mcp.servers"],
     );
-    await executeEject(selectEjectItems(found, { assumeYes: false }).remove);
+    await executeEject(found.items);
     assert.equal(await readFile("opencode.json", "utf8"), before);
   });
 });
@@ -1425,8 +1404,8 @@ test("opencode: a JSONC file with entries in both places reports both and is nev
 
 // #1221: `--init` now writes its entry into a JSON harness file that opens with a byte order mark
 // (BOM), so `eject` reads such a file too, instead of stopping the whole run. Its rewrite of the
-// file through `writeJSON` drops the BOM, which changes text Calavera did not write, so only an
-// approved run removes the entry, and `--yes` leaves it.
+// file through `writeJSON` drops the BOM, which changes text Calavera did not write, so the
+// list says so.
 for (const { harness, path } of HARNESSES.filter(({ harness }) => harness !== "codex")) {
   test(`${harness}: an entry --init wrote into a file with a byte order mark is unedited, and an approved run removes it`, async () => {
     await inProject(async () => {
@@ -1440,12 +1419,8 @@ for (const { harness, path } of HARNESSES.filter(({ harness }) => harness !== "c
       const entry = item(found, path);
       assert.deepEqual(found.reported, []);
       assert.equal(entry.edits, "unedited");
-      assert.equal(entry.matchesRecords, false, "dropping the byte order mark needs approval");
       assert.match(entry.note ?? "", /formatter/);
       assert.equal(entry.contents, "{}\n");
-
-      await executeEject(selectEjectItems(found, { assumeYes: true }).remove);
-      assert.equal(await readFile(path, "utf8"), before, "--yes leaves it");
 
       await ejectApproved();
       assert.equal(await readFile(path, "utf8"), "{}\n");

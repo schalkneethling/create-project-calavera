@@ -480,6 +480,240 @@ test("a missing .htmlvalidateignore line does not make a later integration look 
   );
 });
 
+// ---------------------------------------------------------------------------------------------
+// ADR-0033, Decision 6: the planner skips a line that the file holds outside Calavera's blocks.
+// ---------------------------------------------------------------------------------------------
+
+test("a line the person's own lines hold is skipped, and the block holds only the missing one", () => {
+  const contents = `${own}reports/mutation/\n`;
+  const plan = planGitignoreBlocks({ contents, declared: [stryker], records: [] });
+
+  assert.equal(
+    plan.contents,
+    `${contents}# calavera:stryker:start\n.stryker-tmp/\n# calavera:stryker:end\n`,
+  );
+  assert.deepEqual(plan.changes, [
+    {
+      path: ".gitignore",
+      integration: "stryker",
+      type: "update",
+      lines: [".stryker-tmp/"],
+      skippedLines: [{ line: "reports/mutation/" }],
+    },
+  ]);
+  assert.deepEqual(plan.records, [{ integration: "stryker", lines: [".stryker-tmp/"] }]);
+
+  // The next run plans the same block again, with and without its record.
+  for (const records of [plan.records, []]) {
+    const again = planGitignoreBlocks({ contents: plan.contents, declared: [stryker], records });
+    assert.equal(again.type, "unchanged");
+    assert.equal(again.contents, plan.contents);
+    assert.deepEqual(again.records, plan.records);
+    assert.deepEqual(again.changes, [
+      {
+        path: ".gitignore",
+        integration: "stryker",
+        type: "unchanged",
+        lines: [".stryker-tmp/"],
+        skippedLines: [{ line: "reports/mutation/" }],
+      },
+    ]);
+  }
+});
+
+test("when the file holds every line already, the planner writes no block and records none", () => {
+  for (const eol of ["\n", "\r\n"]) {
+    const contents = `reports/mutation/\n${own}.stryker-tmp/\n`.replaceAll("\n", eol);
+    const plan = planGitignoreBlocks({ contents, declared: [stryker], records: [] });
+
+    assert.equal(plan.contents, contents);
+    assert.equal(plan.type, "unchanged");
+    assert.deepEqual(plan.records, []);
+    assert.deepEqual(plan.changes, [
+      {
+        path: ".gitignore",
+        integration: "stryker",
+        type: "unchanged",
+        lines: [],
+        skippedLines: [{ line: ".stryker-tmp/" }, { line: "reports/mutation/" }],
+      },
+    ]);
+  }
+});
+
+test("only an exact line counts as already there", () => {
+  for (const near of ["/reports/mutation/", "reports/mutation", " reports/mutation/", "reports/"]) {
+    const contents = `${near}\n`;
+    const plan = planGitignoreBlocks({ contents, declared: [stryker], records: [] });
+    assert.equal(plan.contents, `${contents}${strykerBlock}`, near);
+    assert.equal(plan.changes[0]?.skippedLines, undefined, near);
+  }
+});
+
+test("a line in Calavera's own block stays there when the person's lines hold it too", () => {
+  const contents = `.stryker-tmp/\nreports/mutation/\n${strykerBlock}`;
+  const plan = planGitignoreBlocks({ contents, declared: [stryker], records: [stryker] });
+
+  assert.equal(plan.type, "unchanged");
+  assert.equal(plan.contents, contents);
+  assert.deepEqual(plan.changes, [
+    { path: ".gitignore", integration: "stryker", type: "unchanged", lines: stryker.lines },
+  ]);
+  assert.deepEqual(plan.records, [stryker]);
+});
+
+test("a line in another integration's block does not count, and a line in the old ejected block does", () => {
+  const other = { integration: "other", lines: ["reports/mutation/"] };
+  const otherBlock = "# calavera:other:start\nreports/mutation/\n# calavera:other:end\n";
+  const both = planGitignoreBlocks({
+    contents: otherBlock,
+    declared: [other, stryker],
+    records: [other],
+  });
+  assert.equal(both.contents, `${otherBlock}${strykerBlock}`);
+
+  // ADR-0032: no command reads the ejected block, so its lines are the person's text.
+  const ejected = "# calavera:ejected:start\n.stryker-tmp/\n# calavera:ejected:end\n";
+  const plan = planGitignoreBlocks({ contents: ejected, declared: [stryker], records: [] });
+  assert.deepEqual(plan.records, [{ integration: "stryker", lines: ["reports/mutation/"] }]);
+  assert.deepEqual(plan.changes[0]?.skippedLines, [{ line: ".stryker-tmp/" }]);
+});
+
+test("a line that the person moved out of the block is skipped, not a conflict", () => {
+  const contents = `reports/mutation/\n# calavera:stryker:start\n.stryker-tmp/\n# calavera:stryker:end\n`;
+  const plan = planGitignoreBlocks({ contents, declared: [stryker], records: [stryker] });
+
+  assert.equal(plan.type, "unchanged");
+  assert.equal(plan.contents, contents);
+  assert.deepEqual(plan.records, [{ integration: "stryker", lines: [".stryker-tmp/"] }]);
+
+  // A newer catalog line still reaches the block, because the block holds nothing else.
+  const newer = { integration: "stryker", lines: [...stryker.lines, "new/"] };
+  const updated = planGitignoreBlocks({ contents, declared: [newer], records: [stryker] });
+  assert.equal(
+    updated.contents,
+    "reports/mutation/\n# calavera:stryker:start\n.stryker-tmp/\nnew/\n# calavera:stryker:end\n",
+  );
+  assert.deepEqual(updated.changes, [
+    {
+      path: ".gitignore",
+      integration: "stryker",
+      type: "update",
+      lines: [".stryker-tmp/", "new/"],
+      previousLines: [".stryker-tmp/"],
+      skippedLines: [{ line: "reports/mutation/" }],
+    },
+  ]);
+});
+
+test("an emptied block takes a line that a newer catalog adds, and the change reads as an addition", () => {
+  const newer = { integration: "stryker", lines: [...stryker.lines, "new/"] };
+  const plan = planGitignoreBlocks({
+    contents: `${stryker.lines.join("\n")}\n# calavera:stryker:start\n# calavera:stryker:end\n`,
+    declared: [newer],
+    records: [stryker],
+  });
+  assert.match(plan.contents ?? "", /:start\nnew\/\n# calavera:stryker:end\n$/);
+  assert.deepEqual(plan.changes[0], {
+    path: ".gitignore",
+    integration: "stryker",
+    type: "update",
+    lines: ["new/"],
+    skippedLines: stryker.lines.map((line) => ({ line })),
+  });
+});
+
+test("a recorded block that would become empty is dropped with its record", () => {
+  const moved = `.stryker-tmp/\nreports/mutation/\n`;
+  const skippedLines = [{ line: ".stryker-tmp/" }, { line: "reports/mutation/" }];
+  const emptied = planGitignoreBlocks({
+    contents: `${moved}# calavera:stryker:start\n# calavera:stryker:end\nafter/\n`,
+    declared: [stryker],
+    records: [stryker],
+  });
+  assert.equal(emptied.contents, `${moved}after/\n`);
+  assert.equal(emptied.type, "update");
+  assert.deepEqual(emptied.records, []);
+  assert.deepEqual(emptied.changes, [
+    {
+      path: ".gitignore",
+      integration: "stryker",
+      type: "update",
+      lines: [],
+      removedLines: [],
+      skippedLines,
+    },
+  ]);
+
+  // An unedited block whose lines a newer catalog replaces with ones the file holds already.
+  const previous = { integration: "stryker", lines: ["old/"] };
+  const replaced = planGitignoreBlocks({
+    contents: `${moved}# calavera:stryker:start\nold/\n# calavera:stryker:end\n`,
+    declared: [stryker],
+    records: [previous],
+  });
+  assert.equal(replaced.contents, moved);
+  assert.deepEqual(replaced.records, []);
+  assert.deepEqual(replaced.changes[0]?.removedLines, ["old/"]);
+});
+
+test("a skipped line does not excuse another edit of the block", () => {
+  const cases = [
+    // A line of the person's own in the block.
+    [`reports/mutation/\n# calavera:stryker:start\n.stryker-tmp/\nmine/\n# calavera:stryker:end\n`],
+    // A line that is in neither place.
+    [`# calavera:stryker:start\n.stryker-tmp/\n# calavera:stryker:end\n`],
+    // Only the person's own line is left in the block, and the file holds every other line.
+    [`${stryker.lines.join("\n")}\n# calavera:stryker:start\nmine/\n# calavera:stryker:end\n`],
+  ];
+  for (const [contents] of cases) {
+    assert.throws(
+      () => planGitignoreBlocks({ contents, declared: [stryker], records: [stryker] }),
+      /the Calavera block for stryker was edited since Calavera wrote it/,
+      contents,
+    );
+  }
+  // Calavera never writes an empty block, so without a record it cannot say whose it is.
+  assert.throws(
+    () =>
+      planGitignoreBlocks({
+        contents: `${stryker.lines.join("\n")}\n# calavera:stryker:start\n# calavera:stryker:end\n`,
+        declared: [stryker],
+        records: [],
+      }),
+    /Calavera has no record of writing it[\s\S]*Calavera would write no block, because the file already holds its lines/,
+  );
+});
+
+test("a skipped line names the later line that negates the same pattern, and no other", () => {
+  const negation = (/** @type {string} */ contents) =>
+    planGitignoreBlocks({ contents, declared: [stryker], records: [] }).changes[0]?.skippedLines;
+
+  for (const later of [
+    "!reports/mutation/",
+    "!reports/mutation",
+    "!/reports/mutation",
+    "!/reports/mutation/",
+  ]) {
+    for (const eol of ["\n", "\r\n"]) {
+      assert.deepEqual(
+        negation(["reports/mutation/", "other/", later, ""].join(eol)),
+        [{ line: "reports/mutation/", negatedBy: later }],
+        later,
+      );
+    }
+  }
+  for (const contents of [
+    "!reports/mutation/\nreports/mutation/\n",
+    "reports/mutation/\n!reports/\n",
+    "reports/mutation/\n!reports/mutation/keep\n",
+    // The last of two equal lines decides, and the negation comes before it.
+    "reports/mutation/\n!reports/mutation/\nreports/mutation/\n",
+  ]) {
+    assert.deepEqual(negation(contents), [{ line: "reports/mutation/" }], contents);
+  }
+});
+
 test("ignoreLineProblem refuses empty lines, line breaks, and Calavera markers", () => {
   assert.equal(ignoreLineProblem(".stryker-tmp/"), undefined);
   assert.equal(ignoreLineProblem("!.env.schema"), undefined);
@@ -956,4 +1190,63 @@ test("an integration's html-validate lines keep the managed lint:html script fro
 
   const withLines = await lintReportProject(["html-validate", "ignore-fixture"]);
   assert.equal(withLines.code, 0, withLines.output);
+});
+
+test("apply skips the lines the person's .gitignore holds, records only its block, and then reports no drift", async () => {
+  const [first, ...rest] = fixture.ignore.gitignore;
+  assert.ok(first !== undefined);
+  await inProject(`${own}${fixture.ignore.gitignore.join("\n")}\n`, async () => {
+    const recipe = recipeWith(["ignore-fixture"]);
+    const before = await readFile(".gitignore", "utf8");
+    const skippedLines = fixture.ignore.gitignore.map((line) => ({ line }));
+
+    for (const dryRun of [true, false, true]) {
+      const result = await applyRecipeObject(recipe, { ...applyOptions, dryRun });
+      assert.deepEqual(result.ignoreChanges, [
+        {
+          path: ".gitignore",
+          integration: "ignore-fixture",
+          type: "unchanged",
+          lines: [],
+          skippedLines,
+        },
+      ]);
+      assert.equal(result.changes.find(({ path }) => path === ".gitignore")?.type, "unchanged");
+      assert.equal(await readFile(".gitignore", "utf8"), before);
+    }
+    const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+    assert.deepEqual(state.gitignoreBlocks, []);
+
+    // Without the integration, apply leaves the person's lines alone.
+    const removed = await applyRecipeObject(recipeWith([]), applyOptions);
+    assert.deepEqual(removed.ignoreChanges, []);
+    assert.equal(await readFile(".gitignore", "utf8"), before);
+
+    // With one line of the person's gone, the block gets that line alone.
+    await writeFile(".gitignore", `${own}${[...rest, ""].join("\n")}`);
+    await applyRecipeObject(recipe, applyOptions);
+    assert.equal(
+      await readFile(".gitignore", "utf8"),
+      `${own}${[...rest, ""].join("\n")}# calavera:ignore-fixture:start\n${first}\n# calavera:ignore-fixture:end\n`,
+    );
+  });
+});
+
+test("the last line with the same pattern decides whether a skipped line is negated", () => {
+  const line = "reports/mutation/";
+  /** @param {string} contents */
+  const skipped = (contents) =>
+    planGitignoreBlocks({
+      contents,
+      declared: [{ integration: "stryker", lines: [line] }],
+      records: [],
+    }).changes[0]?.skippedLines;
+  assert.deepEqual(skipped(`${line}\n!${line}\n/${line}\n`), [{ line }]);
+  assert.deepEqual(skipped(`${line}\n!${line}\n${line}\n`), [{ line }]);
+  assert.deepEqual(skipped(`${line}\n!/${line}\n!${line}\n`), [{ line, negatedBy: `!${line}` }]);
+  // Git also reads the lines of another block, whether Calavera still knows it or not.
+  assert.deepEqual(
+    skipped(`${line}\r\n# calavera:legacy:start\r\n!${line}\r\n# calavera:legacy:end\r\n`),
+    [{ line, negatedBy: `!${line}` }],
+  );
 });

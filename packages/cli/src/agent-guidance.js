@@ -10,6 +10,7 @@ import {
   AGENT_BOOTSTRAP_MCP_FILE,
   AGENT_BOOTSTRAP_SECTION_END,
   AGENT_BOOTSTRAP_SECTION_START,
+  GENERATED_FILE_NOTICE,
 } from "./agent-bootstrap-files.js";
 import { projectLocalCommandCatalog } from "./project-local-commands.js";
 import {
@@ -66,10 +67,12 @@ MCP setup notes live in \`${AGENT_BOOTSTRAP_MCP_FILE}\`.
 }
 
 /** The text of `CALAVERA.md`. */
-// A blank line separates the marker from the guidance, because Markdown formatters such as Oxfmt
-// add one between an HTML comment and the heading that follows it (#669).
+// The marker stays the first line, because `eject` recognizes the file by it. A blank line separates
+// the comments from the guidance, because Markdown formatters such as Oxfmt add one between an HTML
+// comment and the heading that follows it (#669).
 export function createAgentBootstrapGuidance() {
   return `${AGENT_BOOTSTRAP_MARKER}
+${GENERATED_FILE_NOTICE}
 
 ${createAgentBootstrapGuidanceBody()}`;
 }
@@ -130,7 +133,9 @@ export function createAgentBootstrapMcpInstructions(packageManager, launchComman
   const shellCommand = formatShellCommand(launchCommand);
   const manualCommandReference = createMcpManualCommandReference(launchCommands);
 
-  return `# Calavera MCP Setup
+  return `${GENERATED_FILE_NOTICE}
+
+# Calavera MCP Setup
 
 Calavera can configure MCP automatically during \`--init\` for one project-local
 agent harness. It never writes global/user MCP config. If you skipped

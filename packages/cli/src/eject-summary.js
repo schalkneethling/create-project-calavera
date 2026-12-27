@@ -1,8 +1,8 @@
 // @ts-check
 // The human-readable summary of `eject --dry-run`, the list `eject` shows before it asks for
-// approval, and what `eject` reports when it is done (#678, ADR-0017 Decisions 4, 5, and 8). It
-// follows the layout `clean` uses (#331): a headline, then labeled groups, with each item listed
-// once. An item's details sit under it: why it is edited or unknown, what the change does besides
+// approval, and what `eject` reports when it is done (#678, ADR-0017 Decisions 4 and 8; ADR-0033,
+// Decision 4). It follows the layout `clean` uses (#331): a headline, then labeled groups, with each
+// item listed once. A workspace gets the groups once for each folder, named in each heading. An item's details sit under it: why it is edited or unknown, what the change does besides
 // removing Calavera's text, and, for an edit, the exact lines it removes and the text the file
 // holds afterward. Quoted values are the exact text, as `clean` and apply quote a script's command.
 // The `--json` result carries the same items without these lines.
@@ -14,6 +14,7 @@ import { quoteScriptValue } from "./utils/text.js";
 
 /**
  * @typedef {import("./index.js").EjectResult} EjectResult
+ * @typedef {import("./index.js").EjectFolderResult} EjectFolderResult
  * @typedef {import("./index.js").EjectResultItem} EjectResultItem
  * @typedef {import("./summary-lines.js").SummaryLine} SummaryLine
  */
@@ -30,26 +31,52 @@ const TEXT = `${DETAIL}  `;
 export function ejectSummaryLines(result) {
   /** @type {SummaryLine[]} */
   const lines = [info(result.message)];
+  const several = result.folders.length > 1;
+  for (const folder of result.folders)
+    pushFolder(lines, folder, several || folder.directory !== ".");
+  pushGroup(
+    lines,
+    "Elsewhere in the workspace",
+    result.elsewhere.map(({ directory, reason, paths }) =>
+      info(
+        `${ITEM}${directory} also holds Calavera's footprint: ${paths.map((path) => posix.join(directory, path)).join(", ")}. eject leaves it, because ${reason}. Run eject there too if you want Calavera gone from it.`,
+      ),
+    ),
+  );
+  return lines;
+}
+
+/**
+ * Adds the groups of one folder of the project. With `named`, each heading names the folder, because
+ * the same path can be in several of them.
+ *
+ * @param {SummaryLine[]} lines
+ * @param {EjectFolderResult} folder
+ * @param {boolean} named
+ */
+function pushFolder(lines, folder, named) {
+  const where = named
+    ? ` in ${folder.directory === "." ? "the workspace root" : folder.directory}`
+    : "";
   /** @param {EjectResultItem["outcome"]} outcome */
-  const withOutcome = (outcome) => result.items.filter((item) => item.outcome === outcome);
+  const withOutcome = (outcome) => folder.items.filter((item) => item.outcome === outcome);
   // A report about a path that is also an item, such as a hand-merged marker in an AGENTS.md whose
   // section eject removes, goes under that item, so each path is printed once.
-  const itemPaths = new Set(result.items.map(({ path }) => path));
+  const itemPaths = new Set(folder.items.map(({ path }) => path));
   /** @param {EjectResultItem} item */
   const reportsFor = (item) =>
-    result.reported.filter(({ path }) => path === item.path).map(({ reason }) => reason);
+    folder.reported.filter(({ path }) => path === item.path).map(({ reason }) => reason);
   /** @param {EjectResultItem} item */
   const itemLines = (item) => ownItemLines(item, reportsFor(item));
   /** @param {EjectResultItem} item */
   const samePathReports = (item) =>
     reportsFor(item).map((reason) => info(`${DETAIL}${withoutOwnPath(reason, item.path)}`));
 
-  pushGroup(lines, "Would remove", withOutcome("planned").flatMap(itemLines));
-  pushGroup(lines, "Removed", withOutcome("removed").flatMap(itemLines));
-  pushGroup(lines, "Left for an interactive run", withOutcome("left").flatMap(itemLines));
+  pushGroup(lines, `Would remove${where}`, withOutcome("planned").flatMap(itemLines));
+  pushGroup(lines, `Removed${where}`, withOutcome("removed").flatMap(itemLines));
   pushGroup(
     lines,
-    "Failed",
+    `Failed${where}`,
     withOutcome("failed").flatMap((item) => [
       info(`${ITEM}${item.path}: ${withoutOwnPath(item.error ?? "", item.path)}`),
       ...samePathReports(item),
@@ -58,7 +85,7 @@ export function ejectSummaryLines(result) {
   );
   pushGroup(
     lines,
-    "Skipped",
+    `Skipped${where}`,
     withOutcome("skipped").flatMap((item) => [
       info(`${ITEM}${item.path}: ${withoutOwnPath(item.error ?? "", item.path)}`),
       ...samePathReports(item),
@@ -66,50 +93,31 @@ export function ejectSummaryLines(result) {
   );
   pushGroup(
     lines,
-    "Kept",
-    result.kept.map((path) =>
+    `Kept${where}`,
+    folder.kept.map((path) =>
       info(`${ITEM}${path}: eject does not name it, so it keeps it and the folder that holds it.`),
     ),
   );
   pushGroup(
     lines,
-    "Left for you",
-    reportedLines(result.reported.filter(({ path }) => !itemPaths.has(path))),
+    `Left for you${where}`,
+    reportedLines(folder.reported.filter(({ path }) => !itemPaths.has(path))),
   );
-  pushGroup(lines, "Left in package.json", packageJsonLines(result.packageJson));
-  pushGroup(
-    lines,
-    "Elsewhere in the workspace",
-    result.elsewhere.map(({ directory, paths }) =>
-      info(
-        `${ITEM}${directory} also holds Calavera's footprint: ${paths.map((path) => posix.join(directory, path)).join(", ")}. Run eject there too if you want Calavera gone from it.`,
-      ),
-    ),
-  );
-  return lines;
+  pushGroup(lines, `Left in package.json${where}`, packageJsonLines(folder.packageJson));
 }
 
 /**
- * What an item's check found, in words, and whether `--yes` leaves it.
+ * What an item's check found, in words.
  *
  * @param {EjectResultItem} item
  */
-function editsLabel({ kind, edits, matchesRecords, outcome, keptRecord }) {
-  const found =
-    edits === "not-checked"
-      ? kind === "state" || kind === "lock"
-        ? "Calavera's own record"
-        : "Calavera's own files"
-      : edits === "cannot-detect"
-        ? "edits cannot be detected"
-        : edits;
-  // A record --yes keeps needs no approval of its own, so it says why it stays. Only an item that
-  // --yes plans to leave, or left, is a kept record. Only a list that comes before the removal says
-  // what --yes would do; a run that is done says what it did under its own heading.
-  if (keptRecord) {
-    return `${found}; --yes keeps it while an item it leaves needs it`;
-  }
-  return outcome === "planned" && !matchesRecords ? `${found}; --yes leaves it` : found;
+function editsLabel({ kind, edits }) {
+  if (edits === "cannot-detect") return "edits cannot be detected";
+  if (edits !== "not-checked") return edits;
+  if (kind === "state" || kind === "lock") return "Calavera's own record";
+  return kind === "empty-folder"
+    ? "an empty folder"
+    : "Calavera's own files; edits cannot be detected";
 }
 
 /**
@@ -163,7 +171,7 @@ const quoted = (line) => info(`${TEXT}${quoteScriptValue(line)}`);
 /**
  * Each reported path once, with every reason `eject` reports for it under it.
  *
- * @param {EjectResult["reported"]} reported
+ * @param {EjectFolderResult["reported"]} reported
  * @returns {SummaryLine[]}
  */
 function reportedLines(reported) {
@@ -179,7 +187,7 @@ function reportedLines(reported) {
 }
 
 /**
- * @param {EjectResult["packageJson"]} packageJson
+ * @param {EjectFolderResult["packageJson"]} packageJson
  * @returns {SummaryLine[]}
  */
 function packageJsonLines({ scripts, devDependency, problem }) {

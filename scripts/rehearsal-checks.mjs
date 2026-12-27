@@ -1726,30 +1726,32 @@ const driftChecks = [
 // Section 0 item 6: eject on the --init project (#678, #1074, ADR-0017).
 
 /**
- * The kinds of item that `--yes` leaves for an interactive approval in a project nobody edited:
- * the recipe and the extracted package folders, which have no check (ADR-0017, Consequences).
+ * The one folder an eject of the rehearsal project reports, which is no workspace (ADR-0033,
+ * Decision 9), or an empty one when there was nothing to report.
+ *
+ * @param {{ folders?: Array<EjectFolder> }} report
+ * @returns {EjectFolder}
+ *
+ * @typedef {{ directory: string, items: Array<{ kind: string, path: string, action?: string, outcome?: string, contents?: string }>, reported: Array<{ path: string }>, kept: string[] }} EjectFolder
  */
-const KINDS_YES_LEAVES = new Set(["recipe", "package-folder"]);
+function ejectFolder({ folders = [] }) {
+  const [folder = { directory: ".", items: [], reported: [], kept: [] }, ...others] = folders;
+  if (others.length > 0) {
+    throw new CheckFailure({
+      expected: "eject to report one folder, because the project is no workspace",
+      actual: `it reports ${folders.map(({ directory }) => directory).join(", ")}`,
+    });
+  }
+  return folder;
+}
 
 /**
- * The paths that may remain after `eject --yes`, read from the dry run's JSON: what ADR-0017's
- * Consequences keep, which is the recipe, the package folders, the records `--yes` keeps while one
- * of those needs it (`keptRecord`), and the footprint text eject keeps and reports. The rehearsal
- * project has no MCP harness (`--mcp-harness skip`) and nobody edits it, so any other item `--yes`
- * leaves, such as an MCP entry whose rewrite carries a note (Decision 5), fails the check.
+ * The paths that may remain after `eject --yes`: only the footprint text that eject keeps and
+ * reports, because `--yes` removes everything the dry run lists (ADR-0033, Decision 1).
  *
- * @param {{ items?: Array<{ kind: string, path: string, matchesRecords: boolean, keptRecord?: true }>, reported?: Array<{ path: string }> }} report
+ * @param {EjectFolder} folder
  */
-function pathsYesMayLeave(report) {
-  return [
-    ...(report.items ?? [])
-      .filter(
-        (item) => item.keptRecord || (!item.matchesRecords && KINDS_YES_LEAVES.has(item.kind)),
-      )
-      .map(({ path }) => path),
-    ...(report.reported ?? []).map(({ path }) => path),
-  ];
-}
+const pathsYesMayLeave = ({ reported }) => reported.map(({ path }) => path);
 
 /**
  * The candidate's own footprint list (ADR-0017 Decision 2), from the `eject.js` it ships, so the
@@ -1813,18 +1815,16 @@ function flowEject(context) {
  * item's `path` or lie under one. A removed folder counts as planned when it held at least one
  * file and every file it held was planned, because eject removes a Calavera folder that its last
  * item leaves empty. An empty removed folder counts only inside Calavera's own folders. Each edit
- * `--yes` makes must leave exactly the `contents` the dry run showed. Every item `--yes` leaves
- * for an interactive run (`keptRecord`, or not `matchesRecords`), such as the recipe, the lock,
- * and the package folders, must stay as it was, down to each file below it. An MCP entry's
- * `contents` stay out of the JSON (ADR-0017, Amendment 3), so only the path rule covers it.
+ * `--yes` makes must leave exactly the `contents` the dry run showed. The `contents` of an MCP entry
+ * and of a hook script stay out of the JSON (ADR-0017, Amendment 3), so only the path rule covers
+ * them.
  *
  * @param {string} project
- * @param {{ items?: Array<{ kind: string, path: string, action?: string, matchesRecords: boolean, keptRecord?: true, contents?: string }> }} report
+ * @param {EjectFolder} folder
  * @param {Record<string, string>} before The snapshot after the dry run.
  * @param {Record<string, string>} after The snapshot after `--yes`.
  */
-async function unplannedEjectChanges(project, report, before, after) {
-  const items = report.items ?? [];
+async function unplannedEjectChanges(project, { items }, before, after) {
   /** @param {string} key A snapshot key: an absolute path, with a trailing `/` for a folder. */
   const pathOf = (key) => relative(project, key);
   /** @param {string} path @param {string} itemPath */
@@ -1855,13 +1855,7 @@ async function unplannedEjectChanges(project, report, before, after) {
       return `${path} (${change})`;
     });
   for (const item of items) {
-    if (item.keptRecord || !item.matchesRecords) {
-      for (const key of changed.filter((entry) => atOrUnder(pathOf(entry), item.path))) {
-        const { path, change } = describe(key);
-        const left = pathOf(key) === item.path ? "it" : item.path;
-        problems.push(`${path} (${change}, although --yes leaves ${left})`);
-      }
-    } else if (item.action === "edit" && item.kind !== "mcp-entry") {
+    if (item.action === "edit" && item.contents !== undefined) {
       const text = await readFile(join(project, item.path), "utf8").catch(() => undefined);
       if (text !== item.contents) problems.push(`${item.path} (not the text the dry run planned)`);
     }
@@ -1892,7 +1886,7 @@ const ejectChecks = [
   },
   {
     id: "eject-yes-footprint",
-    name: "eject --yes prints every item once, under headings, and leaves only the footprint ADR-0017 keeps and reports",
+    name: "eject --yes prints every item once, under headings, and leaves only the footprint it keeps and reports",
     issues: ["#678", "#1074"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
@@ -1900,19 +1894,20 @@ const ejectChecks = [
       const report = await ejectPlan(context);
       assertExitZero(yes);
       assertListing(yes, namedItems(report));
-      const allowed = pathsYesMayLeave(report);
+      const folder = ejectFolder(report);
+      const allowed = pathsYesMayLeave(folder);
       const left = (await remainingFootprint(context, project)).filter(
         (path) => !allowed.some((keep) => path === keep || path.startsWith(`${keep}/`)),
       );
       if (left.length > 0) {
         throw new CheckFailure({
-          expected: `only the footprint ADR-0017 keeps after --yes: ${allowed.join(", ") || "nothing"}`,
+          expected: `only the footprint eject keeps and reports after --yes: ${allowed.join(", ") || "nothing"}`,
           actual: `still in the project:\n${left.join("\n")}`,
           command: yes.display,
         });
       }
       const { afterDryRun, afterYes } = await flowEject(context);
-      const unplanned = await unplannedEjectChanges(project, report, afterDryRun, afterYes);
+      const unplanned = await unplannedEjectChanges(project, folder, afterDryRun, afterYes);
       if (unplanned.length > 0) {
         const outside = unplanned.filter((line) => /\((removed|added|changed)\)$/.test(line));
         const edits = unplanned.filter((line) => !outside.includes(line));
@@ -1928,10 +1923,10 @@ const ejectChecks = [
       }
       // A file eject does not name in .calavera/ or .agents/calavera/ is one Calavera wrote but
       // eject does not know, so the footprint list in ADR-0017 Decision 2 is behind.
-      if ((report.kept ?? []).length > 0) {
+      if (folder.kept.length > 0) {
         throw new CheckFailure({
           expected: "eject to name every file in Calavera's folders that a fresh project holds",
-          actual: `eject keeps files it does not name: ${report.kept.join(", ")}`,
+          actual: `eject keeps files it does not name: ${folder.kept.join(", ")}`,
           command: (await flowEject(context)).json.display,
         });
       }
@@ -1962,46 +1957,27 @@ const ejectChecks = [
     },
   },
   {
-    // ADR-0017's Consequences: a second run reports nothing to do once only reported items
-    // remain. `--yes` leaves the recipe and the package folders for an interactive approval,
-    // which the rehearsal cannot give, so a second `--yes` may still list those, and only those.
+    // ADR-0033: `eject --yes` removes everything it lists, so a second run has nothing to do.
     id: "eject-second-run",
-    name: "A second eject --yes removes nothing and lists only what the first run left for an interactive approval",
+    name: "A second eject --yes finds nothing to remove",
     issues: ["#678", "#1074"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
       const { project, yes } = await flowEject(context);
       assertExitZero(yes);
-      const report = await ejectPlan(context);
       const second = await context.run(context.calavera.bin, ["eject", "--yes", "--json"], {
         cwd: project,
       });
       assertExitZero(second);
       const result = parseJson(second);
-      const expected = new Set(
-        (report.items ?? [])
-          .filter(
-            (/** @type {{ matchesRecords: boolean, keptRecord?: true }} */ item) =>
-              item.keptRecord || !item.matchesRecords,
-          )
-          .map((/** @type {{ path: string }} */ { path }) => path),
-      );
-      // nothing-to-do counts only when the first run left nothing: otherwise --yes removed items
-      // ADR-0017 Decision 5 says it must leave, and each one shows below as "not listed".
-      /** @type {Array<{ path: string, outcome: string }>} */
-      const items = result.items ?? [];
-      const problems = [
-        ...items
-          .filter(({ path, outcome }) => outcome !== "left" || !expected.has(path))
-          .map(({ path, outcome }) => `${path} (${outcome})`),
-        ...[...expected]
-          .filter((path) => !items.some((item) => item.path === path))
-          .map((path) => `${path} (not listed)`),
-      ];
-      if (problems.length > 0) {
+      const { items } = ejectFolder(result);
+      if (result.status !== "nothing-to-do" || items.length > 0) {
         throw new CheckFailure({
-          expected: `a second eject to have nothing to remove, and to list only what the first left: ${[...expected].join(", ") || "nothing"}`,
-          actual: `status ${result.status}:\n${problems.join("\n")}`,
+          expected: "a second eject to have nothing to do",
+          actual: [
+            `status ${result.status}`,
+            ...items.map(({ path, outcome }) => `${path} (${outcome})`),
+          ].join("\n"),
           command: second.display,
         });
       }

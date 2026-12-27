@@ -24,7 +24,8 @@ import { hashArtifactPayload } from "@schalkneethling/calavera-artifact-core/reg
 
 import { hashAiInstall } from "../src/ai/artifacts.js";
 import { APPLY_PLAN_PATH } from "../src/apply-plan.js";
-import { executeEject, planEject, STEP_ORDER } from "../src/eject.js";
+import { STEP_ORDER } from "../src/eject.js";
+import { executeEject, planEject, onlyFolder } from "./eject-one-folder.mjs";
 import { ejectSummaryLines } from "../src/eject-summary.js";
 import { agentBootstrapTexts, ejectProject, parseArgs } from "../src/index.js";
 import { deriveProjectPhase } from "../src/project-phase.js";
@@ -37,6 +38,10 @@ const SKILL = ".agents/skills/calavera";
 // Where a release before #1599 wrote the apply plan.
 const EARLIER_PLAN = ".calavera/apply-plan.json";
 const PACKAGE_ID = "skill-project-goal";
+const HOOK = ".vite-hooks/pre-commit";
+const LOCK_LEFTOVER =
+  ".calavera/artifact-transaction.lock.4242.00000000-0000-4000-8000-000000000000.tmp";
+const EMPTY_FOLDER = ".calavera/packages/skill-empty";
 const PACKAGE_ROOT = `.calavera/packages/${PACKAGE_ID}/0.1.0`;
 const CACHE_BLOCK =
   "# calavera:artifact-cache:start\n.calavera/cache/\n# calavera:artifact-cache:end\n";
@@ -105,6 +110,9 @@ async function writeFootprint({ records, section = false }) {
     json({ mcpServers: { other: OTHER_SERVER, calavera: guidance.mcpLaunchCommands[0] } }),
   );
   await write(".coderabbit.yaml", CODE_RABBIT);
+  await write(HOOK, "vp check\n# calavera:guard:start\nnode guard.mjs\n# calavera:guard:end\n");
+  await write(LOCK_LEFTOVER, "");
+  await mkdir(EMPTY_FOLDER, { recursive: true });
   if (records.includes(RECIPE)) await write(RECIPE, '{ "profile": "minimal" }\n');
   if (records.includes(LOCK)) {
     await write(
@@ -172,14 +180,16 @@ const phase = async () => (await deriveProjectPhase({ config: RECIPE })).phase;
  */
 async function whileRefusing(t, path, callback) {
   const refused = resolve(path);
-  const mocks = /** @type {const} */ (["rm", "rename", "writeFile"]).map((name) => {
-    const original = /** @type {Function} */ (fsPromises[name]);
-    return t.mock.method(fsPromises, name, (/** @type {any[]} */ ...args) =>
-      resolve(String(args[0])) === refused
-        ? Promise.reject(Object.assign(new Error(`EACCES: refused, ${name}`), { code: "EACCES" }))
-        : original(...args),
-    );
-  });
+  const mocks = /** @type {const} */ (["rm", "unlink", "rmdir", "rename", "writeFile"]).map(
+    (name) => {
+      const original = /** @type {Function} */ (fsPromises[name]);
+      return t.mock.method(fsPromises, name, (/** @type {any[]} */ ...args) =>
+        resolve(String(args[0])) === refused
+          ? Promise.reject(Object.assign(new Error(`EACCES: refused, ${name}`), { code: "EACCES" }))
+          : original(...args),
+      );
+    },
+  );
   syncBuiltinESMExports();
   try {
     return await callback();
@@ -200,7 +210,7 @@ async function whileRefusing(t, path, callback) {
 async function whileKeepingTemporaryFolder(t, callback) {
   const original = fsPromises.rmdir;
   const mocked = t.mock.method(fsPromises, "rmdir", (/** @type {any[]} */ ...args) =>
-    args[0] === ".calavera/tmp"
+    resolve(args[0]) === resolve(".calavera/tmp")
       ? Promise.reject(Object.assign(new Error("EPERM: refused, rmdir"), { code: "EPERM" }))
       : original(args[0]),
   );
@@ -221,6 +231,7 @@ async function assertSecondRunFinishes() {
   assert.equal(await exists(RECIPE), false);
   assert.equal((await eject(["--dry-run"])).status, "nothing-to-do");
   assert.equal(await readFile(".gitignore", "utf8"), "node_modules/\n");
+  assert.equal(await readFile(HOOK, "utf8"), "vp check\nnode guard.mjs\n");
   assert.equal(await phase(), "unmanaged");
 }
 
@@ -236,7 +247,10 @@ const KINDS = {
   "apply-plan": { path: APPLY_PLAN_PATH },
   "earlier apply-plan": { path: EARLIER_PLAN, kind: "apply-plan" },
   "base-skill": { path: SKILL },
-  "artifact-cache-block": { path: ".gitignore" },
+  gitignore: { path: ".gitignore" },
+  "hook-script": { path: HOOK },
+  "transaction-lock": { path: LOCK_LEFTOVER },
+  "empty-folder": { path: EMPTY_FOLDER },
   "package-folder": { path: PACKAGE_ROOT, dependent: [LOCK] },
   "guidance-file": { path: "AGENTS.md" },
   "guidance-section": { path: "AGENTS.md", section: true },
@@ -256,11 +270,14 @@ test("the cases cover every kind of item eject removes", async () => {
   for (const section of [false, true]) {
     await inProject(async () => {
       await writeFootprint({ records: [STATE, LOCK, RECIPE], section });
-      for (const { kind } of (await eject(["--dry-run"])).items) kinds.add(kind);
+      for (const { kind } of onlyFolder(await eject(["--dry-run"])).items) kinds.add(kind);
     });
   }
-  // STEP_ORDER names every kind the type allows, so a new kind fails here until it has a case.
-  const all = Object.keys(STEP_ORDER).sort();
+  // STEP_ORDER names every kind the type allows, so a new kind fails here until it has a case. A
+  // linked .calavera takes the place of everything in it, so it has a test of its own.
+  const all = Object.keys(STEP_ORDER)
+    .filter((kind) => kind !== "calavera-link")
+    .sort();
   assert.deepEqual([...kinds].sort(), all);
   const cases = Object.entries(KINDS).map(([name, { kind = name }]) => kind);
   assert.deepEqual([...new Set([...cases, "lock", "recipe", "state"])].sort(), all);
@@ -300,9 +317,14 @@ for (const records of RECORDS) {
         assert.equal(result.status, "failed");
         /** @param {string} outcome */
         const pathsWith = (outcome) =>
-          result.items.filter((item) => item.outcome === outcome).map((item) => item.path);
+          onlyFolder(result)
+            .items.filter((item) => item.outcome === outcome)
+            .map((item) => item.path);
         assert.deepEqual(pathsWith("failed"), [path]);
-        assert.equal(result.items.find((item) => item.outcome === "failed")?.kind, kind);
+        assert.equal(
+          onlyFolder(result).items.find((item) => item.outcome === "failed")?.kind,
+          kind,
+        );
         assert.deepEqual(
           pathsWith("skipped").sort(),
           [
@@ -315,7 +337,7 @@ for (const records of RECORDS) {
         assert.equal(await exists(last), true, `${last} stays`);
         // Only the lock depends on a package folder; any other record stays as the last record.
         assert.match(
-          result.items.find((item) => item.path === last)?.error ?? "",
+          onlyFolder(result).items.find((item) => item.path === last)?.error ?? "",
           last === LOCK && kind === "package-folder"
             ? /because removing the package-folder item it depends on failed/
             : /because another item could not be removed/,
@@ -341,24 +363,24 @@ for (const records of RECORDS) {
         if (!listed) await rm(".calavera/tmp", { recursive: true });
         const result = await whileKeepingTemporaryFolder(t, () => ejectApproved());
         assert.equal(result.status, "failed");
-        const kept = result.items.filter(({ outcome }) => outcome !== "removed");
+        const kept = onlyFolder(result).items.filter(({ outcome }) => outcome !== "removed");
         assert.deepEqual(
           kept.map(({ path, outcome }) => `${path} ${outcome}`).sort(),
           [".calavera/tmp failed", `${last} skipped`].sort(),
         );
-        const removed = result.items.length - kept.length;
+        const removed = onlyFolder(result).items.length - kept.length;
         assert.match(
           result.message,
           new RegExp(`^Removed ${removed} items\\. 2 items could not be removed`),
         );
-        const { error, ...folder } = result.items.find((i) => i.path === ".calavera/tmp") ?? {};
+        const { error, ...folder } =
+          onlyFolder(result).items.find((i) => i.path === ".calavera/tmp") ?? {};
         assert.match(error ?? "", /EPERM/);
         assert.deepEqual(folder, {
           kind: "transient",
           path: ".calavera/tmp",
           action: "delete",
           edits: "not-checked",
-          matchesRecords: true,
           outcome: "failed",
         });
         assert.equal(await exists(last), true);
@@ -406,7 +428,7 @@ for (const { records, path, last } of [
       assert.equal(result.status, "failed");
       assert.equal(await exists(path), true);
       assert.equal(await exists(last), true);
-      const kept = result.items.filter(({ outcome }) => outcome !== "removed");
+      const kept = onlyFolder(result).items.filter(({ outcome }) => outcome !== "removed");
       assert.deepEqual(kept.map((item) => item.path).sort(), [...new Set([path, last])].sort());
       await assertSecondRunFinishes();
     });
@@ -418,8 +440,8 @@ test("the last record says why it stays, and the summary prints it", async (t) =
     await writeFootprint({ records: [STATE, LOCK, RECIPE] });
     const result = await whileRefusing(t, "AGENTS.md", () => ejectApproved());
     const reason =
-      "Kept, because another item could not be removed, and the next eject needs a record of what is left. Run eject again once that is fixed.";
-    assert.equal(result.items.find(({ kind }) => kind === "state")?.error, reason);
+      "Kept as the record of what is left, because another item could not be removed. Run eject again once that is fixed.";
+    assert.equal(onlyFolder(result).items.find(({ kind }) => kind === "state")?.error, reason);
     assert.match(
       result.message,
       /\. 2 items could not be removed; each one says why below\. Fix the cause, then run eject again\.$/,
@@ -431,7 +453,7 @@ test("the last record says why it stays, and the summary prints it", async (t) =
   });
 });
 
-test("the last record stays in a --yes run too, whether or not --yes leaves an item", async (t) => {
+test("the last record stays in a --yes run too", async (t) => {
   for (const records of [
     [STATE, LOCK],
     [STATE, LOCK, RECIPE],
@@ -471,7 +493,7 @@ test("a .gitignore that leads out of the project does not change which record st
     await symlink(target, ".gitignore");
     const result = await whileRefusing(t, "AGENTS.md", () => ejectApproved());
     assert.equal(result.status, "failed");
-    assert.deepEqual(result.reported, []);
+    assert.deepEqual(onlyFolder(result).reported, []);
     assert.equal(await exists(STATE), true);
     await assertSecondRunFinishes();
   });

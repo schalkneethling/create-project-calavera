@@ -11,7 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { listingViolations, namedItems } from "../../../scripts/rehearsal-checks.mjs";
-import { applySummaryLines, ignoreChangeLine } from "../src/apply-summary.js";
+import { applySummaryLines, ignoreChangeLines } from "../src/apply-summary.js";
 import { applyRecipeObject } from "../src/index.js";
 import {
   initApplyDryRunLines,
@@ -878,8 +878,8 @@ test("each ignore file is named once, with each owner's lines under it", () => {
 // names the path in each line, and otherwise uses apply's words for the same change.
 test("the artifacts dry run words each ignore change as apply does, with the path named", () => {
   assert.deepEqual(
-    IGNORE_CHANGES.map((change) =>
-      ignoreChangeLine(/** @type {any} */ (change), true, { namePath: true }),
+    IGNORE_CHANGES.flatMap((change) =>
+      ignoreChangeLines(/** @type {any} */ (change), true, { namePath: true }),
     ),
     [
       'Would replace the stryker block in .gitignore: "a/" with "b/"',
@@ -1665,5 +1665,73 @@ test("the summary names what apply rolled back before anything else", () => {
   assert.doesNotMatch(
     levels(applySummaryLines(emptyResult({ dryRun: false }))).join("\n"),
     /rolled back/,
+  );
+});
+
+// ADR-0033, Decision 6: the dry run and the summary list each skipped line as already there.
+test("a skipped ignore line is listed as already there, with the later line that negates it", () => {
+  const change = {
+    path: ".gitignore",
+    integration: "stryker",
+    type: "update",
+    lines: ["a/"],
+    skippedLines: [{ line: "b/" }, { line: "c/", negatedBy: "!/c" }, { line: "d/" }],
+  };
+  const none = { ...change, type: "unchanged", lines: [], skippedLines: [{ line: "b/" }] };
+  const lines = (
+    /** @type {object} */ value,
+    /** @type {boolean} */ dryRun,
+    /** @type {{ namePath?: boolean }} */ options = {},
+  ) => ignoreChangeLines(/** @type {any} */ (value), dryRun, options);
+
+  assert.deepEqual(lines(change, true), [
+    'Would add the stryker block: "a/"',
+    'Already there, so the stryker block leaves it out: "b/", "d/"',
+    'Already there, so the stryker block leaves it out, but the later line "!/c" negates it: "c/"',
+  ]);
+  assert.deepEqual(lines(none, false), ['Already there, so it needs no stryker block: "b/"']);
+  assert.deepEqual(lines(none, true, { namePath: true }), [
+    'Already in .gitignore, so it needs no stryker block: "b/"',
+  ]);
+  // A dropped block names the lines it held, if any.
+  assert.deepEqual(lines({ ...none, type: "update", removedLines: [] }, true), [
+    "Would remove the empty stryker block",
+    'Already there, so it needs no stryker block: "b/"',
+  ]);
+  assert.deepEqual(lines({ ...none, type: "update", removedLines: ["old/"] }, false), [
+    'Removed the stryker block: "old/"',
+    'Already there, so it needs no stryker block: "b/"',
+  ]);
+});
+
+test("a skipped hook line is listed as already there, and a dropped block is named", () => {
+  const change = {
+    artifact: "skill-code-review",
+    path: ".vite-hooks/pre-commit",
+    kind: "vite-hook",
+    type: "unchanged",
+    skippedLines: [{ line: "run a" }],
+  };
+  const texts = (/** @type {object} */ value) =>
+    applySummaryLines(
+      emptyResult({
+        recipe: { version: 1, integrations: [], ai: [{ id: "skill-code-review" }] },
+        wiringChanges: /** @type {any} */ ([value]),
+      }),
+    ).map(({ text }) => text.trim());
+  const skipped =
+    '.vite-hooks/pre-commit already holds its line outside a Calavera block, so it needs no block: "run a"';
+
+  assert.ok(texts(change).includes(skipped), texts(change).join("\n"));
+  const dropped = texts({ ...change, type: "update", removedBlock: "" });
+  assert.ok(
+    dropped.includes("Would remove its empty block from .vite-hooks/pre-commit"),
+    dropped.join("\n"),
+  );
+  assert.ok(dropped.includes(skipped));
+  assert.ok(
+    texts({ ...change, type: "update", removedBlock: "run b" }).includes(
+      'Would remove its block from .vite-hooks/pre-commit: "run b"',
+    ),
   );
 });

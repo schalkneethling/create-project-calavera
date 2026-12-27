@@ -1034,3 +1034,46 @@ test("Given two deselected skills and a hook link that cannot be followed, clean
     );
   });
 });
+
+// ADR-0033, Decision 6: a hook line outside Calavera's block is the person's, so doctor reads it as
+// present, apply writes no second one, and clean never removes it.
+test("Given a guard line the person moved out of its block, doctor and artifacts doctor report no finding, and neither apply nor clean touches the line", async () => {
+  await inWiredProject(async (registry) => {
+    const own = `vp staged\n${line("pre-push")}\n`;
+    await writeFile(".vite-hooks/pre-push", own);
+
+    assert.deepEqual(
+      (await doctorIssues()).filter(({ message }) => message.includes(id)),
+      [],
+    );
+    for (const action of ["status", "doctor"]) {
+      const { stdout } = spawnSync(process.execPath, [cli, "artifacts", action, "--json"], {
+        encoding: "utf8",
+      });
+      const report = JSON.parse(stdout);
+      assert.equal(report.phase, "applied", stdout);
+    }
+
+    const { result } = await callMcpTool(
+      "apply_recipe",
+      { recipe: guardRecipe(), noInstall: true },
+      registry,
+    );
+    assert.deepEqual(
+      result.wiringChanges.find(({ path }) => path === ".vite-hooks/pre-push")?.skippedLines,
+      [{ line: line("pre-push") }],
+    );
+    assert.equal(await readFile(".vite-hooks/pre-push", "utf8"), own);
+    const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+    assert.deepEqual(Object.keys(state.aiWiring[0].viteHooks), [
+      "pre-commit",
+      "prepare-commit-msg",
+    ]);
+
+    await writeConfig(deselectedRecipe());
+    const cleaned = cleanJson(["--yes"]);
+    assert.equal(await readFile(".vite-hooks/pre-push", "utf8"), own);
+    assert.equal(cleaned.changes.find(({ path }) => path === skillDirectory)?.type, "skip");
+    assert.equal(await exists(script), true);
+  });
+});
