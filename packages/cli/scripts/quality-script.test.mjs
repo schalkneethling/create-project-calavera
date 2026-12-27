@@ -795,11 +795,11 @@ test("a managed project applied before the rename, with one check, still warns t
   await applyAsBeforeTheRename(fixture.root, stylelintRecipe, { lint: "stylelint src" });
 
   await inDirectory(fixture.root, async () => {
-    // ADR-0025, Decision 11: the person's quality is handed back, so apply writes quality and the
+    // ADR-0025, Decision 11: --force replaces the person's quality, so apply writes quality and the
     // sentence about the generated quality script stays true.
     const dryRun = await applyRecipeObject(stylelintRecipe, {
       ...dryRunOptions,
-      reownPackageScripts: ["quality"],
+      force: true,
     });
     const [finding] = dryRun.projectInspection.findings.filter(
       ({ kind }) => kind === "legacy-package-script",
@@ -1098,7 +1098,7 @@ async function applyAsBeforeTheRename(root, recipe, legacy = {}) {
 const renameRecipe = buildRecipe("default", ["stylelint", "knip"], "npm");
 
 // ADR-0025, Decision 11: the person's quality, which runs lint, is kept and named with the reason
-// it fails, and the hand-back writes Calavera's.
+// it fails, and --force writes Calavera's.
 test("a project applied before the rename: the dry run shows lint and lint:fix renamed, apply renames them, and keeps the person's quality, naming that it runs lint (ADR-0025)", async () => {
   await using fixture = await createTemporaryFixture("quality-rename", {
     "package.json": unmanagedManifest,
@@ -1123,7 +1123,7 @@ test("a project applied before the rename: the dry run shows lint and lint:fix r
           kind: "project-owned-package-script",
           script: "quality",
           message:
-            'package.json script quality is "npm run lint && npm run knip", not Calavera\'s "npm run lint:styles && npm run knip", so Calavera keeps it as your own script. It runs "lint", which package.json no longer defines after this apply, so quality fails until you replace it. To replace it with Calavera\'s value, run: npm create project-calavera apply -- --reown-package-script quality',
+            'package.json script quality is "npm run lint && npm run knip", not Calavera\'s "npm run lint:styles && npm run knip", so Calavera keeps it as your own script. It runs "lint", which package.json no longer defines after this apply, so quality fails until you replace it. To replace it with Calavera\'s value, run: `npm create project-calavera apply -- --dry-run --force`. It lists everything `--force` would replace, not only this script.',
         },
       ],
     );
@@ -1152,7 +1152,7 @@ test("a project applied before the rename: the dry run shows lint and lint:fix r
     assert.equal(packageChange(secondDryRun.changes).type, "unchanged");
     assert.equal(packageChange(secondDryRun.changes).renamedScripts, undefined);
 
-    await applyRecipeObject(renameRecipe, { ...applyOptions, reownPackageScripts: ["quality"] });
+    await applyRecipeObject(renameRecipe, { ...applyOptions, force: true });
     assert.equal(
       JSON.parse(await readFile("package.json", "utf8")).scripts.quality,
       "npm run lint:styles && npm run knip",
@@ -1160,7 +1160,7 @@ test("a project applied before the rename: the dry run shows lint and lint:fix r
   });
 });
 
-// ADR-0025, Decision 11: without the hand-back, apply keeps quality, which still runs the person's
+// ADR-0025, Decision 11: without --force, apply keeps quality, which still runs the person's
 // lint, so neither finding says that lint left quality or that quality fails.
 test("a project applied before the rename whose lint the user changed keeps it and warns that it left quality", async () => {
   await using fixture = await createTemporaryFixture("quality-rename-edited", {
@@ -1191,7 +1191,7 @@ test("a project applied before the rename whose lint the user changed keeps it a
         .filter(({ kind }) => kind === "project-owned-package-script")
         .map(({ message }) => message),
       [
-        'package.json script quality is "npm run lint && npm run knip", not Calavera\'s "npm run lint:styles && npm run knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: npm create project-calavera apply -- --reown-package-script quality',
+        'package.json script quality is "npm run lint && npm run knip", not Calavera\'s "npm run lint:styles && npm run knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: `npm create project-calavera apply -- --dry-run --force`. It lists everything `--force` would replace, not only this script.',
       ],
     );
 
@@ -1272,9 +1272,9 @@ test("a rename that would overwrite the user's own lint:styles does not happen, 
   await applyAsBeforeTheRename(fixture.root, renameRecipe, { "lint:styles": "stylelint src" });
 
   await inDirectory(fixture.root, async () => {
-    // ADR-0025, Decision 11: quality is handed back, so the quality clauses stay true.
-    const handBack = { reownPackageScripts: ["quality"] };
-    const dryRun = await applyRecipeObject(renameRecipe, { ...dryRunOptions, ...handBack });
+    // ADR-0025, Decision 11: --force replaces quality, so the quality clauses stay true.
+    const forced = { force: true };
+    const dryRun = await applyRecipeObject(renameRecipe, { ...dryRunOptions, ...forced });
     const change = packageChange(dryRun.changes);
     const findings = dryRun.projectInspection.findings;
 
@@ -1310,7 +1310,7 @@ test("a rename that would overwrite the user's own lint:styles does not happen, 
       false,
     );
 
-    await applyRecipeObject(renameRecipe, { ...applyOptions, ...handBack });
+    await applyRecipeObject(renameRecipe, { ...applyOptions, ...forced });
     const { scripts } = JSON.parse(await readFile("package.json", "utf8"));
 
     assert.equal(scripts.lint, stylelintLint);
@@ -1320,7 +1320,7 @@ test("a rename that would overwrite the user's own lint:styles does not happen, 
   });
 });
 
-test("a blocked rename without the hand-back keeps the person's quality, and no message describes the generated quality (ADR-0025)", async () => {
+test("a blocked rename without --force keeps the person's quality, and no message describes the generated quality (ADR-0025)", async () => {
   await using fixture = await createTemporaryFixture("quality-rename-blocked-kept", {
     "package.json": unmanagedManifest,
   });

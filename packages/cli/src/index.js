@@ -14,7 +14,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   isDeepStrictEqual,
@@ -63,6 +63,7 @@ import {
 import {
   APPLY_PLAN_PATH,
   deleteApplyPlan,
+  isForcePlan,
   oldPlanPaths,
   removeOldPlanFiles,
   lockHash,
@@ -86,7 +87,7 @@ import { integrationCatalog, removedToolchainIntegrations } from "./catalog.js";
 import {
   applySummaryLines,
   formatArtifactRegistry,
-  ignoreChangeLine,
+  ignoreChangeLines,
   VP_RUNNER_NOTE_PREFIX,
 } from "./apply-summary.js";
 import {
@@ -98,13 +99,27 @@ import {
 } from "./clean-summary.js";
 import {
   assertEjectConfig,
-  executeEject,
+  assertSameList,
+  assertUnchanged,
+  checkedRecipePath,
+  foldersWithPendingTransaction,
   footprintIn,
+  holdsRecord,
+  EJECT_WORDS,
   planEject,
+  recoverPendingTransactions,
+  recoveredClauses,
+  recoveredPrefix,
+  refuseProblems,
+  removeItems,
   scriptRunsCalavera,
-  selectEjectItems,
 } from "./eject.js";
 import { ejectSummaryLines } from "./eject-summary.js";
+import {
+  findProjectFolders,
+  memberPatternsIn,
+  workspaceMemberManifests,
+} from "./workspace-folders.js";
 import {
   initApplyDryRunLines,
   initDefaultInputLines,
@@ -251,11 +266,24 @@ import { isUtf8Text } from "./utils/utf8-text.js";
 import { planStagingLeftovers, removeStagingLeftovers } from "./staging-leftovers.js";
 import {
   classifyPackageScripts,
-  handedBackScriptFinding,
   nextPackageScriptRecords,
   projectOwnedScriptFinding,
-  unknownHandBackFinding,
 } from "./package-script-ownership.js";
+import {
+  DEFAULT_OVERWRITE_COMMANDS,
+  OverwriteStop,
+  OverwritesDeclined,
+  assertOverwriteKind,
+  completedOverwrites,
+  createOverwriteGate,
+  errorOfType,
+  fileOverwrite,
+  overwriteFinding,
+  overwriteLines,
+  overwriteRefusal,
+  refuseOverwriteOutsideProject,
+  scriptOverwrite,
+} from "./overwrites.js";
 import { earlierMcpPinMessage, earlierMcpPins, unreadableMcpConfigMessage } from "./mcp-pin.js";
 import {
   EXPLORE_UI_RUNNER_PATH,
@@ -348,15 +376,18 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {ArtifactLockEntry[]} [approvedArtifacts] Artifacts a dry run reported it would lock; apply installs them at exactly those versions, and refuses one the registry serves with another integrity (#1364).
  * @property {PackageCopyWrite[]} [approvedPackageCopies] The package copies a dry run reported it would write, as `init --apply` passes them in memory instead of through a plan (ADR-0024, Decision 2); apply stops before writing anything when a copy it would write has another hash (ADR-0029, Decision 6).
  * @property {string} [approvalDryRun] The dry-run command that a refusal of an approved artifact version, or of the apply plan, tells the person to run again.
- * @property {boolean} [applyPlan] Turns the apply plan on (ADR-0024): a dry run of a recipe that selects an artifact writes `.calavera/tmp/apply-plan.json`, and an apply reads, checks, installs from, and deletes it. Only `apply`, `update`, `dry_run_apply`, and `apply_recipe` pass it, and the apply-at-ancestor branch passes it on.
+ * @property {boolean} [applyPlan] Turns the apply plan on (ADR-0024): a dry run of a recipe that selects an artifact, or one with overwrites (ADR-0031), writes `.calavera/tmp/apply-plan.json`, and an apply reads, checks, installs from, and deletes it. Only `apply`, `update`, `dry_run_apply`, and `apply_recipe` pass it, and the apply-at-ancestor branch passes it on.
  * @property {PackageManager} [packageManager]
  * @property {McpHarness} [mcpHarness]
  * @property {string} [profile]
  * @property {string[]} integrations
  * @property {{ id: string, target?: string }[]} aiArtifacts
- * @property {string[]} reownManagedFiles
- * @property {string[]} [reownPackageScripts] The package.json scripts the person hands back, so apply replaces each one's value with Calavera's (ADR-0025, Decision 5).
- * @property {{ directory: string, config: string, manifestChoice?: ManifestChoice }} [commandOrigin] Where the person ran the command, as absolute paths: the directory and the recipe file they named, and their manifest choice, when apply runs in another directory under apply-at-ancestor or reads a recipe it copies from outside the project (ADR-0025, Decision 6). `handBackCommandFor` builds each printed command from it.
+ * @property {boolean} [force] Replace the managed files, artifact outputs, and package.json scripts that apply would otherwise stop on or keep as the person's (ADR-0031).
+ * @property {import("./overwrites.js").OverwriteCommands} [overwriteCommands] The commands a stop about an overwrite, or about the plan's `force`, tells the person to run.
+ * @property {boolean} [overwritesNeedDryRun] Only a dry run can approve an overwrite. `apply_recipe` passes it, because its `assumeYes` does not come from the person (ADR-0031, Decision 2).
+ * @property {import("./overwrites.js").PlannedOverwrite[]} [approvedOverwrites] The overwrites a dry run showed, as `init --apply` passes them in memory. An empty list approves none (ADR-0031, Decision 7).
+ * @property {(overwrites: import("./overwrites.js").Overwrite[]) => Promise<boolean>} [confirmOverwrites] Replaces the terminal question about the overwrites, so tests can answer it. It is used only where apply could prompt.
+ * @property {{ directory: string, config: string, manifestChoice?: ManifestChoice }} [commandOrigin] Where the person ran the command, as absolute paths: the directory and the recipe file they named, and their manifest choice, when apply runs in another directory under apply-at-ancestor or reads a recipe it copies from outside the project (ADR-0025, Decision 6). `forceDryRunFor` builds each printed command from it.
  * @property {string} [artifactAction]
  * @property {string} [artifactId]
  * @property {"latest" | "next"} [artifactTag]
@@ -438,7 +469,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @typedef {{ severity: "info" | "warning" | "error", kind: string, message: string, path?: string, script?: string }} ProjectInspectionFinding
  * @typedef {{ packageManager?: PackageManager, files: string[], findings: ProjectInspectionFinding[], vitePlus: VitePlusDetection }} ProjectInspection
  * @typedef {{ status: VitePlusDetection["status"], signalConflict: boolean, lines: string[] }} VitePlusReport
- * @typedef {{ reownManagedFiles?: string[], reownPackageScripts?: string[], managedFilePlans?: { path: string, contents: string }[], packageTestFindings?: ProjectInspectionFinding[], packageScriptPlan?: PackageScriptPlan, mcpPinRemedy?: McpPinRemedy }} ProjectInspectionOptions `managedFilePlans` holds the managed files with the text apply would write, formatted by the project's formatter; without it, inspection compares the unformatted text, so it never runs the formatter. `packageTestFindings` holds the findings apply already planned with the package manager it resolved, so inspection reports them instead of planning them again. `packageScriptPlan` holds the scripts apply classified, so inspection reports their findings instead of planning scripts of its own (ADR-0025, Decision 6). `mcpPinRemedy` says where the person ran apply and with which recipe, so the paths and commands in the MCP pin findings work from there (Decision 9); without it, they work from the working directory with the default recipe path.
+ * @typedef {{ force?: boolean, completed?: boolean, managedFilePlans?: { path: string, contents: string }[], packageTestFindings?: ProjectInspectionFinding[], packageScriptPlan?: PackageScriptPlan, mcpPinRemedy?: McpPinRemedy }} ProjectInspectionOptions `force` reports what `--force` replaces as warnings, and `completed` puts them in the past tense, for the result of a completed apply. `managedFilePlans` holds the managed files with the text apply would write, formatted by the project's formatter; without it, inspection compares the unformatted text, so it never runs the formatter. `packageTestFindings` holds the findings apply already planned with the package manager it resolved, so inspection reports them instead of planning them again. `packageScriptPlan` holds the scripts apply classified, so inspection reports their findings instead of planning scripts of its own (ADR-0025, Decision 6). `mcpPinRemedy` says where the person ran apply and with which recipe, so the paths and commands in the MCP pin findings work from there (Decision 9); without it, they work from the working directory with the default recipe path.
  * @typedef {{ scripts: Record<string, string>, omittedScripts: ScriptOmission[], omittedQualitySteps: QualityStepOmission[], earlierQualityValues: string[] }} ScriptPlan earlierQualityValues are the values a release before #230 wrote for a recipe whose quality the plan now omits, which the dry run names when the project's value matches one and the state file predates the quality record (#230, #937, ADR-0025)
  * @typedef {{ type: string, path: string, action?: "write" | "update" | "scaffold" | "merge", ownership?: "calavera" | "project", from?: string, addedIntegrations?: string[], category?: "ai", aiType?: string, name?: string, reason?: string, skipReasons?: CleanSkipReason[], scripts?: string[], omittedScripts?: ScriptOmission[], removedDefaultTestScript?: boolean, removedQualityScript?: string, renamedScripts?: ScriptRename[], omittedQualitySteps?: QualityStepOmission[], formatting?: string, warning?: string, leftOutFilters?: string[] }} Change
  * @typedef {{ script: string, value: string, previous?: unknown, renamedFrom?: string }} ScriptChange A package.json script apply adds, changes from `previous`, or renames from `renamedFrom`, whose value was `previous`.
@@ -458,6 +489,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {Change[]} changes
  * @property {ScriptChange[]} scriptChanges Each package.json script apply adds or changes, with the value it writes, so the approval boundary shows the command; a script that already has that value is not listed. Kept out of the package.json change, which a dry run reports the same before and after apply.
  * @property {import("./package-script-ownership.js").KeptScript[]} keptScripts Each package.json script this run names as kept, because its value is the person's, with that value and Calavera's (ADR-0025, Decision 6). A later run lists it again only when Calavera's value changes; the `packageScripts` record in .calavera/state.json keeps every kept script.
+ * @property {import("./overwrites.js").ReportedOverwrite[]} overwrites Each item of the person's that `--force` replaces, with both versions in a dry run (ADR-0031, Decision 4). A completed apply lists the items without their contents.
  * @property {string[]} pointers
  * @property {AutoInstalledArtifact[]} autoInstalledArtifacts Selected artifacts that had no lock entry, which apply installs and locks first; a dry run reports the versions it would lock, and whether the files in the project already match each one.
  * @property {ArtifactRegistryReport[]} artifactRegistries The registry (protocol, host, and port, such as https://registry.npmjs.org) the auto-installed artifacts resolve from, and the npm configuration it comes from, such as the project .npmrc; empty when nothing resolves.
@@ -555,29 +587,34 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @typedef {import("./artifact-lifecycle.js").ArtifactServices} ArtifactServices
  * @typedef {ApplyResult | CleanResult | DoctorResult | InitResult | AgentInitResult | NewResult | EjectResult | ArtifactCommandResult} CommandResult
  *
- * @typedef {Omit<import("./eject.js").EjectItem, "seen"> & { outcome: "planned" | "removed" | "left" | "failed" | "skipped", error?: string, keptRecord?: true }} EjectResultItem
+ * @typedef {Omit<import("./eject.js").EjectItem, "seen"> & { outcome: "planned" | "removed" | "failed" | "skipped", error?: string }} EjectResultItem
  *   One footprint item and what this run did with it: `planned` in a dry run, a refused run, or a
- *   cancelled one; `left` for an item `--yes` leaves for an interactive approval. `error` holds
- *   the cause of a failed removal, or why a skipped item was kept. `keptRecord` marks a record
- *   that matches but that `--yes` keeps while an item it leaves needs it (Decision 5). The check
+ *   cancelled one. `error` holds
+ *   the cause of a failed removal, or why a skipped item was kept. The check
  *   values the plan records stay internal.
+ *
+ * @typedef {object} EjectFolderResult What `eject` found in one folder of the project, and did there.
+ * @property {string} directory The folder, relative to the root of the project; `.` is the root.
+ * @property {EjectResultItem[]} items
+ * @property {import("./eject.js").EjectReport[]} reported
+ * @property {string[]} kept
+ * @property {{ scripts: { name: string, value: string }[], devDependency?: { name: string, removeCommand: string }, problem?: string }} packageJson
+ *   What `eject` reports in `package.json` and never changes (ADR-0017, Decision 4).
+ * @property {RolledBackTransaction} [rolledBackTransaction] Present when eject first rolled back an
+ *   artifact transaction that an interrupted command left (#612), as apply reports it.
  *
  * @typedef {object} EjectResult
  * @property {"eject"} command
  * @property {boolean} dryRun
  * @property {"nothing-to-do" | "dry-run" | "refused" | "cancelled" | "ejected" | "failed"} status
  *   `refused` is a run that cannot ask and has no `--yes`; `failed` is a run in which a removal
- *   failed or was skipped, with every other item removed.
+ *   failed or was skipped, or that kept a record, with every other item removed.
  * @property {string} message
- * @property {EjectResultItem[]} items
- * @property {import("./eject.js").EjectReport[]} reported
- * @property {string[]} kept
- * @property {{ scripts: { name: string, value: string }[], devDependency?: { name: string, removeCommand: string }, problem?: string }} packageJson
- *   What `eject` reports in `package.json` and never changes (ADR-0017, Decision 4).
- * @property {{ directory: string, paths: string[] }[]} elsewhere A footprint in another directory
- *   of the workspace, relative to this one, which `eject` names and does not remove (Decision 8).
- * @property {RolledBackTransaction} [rolledBackTransaction] Present when eject first rolled back an
- *   artifact transaction that an interrupted command left (#612), as apply reports it.
+ * @property {EjectFolderResult[]} folders The folders of the project with anything to report, in the
+ *   order `eject` works through them, the root last (ADR-0033, Decision 9).
+ * @property {{ directory: string, reason: string, paths: string[] }[]} elsewhere A footprint in a
+ *   folder that is not part of the project, relative to the root of the project, and why it is not,
+ *   which `eject` names and does not remove.
  *
  * @typedef {object} EjectRuntime
  * @property {boolean} [interactive] Whether eject can ask for approval; `canPrompt` by default.
@@ -686,10 +723,7 @@ async function workspacePackagePatterns(directory, packageJSON, packageManager) 
     listed = Array.isArray(workspaces) ? workspaces : workspaces?.packages;
   }
 
-  const patterns = Array.isArray(listed)
-    ? listed.filter((pattern) => typeof pattern === "string" && pattern.trim() !== "")
-    : [];
-  return patterns.length > 0 ? patterns : undefined;
+  return memberPatternsIn(listed);
 }
 
 /**
@@ -719,38 +753,6 @@ async function workspaceDefinesTestScript(directory, packageJSON, patterns) {
   }
 
   return false;
-}
-
-/**
- * The `package.json` of each workspace member, relative to the workspace root `directory`.
- * Members are found as npm's `@npmcli/map-workspaces` and pnpm find them: each pattern names
- * directories holding a `package.json`; a pattern starting with an odd number of `!` excludes
- * directories, and a leading `./` or `/` is ignored. `node_modules` is never searched. Unlike npm,
- * an exclusion applies whatever its position in the list.
- *
- * @param {string} directory
- * @param {string[]} patterns
- * @returns {AsyncGenerator<string>}
- */
-async function* workspaceMemberManifests(directory, patterns) {
-  /** @type {string[]} */
-  const included = [];
-  /** @type {string[]} */
-  const excluded = ["**/node_modules/**"];
-
-  for (const pattern of patterns) {
-    const negation = pattern.match(/^!+/)?.[0] ?? "";
-    const cleaned = pattern
-      .slice(negation.length)
-      .replace(/^\.?\/+/, "")
-      .replace(/\/+$/, "");
-    (negation.length % 2 === 1 ? excluded : included).push(cleaned);
-  }
-
-  yield* glob(
-    included.map((pattern) => `${pattern}/package.json`),
-    { cwd: directory, exclude: excluded },
-  );
 }
 
 /**
@@ -1501,10 +1503,7 @@ const cliParseOptions = {
   tools: { type: "string", multiple: true, default: [] },
   "ai-artifact": { type: "string", multiple: true, default: [] },
   "ai-artifacts": { type: "string", multiple: true, default: [] },
-  "reown-managed-file": { type: "string", multiple: true, default: [] },
-  "reown-managed-files": { type: "string", multiple: true, default: [] },
-  "reown-package-script": { type: "string", multiple: true, default: [] },
-  "reown-package-scripts": { type: "string", multiple: true, default: [] },
+  force: { type: "boolean" },
   tag: { type: "string", default: "latest" },
   all: { type: "boolean" },
   "check-updates": { type: "boolean" },
@@ -1659,14 +1658,7 @@ export function parseArgs(rawArgs) {
     aiArtifacts: collectListValues(values["ai-artifact"], values["ai-artifacts"]).map(
       parseAiArtifactFlag,
     ),
-    reownManagedFiles: collectListValues(
-      values["reown-managed-file"],
-      values["reown-managed-files"],
-    ),
-    reownPackageScripts: collectListValues(
-      values["reown-package-script"],
-      values["reown-package-scripts"],
-    ),
+    force: values.force === true,
     artifactAction: positionals[1],
     artifactId: positionals[2],
     artifactTag: /** @type {"latest" | "next"} */ (artifactTag),
@@ -1701,13 +1693,20 @@ export function parseArgs(rawArgs) {
     parsed.mcpHarness = assertSupportedMcpHarness(mcpHarness);
   }
 
+  const appliesRecipe =
+    ["apply", "update"].includes(parsed.command) || (parsed.command === "init" && parsed.apply);
+
+  // An ignored --force misleads: `clean --force` reads as if it deleted edited files (ADR-0031).
+  if (parsed.force && !appliesRecipe) {
+    throw new Error(
+      "--force works only with apply, update, and init --apply, the commands that apply a recipe.",
+    );
+  }
+
   if (manifestChoice !== undefined) {
     assertKnownValue("manifest-choice", manifestChoice, [...manifestChoices]);
     // A flag that would be ignored is refused, because ignoring abandon could apply a recipe.
-    if (
-      !["apply", "update"].includes(parsed.command) &&
-      !(parsed.command === "init" && parsed.apply)
-    ) {
+    if (!appliesRecipe) {
       throw new Error(
         "--manifest-choice works only with apply, update, and init --apply, the commands that apply a recipe.",
       );
@@ -2340,9 +2339,11 @@ async function planVarlockProjectFiles(existingGitignore) {
  * @param {Array<{ type: "write" | "update", path: string, action: "scaffold" | "merge", contents: string }>} plans
  * @param {boolean} dryRun
  * @param {Change[]} changes
+ * @param {(path: string) => Promise<void>} assertUnchanged Stops before a file edited since it was planned.
  */
-async function applyVarlockProjectFiles(plans, dryRun, changes) {
+async function applyVarlockProjectFiles(plans, dryRun, changes, assertUnchanged) {
   for (const plan of plans) {
+    if (!dryRun) await assertUnchanged(plan.path);
     changes.push({
       type: plan.type,
       path: plan.path,
@@ -2354,64 +2355,39 @@ async function applyVarlockProjectFiles(plans, dryRun, changes) {
 }
 
 /**
- * @param {string} path
- * @returns {string}
- */
-function realpathIfPresent(path) {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
-}
-
-/**
- * @param {string} path
- * @returns {string}
- */
-function normalizeManagedFilePath(path) {
-  const pathWithPlatformSeparators = path.replace(/\\/g, "/");
-  const projectRoot = realpathIfPresent(resolve("."));
-  const absolutePath = realpathIfPresent(resolve(pathWithPlatformSeparators));
-  return relative(projectRoot, absolutePath).replace(/\\/g, "/");
-}
-
-/**
- * @param {string[]} paths
- * @returns {Set<string>}
- */
-function normalizeManagedFilePathSet(paths) {
-  return new Set(paths.map(normalizeManagedFilePath));
-}
-
-/**
- * @param {string} path
- * @param {string} contents
+ * What apply would overwrite at the path of `filePlan`, or undefined when it may write there: the
+ * file is missing, or `managedFileDifference` accepts it. Without `force`, such a file stops apply.
+ *
+ * @param {{ path: string, contents: string }} filePlan
  * @param {CalaveraState} previousState
- * @param {Set<string>} reownManagedFiles
+ * @param {{ force: boolean, commands: import("./overwrites.js").OverwriteCommands }} policy
+ * @returns {Promise<import("./overwrites.js").Overwrite | undefined>}
  */
-async function assertSafeManagedFileWrite(path, contents, previousState, reownManagedFiles) {
+async function managedFileOverwrite({ path, contents }, previousState, { force, commands }) {
   if (!(await fileExists(path))) {
-    return;
+    return undefined;
   }
 
+  await assertOverwriteKind(path, "file");
   const installedContents = await readFile(path, "utf8");
   const stateFile = managedFileStateForPath(previousState, path);
   const difference = managedFileDifference(path, installedContents, contents, stateFile);
 
   if (difference === "accepted") {
-    return;
+    return undefined;
   }
 
-  if (difference === "edited" && reownManagedFiles.has(normalizeManagedFilePath(path))) {
-    return;
+  if (!force) {
+    const reason = stateFile
+      ? `It appears to have local edits (installed=${textHash(installedContents)}, state=${stateFile.hash}).`
+      : "It is not recorded as Calavera-managed.";
+    throw overwriteRefusal(
+      `Refusing to overwrite existing managed file: ${path}. ${reason}`,
+      commands,
+    );
   }
 
-  const reason = stateFile
-    ? `It appears to have local edits (installed=${textHash(installedContents)}, state=${stateFile.hash}).`
-    : "It is not recorded as Calavera-managed.";
-
-  throw new Error(`Refusing to overwrite existing managed file: ${path}. ${reason}`);
+  return fileOverwrite({ kind: "managed-file", path, reason: difference, replacement: contents });
 }
 
 /**
@@ -2437,50 +2413,34 @@ async function managedFileUnchanged(path, contents, previousState) {
 }
 
 /**
- * @param {{ path: string, contents: string }[]} filePlans
- * @param {CalaveraState} previousState
- * @param {Set<string>} reownManagedFiles
- */
-async function assertSafeManagedFileWrites(filePlans, previousState, reownManagedFiles) {
-  for (const filePlan of filePlans) {
-    await assertSafeManagedFileWrite(
-      filePlan.path,
-      filePlan.contents,
-      previousState,
-      reownManagedFiles,
-    );
-  }
-}
-
-/**
  * @param {string} path
  * @param {string} contents
  * @param {boolean} dryRun
  * @param {Change[]} changes
  * @param {CalaveraState} previousState
- * @param {Set<string>} reownManagedFiles
+ * @param {() => Promise<void>} checkOverwrite Stops apply when the file holds something of the
+ *   person's that was not approved, right before the write.
  */
-async function writeManagedFile(path, contents, dryRun, changes, previousState, reownManagedFiles) {
+async function writeManagedFile(path, contents, dryRun, changes, previousState, checkOverwrite) {
+  if (!dryRun) await checkOverwrite();
   const unchanged = await managedFileUnchanged(path, contents, previousState);
-  changes.push({
+  const change = {
     type: unchanged ? "unchanged" : "write",
     path,
-    action: "write",
-    ownership: "calavera",
-  });
+    action: /** @type {const} */ ("write"),
+    ownership: /** @type {const} */ ("calavera"),
+  };
 
-  if (dryRun || unchanged) {
-    return;
+  if (!dryRun && !unchanged) {
+    const directory = dirname(path);
+    if (directory !== ".") {
+      await mkdir(directory, { recursive: true });
+    }
+
+    await writeFile(path, contents);
   }
 
-  await assertSafeManagedFileWrite(path, contents, previousState, reownManagedFiles);
-
-  const directory = dirname(path);
-  if (directory !== ".") {
-    await mkdir(directory, { recursive: true });
-  }
-
-  await writeFile(path, contents);
+  changes.push(change);
 }
 
 /**
@@ -2508,42 +2468,27 @@ async function managedFileMatchesState(path, previousState) {
 /**
  * @param {{ path: string, contents: string }} filePlan
  * @param {CalaveraState} previousState
- * @param {Set<string>} reownManagedFiles
+ * @param {{ force?: boolean, completed?: boolean }} options
  * @returns {Promise<ProjectInspectionFinding | undefined>}
  */
-async function inspectManagedFilePlan(filePlan, previousState, reownManagedFiles) {
-  if (!(await projectFileExists(filePlan.path))) {
-    return undefined;
-  }
-
-  const installedContents = await readFile(filePlan.path, "utf8");
-  const stateFile = managedFileStateForPath(previousState, filePlan.path);
-  const difference = managedFileDifference(
-    filePlan.path,
-    installedContents,
-    filePlan.contents,
-    stateFile,
-  );
-
-  if (difference === "accepted") {
-    return undefined;
-  }
-
-  if (difference === "edited" && reownManagedFiles.has(normalizeManagedFilePath(filePlan.path))) {
+async function inspectManagedFilePlan(filePlan, previousState, { force = false, completed }) {
+  try {
+    const overwrite = await managedFileOverwrite(filePlan, previousState, {
+      force,
+      commands: DEFAULT_OVERWRITE_COMMANDS,
+    });
+    return overwrite && overwriteFinding(overwrite, completed === true);
+  } catch (error) {
+    if (!(error instanceof OverwriteStop)) throw error;
     return {
-      severity: "warning",
-      kind: "managed-file-reown",
+      severity: "error",
+      kind: "managed-file-conflict",
       path: filePlan.path,
-      message: `${filePlan.path} has local edits relative to Calavera state; apply will replace its current contents with Calavera's, so the edits are lost unless you save a copy first.`,
+      message: force
+        ? error.message
+        : `${filePlan.path} already exists and is not a matching Calavera-managed file; review, remove, or migrate it before applying this recipe.`,
     };
   }
-
-  return {
-    severity: "error",
-    kind: "managed-file-conflict",
-    path: filePlan.path,
-    message: `${filePlan.path} already exists and is not a matching Calavera-managed file; review, remove, or migrate it before applying this recipe.`,
-  };
 }
 
 /**
@@ -2710,8 +2655,9 @@ function invalidManifestFinding(reason) {
  * @param {{ steps: string[], omittedSteps: QualityStepOmission[] }} input.vitePlusQuality
  * @param {Record<string, unknown>} input.packageScripts The project's scripts before apply.
  * @param {CalaveraState} input.previousState
- * @param {string[]} input.reownPackageScripts The scripts the person hands back.
- * @param {(script: string) => string} input.handBackCommand The command that hands `script` back.
+ * @param {boolean} input.force Whether the run replaces the scripts it would otherwise keep.
+ * @param {boolean} [input.completed] Whether the findings describe a completed apply.
+ * @param {string} input.forceDryRun The dry run with `--force`, which a kept script's finding names.
  * @returns {Promise<PackageScriptPlan>}
  */
 async function planPackageScripts({
@@ -2721,8 +2667,9 @@ async function planPackageScripts({
   vitePlusQuality,
   packageScripts,
   previousState,
-  reownPackageScripts,
-  handBackCommand,
+  force,
+  completed = false,
+  forceDryRun,
 }) {
   const scriptPlan = buildScripts(recipe, integrations, packageManager, vitePlusQuality);
   const { scripts, omittedScripts } = scriptPlan;
@@ -2746,7 +2693,7 @@ async function planPackageScripts({
     planned: scripts,
     current: packageScripts,
     records: packageScriptRecords(previousState),
-    handBacks: new Set(reownPackageScripts),
+    force,
     provenEarlierValue: (script, value) =>
       lintHtmlProven && script === "lint:html" && value === EARLIER_LINT_HTML,
     lintCommands: new Set(
@@ -2769,16 +2716,11 @@ async function planPackageScripts({
 
   /** @type {ProjectInspectionFinding[]} */
   const findings = [
-    ...classification.unknownHandBacks.map((script) =>
-      unknownHandBackFinding(script, Object.keys(scripts), renames.blocked),
+    ...classification.overwritten.map((script) =>
+      overwriteFinding(scriptOverwrite(script), completed),
     ),
-    ...classification.handedBack.map(handedBackScriptFinding),
     ...classification.named.map((kept) =>
-      projectOwnedScriptFinding(
-        kept,
-        classification.runsMissingLint.has(kept.script),
-        handBackCommand(kept.script),
-      ),
+      projectOwnedScriptFinding(kept, classification.runsMissingLint.has(kept.script), forceDryRun),
     ),
   ];
   // ADR-0013, Decision 6: a script under a name Calavera no longer uses.
@@ -2817,7 +2759,7 @@ async function planPackageScripts({
  *
  * @typedef {{ directory: string, config: string, byHand: boolean, recipeWritten?: boolean }} McpPinRemedy
  *   `recipeWritten` is true when the apply writes the recipe at `config`, so `--init --config`
- *   finds it once the apply has run, as the hand-back command assumes (`handBackCommandFor`).
+ *   finds it once the apply has run, as the `--force` dry run in a kept script's finding assumes (`forceDryRunFor`).
  */
 
 /**
@@ -2904,22 +2846,12 @@ function mcpPinRemedyHere(config) {
 }
 
 /**
- * Stops a run that hands back a script the plan does not write, before anything is written, so the
- * dry run never shows a plan apply would refuse (ADR-0025, Decision 5).
- *
- * @param {ProjectInspectionFinding[]} findings
- */
-function assertNoUnknownHandBacks(findings) {
-  const unknown = findings.filter(({ kind }) => kind === "package-script-reown-unknown");
-  if (unknown.length > 0) {
-    throw new Error(unknown.map(({ message }) => message).join("\n"));
-  }
-}
-
-/**
- * The command that hands a script back, as the person would run it: through the recipe's package
- * manager, with the recipe path when it is not the default, and with the run's package manager
- * override, because without it the hand-back run would plan another quality (ADR-0025, Decision 6).
+ * The dry run with `--force`, which shows what replaces a kept script, as the person would run it:
+ * through the recipe's package manager, with the recipe path when it is not the default, and with
+ * the run's package manager override, because without it that run would plan another quality
+ * (ADR-0025, Decision 6, and ADR-0031, Decision 8). It names the dry run, because `--force` replaces
+ * more than the one script. A dry run's command keeps the integrations its `--tool` flags add,
+ * which the recipe does not select until an apply writes them.
  * Every command runs as printed from the directory where the person ran this one.
  *
  * A dry run's command replaces the apply it previews, so it runs where the person ran the dry run,
@@ -2935,9 +2867,9 @@ function assertNoUnknownHandBacks(findings) {
  * @param {Partial<CliOptions>} applyOptions
  * @param {string} [writtenRecipe] The absolute path of the recipe file the apply writes, if it
  *   writes one.
- * @returns {(script: string) => string}
+ * @returns {string}
  */
-function handBackCommandFor(recipe, applyOptions, writtenRecipe) {
+function forceDryRunFor(recipe, applyOptions, writtenRecipe) {
   /** @type {NonNullable<CliOptions["commandOrigin"]>} */
   const origin = applyOptions.commandOrigin ?? {
     directory: process.cwd(),
@@ -2948,7 +2880,9 @@ function handBackCommandFor(recipe, applyOptions, writtenRecipe) {
   const runIn = afterApply ? process.cwd() : origin.directory;
   const config = afterApply ? (writtenRecipe ?? origin.config) : origin.config;
   const manifestChoice = afterApply ? undefined : origin.manifestChoice;
+  const tools = afterApply ? [] : (applyOptions.recipeEdit?.added ?? []);
   const flags = [
+    ...tools.flatMap((id) => ["--tool", id]),
     ...(applyOptions.packageManager ? ["--package-manager", applyOptions.packageManager] : []),
     ...(manifestChoice ? ["--manifest-choice", manifestChoice] : []),
   ];
@@ -2956,8 +2890,7 @@ function handBackCommandFor(recipe, applyOptions, writtenRecipe) {
     runIn === origin.directory
       ? ""
       : `cd ${quoteShellToken(relative(origin.directory, runIn))} && `;
-  return (script) =>
-    `${cd}${calaveraCommand(recipe, relative(runIn, config), ["apply"], ["--reown-package-script", script, ...flags])}`;
+  return `${cd}${calaveraCommand(recipe, relative(runIn, config), ["apply"], ["--dry-run", "--force", ...flags])}`;
 }
 
 /**
@@ -2991,7 +2924,6 @@ export async function inspectProject(recipe, options = {}) {
   }
 
   const previousState = await readStateIfPresent();
-  const reownManagedFiles = normalizeManagedFilePathSet(options.reownManagedFiles ?? []);
   const packageManager = manifestFinding ? undefined : detectPackageManager(packageJSON);
   const integrations = recipe ? resolveRecipeIntegrations(recipe) : [];
   const integrationIds = new Set(integrations.map((integration) => integration.id));
@@ -3072,9 +3004,9 @@ export async function inspectProject(recipe, options = {}) {
             ),
             packageScripts: isPlainObject(packageJSON.scripts) ? packageJSON.scripts : {},
             previousState,
-            reownPackageScripts: options.reownPackageScripts ?? [],
+            force: options.force === true,
             // inspect_project takes the recipe as an object, so the command names the default path.
-            handBackCommand: handBackCommandFor(recipe, {}),
+            forceDryRun: forceDryRunFor(recipe, {}),
           });
         })()
       : undefined);
@@ -3107,7 +3039,7 @@ export async function inspectProject(recipe, options = {}) {
         : integrations,
       recipe?.integrationOptions,
     )) {
-    const finding = await inspectManagedFilePlan(filePlan, previousState, reownManagedFiles);
+    const finding = await inspectManagedFilePlan(filePlan, previousState, options);
 
     if (finding) {
       findings.push(finding);
@@ -3156,20 +3088,21 @@ export async function applyRecipe(options) {
 
   // ADR-0024, Decision 2: apply and update both read and write the apply plan, and a refusal of
   // it names the dry run of the command the person ran, with the recipe path they gave.
-  // The manifest choice decides which folder's plan the dry run writes, so the remedy keeps it.
+  // The dry run that approves this apply adds the same ids (#1566), and the package manager
+  // decides the scripts it plans.
+  const keptFlags = [
+    ...toolFlags,
+    ...(options.packageManager ? ["--package-manager", options.packageManager] : []),
+    ...manifestChoiceFlags,
+  ];
   /** @param {Recipe} recipe */
-  const approvalDryRun = (recipe) =>
-    calaveraCommand(
-      recipe,
-      options.config,
-      [command],
-      [
-        "--dry-run",
-        // The dry run that approves this apply adds the same ids (#1566).
-        ...toolFlags,
-        ...manifestChoiceFlags,
-      ],
-    );
+  const remedies = (recipe) => {
+    const overwriteCommands = overwriteCommandsFor(recipe, options, command, keptFlags);
+    return {
+      overwriteCommands,
+      approvalDryRun: options.force ? overwriteCommands.forceDryRun : overwriteCommands.plainDryRun,
+    };
+  };
 
   if (
     (options.command === "apply" || options.command === "update") &&
@@ -3192,7 +3125,7 @@ export async function applyRecipe(options) {
       // ADR-0025, Decision 6: a dry run copies nothing, so its commands name the recipe outside.
       commandOrigin: { directory: process.cwd(), config: configPath },
       applyPlan: true,
-      approvalDryRun: approvalDryRun(recipe),
+      ...remedies(recipe),
     });
   }
 
@@ -3211,7 +3144,7 @@ export async function applyRecipe(options) {
     {
       ...options,
       applyPlan: true,
-      approvalDryRun: approvalDryRun(recipe),
+      ...remedies(recipe),
       // #1568: apply compares the recipe with these bytes right before it writes it.
       recipeRead: { path: configPath, text },
       ...(added.length === 0
@@ -3225,6 +3158,28 @@ export async function applyRecipe(options) {
           }),
     },
   );
+}
+
+/**
+ * The commands a stop about an overwrite names, as the person would run each one.
+ *
+ * @param {Recipe} recipe
+ * @param {{ config: string, noInstall?: boolean }} options
+ * @param {string} command
+ * @param {string[]} flags The flags of this run that decide what it plans.
+ * @returns {import("./overwrites.js").OverwriteCommands}
+ */
+function overwriteCommandsFor(recipe, { config, noInstall }, command, flags) {
+  // A dry run installs nothing, so only the commands that apply keep --no-install.
+  const install = noInstall ? ["--no-install"] : [];
+  /** @param {string[]} own */
+  const run = (...own) => calaveraCommand(recipe, config, [command], [...own, ...flags]);
+  return {
+    forceDryRun: run("--dry-run", "--force"),
+    plainDryRun: run("--dry-run"),
+    forceApply: run("--force", ...install),
+    plainApply: run(...install),
+  };
 }
 
 /**
@@ -3460,8 +3415,7 @@ async function resolveManifestChoice(recipe, applyOptions, artifactServices) {
 
     // Another project's recipe or state is a hard stop, not something to replace. The ancestor's
     // default recipe counts even when the recipe path given here is a custom one, because apply
-    // would otherwise record state for this recipe next to it. Because the ancestor has no state,
-    // no managed file there can be reowned, so reownManagedFiles needs no translation. The recipe
+    // would otherwise record state for this recipe next to it. The recipe
     // paths come first, so a directory with both a recipe and state names its recipe (#1038). A
     // path listed twice is checked twice, which is harmless because the first hit stops.
     const ancestorRecipe = join(ancestorDirectory, CONFIG_FILE);
@@ -3568,7 +3522,6 @@ function withMatchingFiles(installed, recipe, changes) {
  * @returns {Promise<ApplyResult>}
  */
 async function manifestDecisionResult(recipe, applyOptions, decision) {
-  // A directory without a manifest has no managed files to reown.
   const projectInspection = await inspectProject(recipe);
 
   return {
@@ -3584,6 +3537,7 @@ async function manifestDecisionResult(recipe, applyOptions, decision) {
     changes: [],
     scriptChanges: [],
     keptScripts: [],
+    overwrites: [],
     pointers: [],
     autoInstalledArtifacts: [],
     artifactRegistries: [],
@@ -3657,7 +3611,8 @@ function errorAfterRollback(error, report, createdPackageJSON) {
   const rewrite = (text) =>
     text
       .replaceAll("stopped before writing anything", "then stopped before writing anything else")
-      .replaceAll("stop before writing anything", "stop before writing anything else");
+      .replaceAll("stop before writing anything", "stop before writing anything else")
+      .replaceAll(" Nothing was changed.", "");
   const created = createdPackageJSON ? ", and then created package.json" : "";
   const prefix = `Apply first ${rolledBackTransactionClause(report)}${created}.`;
   if (!(error instanceof Error)) return new Error(`${prefix} ${rewrite(String(error))}`);
@@ -3694,8 +3649,7 @@ async function planAndApplyRecipe(
     json: false,
     noInstall: false,
     assumeYes: false,
-    reownManagedFiles: [],
-    reownPackageScripts: [],
+    force: false,
     ...options,
   };
   // #430: the manifest choice comes first, because apply-at-ancestor runs every check below in
@@ -3730,7 +3684,45 @@ async function planAndApplyRecipe(
   // the lock, in another directory. A dry run writes no artifact, lock, or state, so it does not
   // take the lock. What it writes, the apply plan (ADR-0024), is renamed into place in one step, and
   // an apply that runs meanwhile deletes the plan only while it holds the bytes the apply read.
-  return applyOptions.dryRun ? applyHere() : withArtifactTransactionLock(applyHere);
+  if (!applyOptions.dryRun) return withArtifactTransactionLock(applyHere);
+  // Read first, because the dry run deletes only the plan that was there when it started.
+  const earlierPlan =
+    applyOptions.applyPlan && !applyOptions.force
+      ? await readPlanOnDisk().catch(() => undefined)
+      : undefined;
+  try {
+    return await applyHere();
+  } catch (error) {
+    if (earlierPlan === undefined || !isForcePlan(earlierPlan)) throw error;
+    throw await errorAfterForcePlanDeletion(
+      error,
+      earlierPlan,
+      applyOptions.approvalDryRun ?? "the dry run",
+    );
+  }
+}
+
+/**
+ * ADR-0031, Decision 5: a dry run without `--force` that stops deletes the plan an earlier dry run
+ * with `--force` wrote, because the person has dropped that choice, and says so in its error.
+ *
+ * @param {unknown} error
+ * @param {import("./apply-plan.js").PlanOnDisk} earlierPlan
+ * @param {string} dryRunCommand
+ */
+async function errorAfterForcePlanDeletion(error, earlierPlan, dryRunCommand) {
+  const { removedPath, leftovers } = await deleteApplyPlan(earlierPlan);
+  const outcome =
+    removedPath !== undefined
+      ? `Calavera also deleted ${APPLY_PLAN_PATH}, the plan an earlier dry run with --force wrote, so once this is fixed, run ${dryRunCommand} again before you apply.`
+      : leftovers.length > 0
+        ? `Calavera also tried to delete ${APPLY_PLAN_PATH}, the plan an earlier dry run with --force wrote. ${leftovers.map(({ path, reason }) => `${path}: ${reason}`).join(" ")}`
+        : undefined;
+  if (outcome === undefined) return error;
+  if (!(error instanceof Error)) return new Error(`${String(error)} ${outcome}`);
+  // `writeApplyPlan` says that an earlier plan is unchanged, which this deletion makes false.
+  error.message = `${error.message.replace(" An earlier plan there, if any, is unchanged.", "")} ${outcome}`;
+  return error;
 }
 
 /**
@@ -3739,7 +3731,7 @@ async function planAndApplyRecipe(
  *
  * @param {Recipe} recipeInput
  * @param {boolean} recordsTestRunner Whether the recipe recorded a Stryker test runner before validation.
- * @param {Partial<CliOptions> & { dryRun: boolean, json: boolean, noInstall: boolean, assumeYes: boolean, reownManagedFiles: string[] }} applyOptions
+ * @param {Partial<CliOptions> & { dryRun: boolean, json: boolean, noInstall: boolean, assumeYes: boolean, force: boolean }} applyOptions
  * @param {ManifestDecision | undefined} manifestDecision
  * @param {ArtifactServices} artifactServices
  * @param {unknown[]} leftoverFailures
@@ -3861,8 +3853,8 @@ async function applyRecipeHere(
     );
   }
   // ADR-0024, Decision 3: the plan is read and checked once the recipe has every input, and before
-  // apply writes anything, the package.json that create-here creates included. Only a recipe that
-  // selects an artifact uses a plan; any other apply reads it only to delete it at the end.
+  // apply writes anything, the package.json that create-here creates included. Only an apply
+  // that can use a plan checks it; any other reads it only to delete it at the end.
   const plan = applyOptions.applyPlan
     ? await readApplyPlanForRecipe(recipe, applyOptions)
     : undefined;
@@ -3871,7 +3863,8 @@ async function applyRecipeHere(
   // write the state file too, so its profile, not its existence, shows an
   // earlier apply.
   const previouslyApplied = stateShowsEarlierApply(previousState);
-  const reownManagedFiles = normalizeManagedFilePathSet(applyOptions.reownManagedFiles ?? []);
+  const force = applyOptions.force === true;
+  const commands = applyOptions.overwriteCommands ?? DEFAULT_OVERWRITE_COMMANDS;
   const dependencyList = unique(
     integrations.flatMap((integration) =>
       integrationDependencies(integration, recipe.integrationOptions),
@@ -3884,11 +3877,26 @@ async function applyRecipeHere(
     packageManager,
   );
   // ADR-0025, Decision 6: the scripts are planned and classified once, from the plan apply writes,
-  // and inspection reports that classification. A script handed back that the plan does not write
-  // stops every run, a dry run as well, before anything is written (Decision 5). Init writes no
+  // and inspection reports that classification. Init writes no
   // script under a name Calavera generates, so the scripts read here are the ones apply writes over.
   // package.json is read again, after the prompts above, so a script the person edited while a
   // prompt waited is classified as it is now.
+  //
+  // With --force, apply can wait at a question about the person's files, so it writes each shared
+  // file only while the file still has the text it had here, before apply read it to plan the
+  // write (ADR-0031, Decision 6).
+  /** @type {Map<string, string | undefined>} */
+  const checkedTexts = new Map();
+  if (force) {
+    for (const path of [
+      "package.json",
+      GITIGNORE_PATH,
+      VARLOCK_SCHEMA_PATH,
+      CODE_RABBIT_CONFIG_PATH,
+    ]) {
+      checkedTexts.set(path, await textIfPresent(path));
+    }
+  }
   const { scripts: scriptsToClassify } = await readPackageJSONIfPresent();
   // A value the person typed is recorded in the recipe, so a later apply does not ask again.
   // Only an explicit writeConfig: false skips that.
@@ -3912,10 +3920,10 @@ async function applyRecipeHere(
     vitePlusQuality,
     packageScripts: isPlainObject(scriptsToClassify) ? scriptsToClassify : {},
     previousState,
-    reownPackageScripts: applyOptions.reownPackageScripts ?? [],
-    handBackCommand: handBackCommandFor(recipe, applyOptions, writtenRecipe),
+    force,
+    completed: !applyOptions.dryRun,
+    forceDryRun: forceDryRunFor(recipe, applyOptions, writtenRecipe),
   });
-  assertNoUnknownHandBacks(packageScriptPlan.findings);
   // Planned under --no-install too, so the summary can give the command to run later (#1022).
   const installPlan =
     dependencyList.length > 0
@@ -4007,6 +4015,110 @@ async function applyRecipeHere(
   // the state records as a hash. A package.json the person had, or put in place, keeps its key
   // order, because the dry run does not show that file's text.
   const createsPackageJSON = !(await fileExists("package.json"));
+
+  // ADR-0031, Decision 6: what apply would replace, compared with what was approved, before apply
+  // writes anything. `written` names what this run has written when a later check stops it.
+  /** @type {Change[]} */
+  const changes = [];
+  /** @type {Set<string>} */
+  const writtenArtifacts = new Set();
+  const gate = createOverwriteGate({
+    approved: plan?.approvedOverwrites ?? applyOptions.approvedOverwrites,
+    commands,
+    assumeYes: applyOptions.assumeYes,
+    needsDryRun: applyOptions.overwritesNeedDryRun === true,
+    ask: interactive ? (applyOptions.confirmOverwrites ?? confirmOverwrites) : undefined,
+    written: () => [
+      ...(rollback.createdPackageJSON ? ["package.json"] : []),
+      ...writtenArtifacts,
+      ...changes
+        .filter(({ type, path }) => type !== "unchanged" && path !== "package.json")
+        .map(({ path }) => path),
+    ],
+  });
+  const unlockedIds = new Set(
+    normalizePackageSelections(recipe.ai).length > 0 ? await unlockedSelectionIds(recipe) : [],
+  );
+  /**
+   * @param {import("./overwrites.js").AiOverwritePolicy["visit"]} visit
+   * @returns {import("./overwrites.js").AiOverwritePolicy}
+   */
+  const aiOverwrites = (visit) => ({
+    force,
+    commands,
+    replacesLink: (id) => unlockedIds.has(id),
+    visit,
+  });
+  /** @type {import("./overwrites.js").Overwrite[]} */
+  let overwrites = [];
+  /**
+   * Every item apply would replace, as it is now.
+   *
+   * @param {Map<string, string>} [sources] The sources of the selected artifacts, when it has any.
+   */
+  const listOverwrites = async (sources) => {
+    for (const path of checkedTexts.keys()) await assertUnchanged(path);
+    /** @type {import("./overwrites.js").Overwrite[]} */
+    const found = [];
+    for (const filePlan of managedFilePlans) {
+      const overwrite = await managedFileOverwrite(filePlan, previousState, { force, commands });
+      if (overwrite) found.push(overwrite);
+    }
+    if (sources) {
+      await buildAiApplyResult(
+        recipe,
+        {
+          dryRun: true,
+          overwrites: aiOverwrites((_path, overwrite) => {
+            if (overwrite) found.push(overwrite);
+          }),
+        },
+        previousState,
+        sources,
+      );
+    }
+    const { overwritten } = packageScriptPlan.classification;
+    if (overwritten.length > 0) await refuseOverwriteOutsideProject("package.json");
+    found.push(...overwritten.map(scriptOverwrite));
+    overwrites = found;
+    return found;
+  };
+  // An edit to a shared file after apply read it is kept, whichever part of the file it changes,
+  // because apply writes the whole file.
+  /** @param {string} path */
+  const assertUnchanged = async (path) => {
+    if (checkedTexts.has(path) && (await textIfPresent(path)) !== checkedTexts.get(path)) {
+      throw gate.changedSinceCheck(path);
+    }
+  };
+  if (!applyOptions.dryRun && createsPackageJSON) {
+    // Creating package.json is a write, so the comparison comes before it. An artifact's own text
+    // is needed only when something is already at one of its outputs.
+    const outputs = resolveAiArtifacts(recipe).flatMap(aiArtifactOutputPaths);
+    const occupied = (await Promise.all(outputs.map((path) => fileExists(path)))).includes(true);
+    if (occupied) {
+      const preview = await prepareArtifactSources(
+        recipe,
+        true,
+        { ...artifactServices, loadFormatter },
+        undefined,
+        {
+          entries: plan?.approved ?? applyOptions.approvedArtifacts,
+          copies: approvedCopyHashes(plan?.approvedCopies ?? applyOptions.approvedPackageCopies),
+          dryRunCommand: applyOptions.approvalDryRun,
+          overwrites: aiOverwrites(() => {}),
+        },
+      );
+      try {
+        await gate.settle(() => listOverwrites(preview.sources));
+      } catch (error) {
+        throw await errorAfterCleanups(error, [preview.dispose]);
+      }
+      leftoverFailures.push(...(await cleanupFailures([preview.dispose])));
+    } else {
+      await gate.settle(() => listOverwrites());
+    }
+  }
   // The bytes of package.json on disk once this run's init and first format are done, so the dry
   // run reports the file as unchanged only when apply writes nothing.
   /** @type {string | undefined} */
@@ -4045,18 +4157,21 @@ async function applyRecipeHere(
     await writeFile("package.json", formatted);
     await recordCreatedPackageJSON(previousState, formatted, loadFormatter);
     packageJSONTextOnDisk = formatted;
+    // The package manager's init command can write other files too, such as a .gitignore.
+    for (const path of checkedTexts.keys()) checkedTexts.set(path, await textIfPresent(path));
   }
   const pinRemedyConfig =
     applyOptions.commandOrigin?.config ?? resolve(applyOptions.config ?? CONFIG_FILE);
   const projectInspection = await inspectProject(recipe, {
-    reownManagedFiles: applyOptions.reownManagedFiles,
+    force,
+    completed: !applyOptions.dryRun,
     managedFilePlans,
     packageTestFindings: packageTestInspection,
     packageScriptPlan,
     mcpPinRemedy: {
       directory: applyOptions.commandOrigin?.directory ?? process.cwd(),
       config: pinRemedyConfig,
-      // As in handBackCommandFor, the command of a completed apply, or of a dry run that writes
+      // As in forceDryRunFor, the command of a completed apply, or of a dry run that writes
       // the recipe on the apply it approves, runs after that apply.
       recipeWritten:
         (!applyOptions.dryRun || applyOptions.writeConfig === true) &&
@@ -4068,12 +4183,12 @@ async function applyRecipeHere(
         applyOptions.commandOrigin?.manifestChoice === "apply-at-ancestor",
     },
   });
+  // A managed file apply refuses stops it before any artifact is resolved.
+  await listOverwrites();
   const { scriptPlan, renames, classification } = packageScriptPlan;
   const { omittedScripts, omittedQualitySteps, earlierQualityValues } = scriptPlan;
   // ADR-0025: the scripts apply writes, which leaves out each script it keeps as the person's.
   const scripts = classification.written;
-  /** @type {Change[]} */
-  const changes = [];
   const removedDefaultTestScript = removeDefaultTestScript(packageJSON);
   // #230: when the plan omits a requested quality, a value the state records that apply wrote
   // is Calavera's, whatever recipe it was written for, so apply removes it. Only a state file
@@ -4101,13 +4216,12 @@ async function applyRecipeHere(
   // reports and writes both.
   const varlockWritesGitignore = varlockFilePlans.some(({ path }) => path === GITIGNORE_PATH);
 
-  await assertSafeManagedFileWrites(managedFilePlans, previousState, reownManagedFiles);
-
   // ADR-0015, Decision 5: the wiring of every selected skill is planned before anything is
   // written. Wiring that rewrites a JSON file uses the same formatter as the managed files.
-  /** @param {Map<string, string>} sources */
-  const planWiring = (sources) =>
+  /** @param {Map<string, string>} sources @param {string} [stopped] */
+  const planWiring = (sources, stopped) =>
     planArtifactWiring({
+      stopped,
       recipe,
       artifacts: resolveAiArtifacts(recipe, sources)
         .filter(({ type }) => type === "skill")
@@ -4129,7 +4243,9 @@ async function applyRecipeHere(
     applyOptions.dryRun,
     { ...artifactServices, loadFormatter },
     async (sources) => {
-      await buildAiApplyResult(recipe, { dryRun: true }, previousState, sources);
+      await planWiring(sources);
+      await gate.settle(() => listOverwrites(sources));
+      // Again, because an edit made while the question waited can conflict with the wiring.
       await planWiring(sources);
     },
     {
@@ -4139,12 +4255,44 @@ async function applyRecipeHere(
       copies: approvedCopyHashes(plan?.approvedCopies ?? applyOptions.approvedPackageCopies),
       dryRunCommand: applyOptions.approvalDryRun,
       afterCommit: plan?.consume,
+      overwrites: aiOverwrites(() => {}),
     },
   );
+  // Before an install commits, its preflight above settles the overwrites. Any other run settles
+  // them here, before its first write.
+  const installs = !applyOptions.dryRun && artifactPlan.installed.length > 0;
+  try {
+    if (applyOptions.dryRun) await listOverwrites(artifactPlan.sources);
+    else if (!installs) await gate.settle(() => listOverwrites(artifactPlan.sources));
+  } catch (error) {
+    throw await errorAfterCleanups(error, [artifactPlan.dispose]);
+  }
+  projectInspection.findings.push(
+    ...overwrites
+      .filter(({ kind }) => kind === "ai-artifact")
+      .map((overwrite) => overwriteFinding(overwrite, !applyOptions.dryRun)),
+  );
+  if (installs) {
+    const installed = resolveAiArtifacts(recipe)
+      .filter(({ id }) => unlockedIds.has(id))
+      .flatMap(aiArtifactOutputPaths);
+    gate.replaced(installed);
+    for (const { path, type } of artifactPlan.changes) {
+      if (type !== "unchanged") writtenArtifacts.add(path);
+    }
+    writtenArtifacts.add(LOCK_PATH).add(STATE_FILE);
+  }
   // Planned again from the sources apply installs from, and still before any skill is written.
-  const wiringPlan = await planWiring(artifactPlan.sources).catch(async (error) => {
+  const wiringPlan = await planWiring(
+    artifactPlan.sources,
+    installs ? "after installing the artifacts" : undefined,
+  ).catch(async (error) => {
     throw await errorAfterCleanups(error, [artifactPlan.dispose]);
   });
+  const changedWiring = wiringPlan.files.filter(({ type }) => type !== "unchanged");
+  if (force) {
+    for (const { path, original } of changedWiring) checkedTexts.set(path, original);
+  }
   // #1408: an auto-install that committed has already written .coderabbit.yaml and the state with
   // its record of the filters it added, so apply plans the file from that record. The state read
   // before the install lacks it, and apply would write that state over the install's record.
@@ -4163,7 +4311,7 @@ async function applyRecipeHere(
   // before any artifact output is copied. The outputs are copied after that, below.
   const aiResult = await buildAiApplyResult(
     recipe,
-    { dryRun: true },
+    { dryRun: true, overwrites: aiOverwrites(() => {}) },
     aiPreviousState,
     artifactPlan.sources,
   ).catch(async (error) => {
@@ -4342,7 +4490,20 @@ async function applyRecipeHere(
       // project during planning, and is copied into place only now, after the last planning step,
       // as the first write apply makes after the auto-install.
       leftoverFailures.push(...(await artifactPlan.restore()));
-      await buildAiApplyResult(recipe, applyOptions, aiPreviousState, artifactPlan.sources);
+      for (const { path } of artifactPlan.copies.writes) writtenArtifacts.add(path);
+      await buildAiApplyResult(
+        recipe,
+        {
+          dryRun: false,
+          overwrites: {
+            ...aiOverwrites((path, overwrite) => gate.verify("ai-artifact", path, overwrite)),
+            written: (paths) => paths.forEach((path) => writtenArtifacts.add(path)),
+            beforeSharedWrite: assertUnchanged,
+          },
+        },
+        aiPreviousState,
+        artifactPlan.sources,
+      );
     }
   } catch (error) {
     // #988: a failed cleanup is reported with the failure that stopped apply, not in its place.
@@ -4452,30 +4613,43 @@ async function applyRecipeHere(
       applyOptions.dryRun,
       changes,
       previousState,
-      reownManagedFiles,
+      async () =>
+        gate.verify(
+          "managed-file",
+          plan.path,
+          await managedFileOverwrite(plan, previousState, { force, commands }),
+        ),
     );
   }
 
   if (gitignorePlan.type !== undefined && !varlockWritesGitignore) {
+    const writesGitignore = !applyOptions.dryRun && gitignorePlan.type !== "unchanged";
+    // Before the change is recorded, so a stop does not name a file it kept as written.
+    if (writesGitignore) await assertUnchanged(GITIGNORE_PATH);
     changes.push({
       type: gitignorePlan.type,
       path: GITIGNORE_PATH,
       action: "merge",
       ownership: "project",
     });
-    if (!applyOptions.dryRun && gitignorePlan.type !== "unchanged") {
+    if (writesGitignore) {
       await writeFile(GITIGNORE_PATH, /** @type {string} */ (gitignorePlan.contents));
     }
   }
 
-  await applyVarlockProjectFiles(varlockFilePlans, applyOptions.dryRun, changes);
+  await applyVarlockProjectFiles(varlockFilePlans, applyOptions.dryRun, changes, assertUnchanged);
 
   if (!applyOptions.dryRun) {
     // The wiring is written before the state record. If a write fails part way, the next apply
     // still plans correctly: a block or group that already holds what apply would write is
     // unchanged whatever the record says, and the old record still names a block to remove.
     // Writing the record first would instead record text the files never received.
-    await writeArtifactWiring(wiringPlan.files);
+    for (const file of changedWiring) {
+      await assertUnchanged(file.path);
+      await writeArtifactWiring([file]);
+      writtenArtifacts.add(file.path);
+    }
+    if (packageJSONWrites || !packageJSONUnchanged) await assertUnchanged("package.json");
     // #1085: package.json is written right before the state, whose record of a package.json
     // Calavera created holds the hash of this text, so no other write can fail between the two.
     // That file is written when its formatted text differs from its bytes, even when its scripts
@@ -4587,7 +4761,12 @@ async function applyRecipeHere(
   /** @type {PlanReport} */
   const planReport = plan
     ? applyOptions.dryRun
-      ? await plan.write(autoInstalledArtifacts, artifactPlan.copies.writes, loadFormatter)
+      ? await plan.write(
+          autoInstalledArtifacts,
+          artifactPlan.copies.writes,
+          overwrites,
+          loadFormatter,
+        )
       : await plan.finish()
     : {};
   /** @type {ApplyResult} */
@@ -4620,6 +4799,7 @@ async function applyRecipeHere(
     ],
     scriptChanges,
     keptScripts: classification.named,
+    overwrites: applyOptions.dryRun ? overwrites : completedOverwrites(overwrites),
     pointers: [
       ...aiResult.pointers,
       // ADR-0026, Decision 7: a note, not a change, so a second dry run still reports no change.
@@ -4661,49 +4841,82 @@ async function applyRecipeHere(
 }
 
 /**
- * ADR-0024: reads the apply plan in the project apply applies to, and, for an apply whose recipe
- * selects an artifact, checks it against `recipe` and the artifact lock, and returns the planned
- * artifacts to install. The returned functions finish the plan's lifecycle: `consume` runs right
- * after the install's artifact transaction commits, `finish` after apply's last write when no
- * transaction ran it, and `write`, in a dry run, writes the plan for this recipe. A recipe that
- * selects no artifact never stops on a plan: its apply deletes one at the end, and its dry run
- * writes none.
+ * ADR-0024 and ADR-0031: reads the apply plan in the project apply applies to, and, for an apply
+ * that can use one, checks it against the run, `recipe`, and the artifact lock, and returns the
+ * planned artifacts to install and the overwrites the person approved. An apply can use a plan when
+ * its recipe selects an artifact, it runs with `--force`, or the plan was written with it. The
+ * returned functions finish the plan's lifecycle: `consume` runs right after the install's artifact
+ * transaction commits, `finish` after apply's last write when no transaction ran it, and `write`,
+ * in a dry run, writes the plan for this recipe, or deletes an earlier one when there is nothing
+ * to plan. Any other apply never stops on a plan, and deletes one at the end.
  *
  * @typedef {{ planPath?: string, consumedPlanPath?: string, removedPlanPath?: string, leftovers?: TemporaryFolderLeftover[] }} PlanReport
  *   What the plan's lifecycle did in this run, for the result.
  *
  * @param {Recipe} recipe The recipe with every input filled in, as the result reports it.
- * @param {{ dryRun: boolean, approvalDryRun?: string }} applyOptions
+ * @param {{ dryRun: boolean, force: boolean, approvalDryRun?: string, overwriteCommands?: import("./overwrites.js").OverwriteCommands }} applyOptions
  */
 async function readApplyPlanForRecipe(recipe, applyOptions) {
+  const force = applyOptions.force === true;
   const selectsArtifact = normalizePackageSelections(recipe.ai).length > 0;
   const expected = {
     recipeHash: recipeHash(recipe),
     // The digest of the lock as this run read it.
     lockHash: await lockHash(LOCK_PATH),
   };
-  /** @type {PlanReport | undefined} */
-  let consumed;
+  /** @type {TemporaryFolderLeftover[]} */
+  const readProblems = [];
+  /** @type {import("./apply-plan.js").PlanOnDisk} */
+  let onDisk;
+  try {
+    onDisk = await readPlanOnDisk();
+  } catch (error) {
+    // An apply that can use no plan never stops on one (ADR-0024, Decision 3), and a dry run
+    // replaces it, so a plan it cannot read is reported as a leftover and kept.
+    if (!applyOptions.dryRun && (selectsArtifact || force)) throw error;
+    onDisk = { kind: "missing" };
+    const code = /** @type {{ code?: unknown }} */ (error)?.code;
+    readProblems.push({
+      path: resolve(APPLY_PLAN_PATH),
+      reason: `Calavera could not read the plan an earlier dry run wrote${typeof code === "string" ? ` (${code})` : ""}, so it left it in place. Nothing uses it once apply has run, so remove it yourself.`,
+    });
+  }
 
   if (applyOptions.dryRun) {
     return {
       approved: undefined,
       approvedCopies: undefined,
+      approvedOverwrites: undefined,
       consume: undefined,
       /** @returns {Promise<PlanReport>} */
       finish: async () => ({}),
       /**
        * @param {ArtifactLockEntry[]} artifacts The dry run's auto-installed artifacts.
        * @param {PackageCopyWrite[]} copies The package copies the dry run computed (ADR-0029).
+       * @param {import("./overwrites.js").Overwrite[]} overwrites What `--force` would replace.
        * @param {() => Promise<import("./utils/project-formatter.js").ProjectFormatter>} loadFormatter
        * @returns {Promise<PlanReport>}
        */
-      write: async (artifacts, copies, loadFormatter) => {
-        if (!selectsArtifact) return {};
+      write: async (artifacts, copies, overwrites, loadFormatter) => {
+        if (!selectsArtifact && overwrites.length === 0) {
+          if (onDisk.kind === "missing") return { leftovers: readProblems };
+          const { removedPath, leftovers } = await deleteApplyPlan(onDisk);
+          return {
+            ...(removedPath === undefined ? {} : { removedPlanPath: removedPath }),
+            leftovers,
+          };
+        }
         const { path, leftovers } = await writeApplyPlan(
           {
             schemaVersion: APPLY_PLAN_SCHEMA_VERSION,
             ...expected,
+            force,
+            overwrites: overwrites.map(({ kind, path: itemPath, script, digest }) => ({
+              kind,
+              path: itemPath,
+              ...(script === undefined ? {} : { script }),
+              digest,
+            })),
             artifacts: artifacts.map(({ id, version, tag, integrity }) => ({
               id,
               version,
@@ -4719,35 +4932,23 @@ async function readApplyPlanForRecipe(recipe, applyOptions) {
     };
   }
 
-  /** @type {TemporaryFolderLeftover[]} */
-  const readProblems = [];
-  /** @type {import("./apply-plan.js").PlanOnDisk} */
-  let onDisk;
-  try {
-    onDisk = await readPlanOnDisk();
-  } catch (error) {
-    // A recipe that selects no artifact never stops on a plan (ADR-0024, Decision 3), so a plan it
-    // cannot read is reported as a leftover and kept.
-    if (selectsArtifact) throw error;
-    onDisk = { kind: "missing" };
-    const code = /** @type {{ code?: unknown }} */ (error)?.code;
-    readProblems.push({
-      path: resolve(APPLY_PLAN_PATH),
-      reason: `Calavera could not read the plan an earlier dry run wrote${typeof code === "string" ? ` (${code})` : ""}, so it left it in place. Nothing uses it once apply has run, so remove it yourself.`,
-    });
-  }
-  const planned = selectsArtifact
+  const usesPlan = selectsArtifact || force || isForcePlan(onDisk);
+  /** @type {PlanReport | undefined} */
+  let consumed;
+  const planned = usesPlan
     ? plannedArtifacts(onDisk, {
         ...expected,
-        unlockedIds: await unlockedSelectionIds(recipe),
+        unlockedIds: selectsArtifact ? await unlockedSelectionIds(recipe) : [],
         dryRunCommand: applyOptions.approvalDryRun ?? "the dry run",
+        force,
+        commands: applyOptions.overwriteCommands ?? DEFAULT_OVERWRITE_COMMANDS,
       })
     : undefined;
   /** @returns {Promise<PlanReport>} */
   const remove = async () => {
     const { removedPath, leftovers } = await deleteApplyPlan(onDisk);
-    // A plan apply installed from is consumed; one an apply without artifacts deletes is removed.
-    const field = selectsArtifact ? "consumedPlanPath" : "removedPlanPath";
+    // A plan apply used is consumed; one it ignored is removed.
+    const field = usesPlan ? "consumedPlanPath" : "removedPlanPath";
     return {
       ...(removedPath === undefined ? {} : { [field]: removedPath }),
       leftovers: [...readProblems, ...leftovers],
@@ -4756,6 +4957,7 @@ async function readApplyPlanForRecipe(recipe, applyOptions) {
   return {
     approved: /** @type {ArtifactLockEntry[] | undefined} */ (planned?.artifacts),
     approvedCopies: planned?.packageCopies,
+    approvedOverwrites: planned?.overwrites,
     consume: async () => {
       consumed = await remove();
     },
@@ -5394,7 +5596,7 @@ function planAgentsSection(current, guidanceText, guidanceWritten) {
     AGENT_BOOTSTRAP_GUIDANCE_FILE,
     current,
     AGENT_BOOTSTRAP_SECTION_BLOCK,
-    "--init",
+    "run --init again",
   );
   if ("reason" in found) return { type: "skip", reason: found.reason };
 
@@ -5645,7 +5847,6 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
     integrations: [],
     aiArtifacts: [],
     ...options,
-    reownManagedFiles: options.reownManagedFiles ?? [],
   };
   // ADR-0026: with --config, the recipe decides whether the bootstrap installs the base skill. It
   // is read before anything else, so a recipe that cannot be read stops the run with nothing written.
@@ -6594,6 +6795,32 @@ function exitIfCancel(value) {
 }
 
 /**
+ * Prints what apply would replace, as the dry run does, and asks once whether to replace all of it
+ * (ADR-0031, Decision 7). A cancel is a no. It does not exit, because apply still has staged
+ * packages to remove.
+ *
+ * @param {import("./overwrites.js").Overwrite[]} overwrites
+ */
+async function confirmOverwrites(overwrites) {
+  logger.warn("--force would replace these with Calavera's versions:");
+  printSummaryLines(overwriteLines(overwrites, false));
+  const answer = await confirm({
+    message: `Replace ${overwrites.length === 1 ? "it" : `all ${overwrites.length}`}?`,
+    initialValue: false,
+  });
+  return answer === true;
+}
+
+/**
+ * The text of the file at `path`, or undefined when there is none.
+ *
+ * @param {string} path
+ */
+async function textIfPresent(path) {
+  return (await fileExists(path)) ? readFile(path, "utf8") : undefined;
+}
+
+/**
  * @param {{ json?: boolean, assumeYes?: boolean }} options
  * @returns {boolean}
  */
@@ -7096,11 +7323,21 @@ export async function initRecipe(options) {
   let applyResult;
 
   if (options.apply) {
+    // ADR-0024, Decision 4: init has written the recipe by now, so the remedy for a refused
+    // approval is apply's dry run, with the same --config. A dry run of init wrote no recipe, so
+    // its stops name no command.
+    const overwriteCommands = overwriteCommandsFor(
+      recipe,
+      options,
+      "apply",
+      options.manifestChoice === undefined ? [] : ["--manifest-choice", options.manifestChoice],
+    );
     applyDryRun = await applyRecipeObject(recipe, {
       ...options,
       dryRun: true,
       assumeYes: true,
       packageManager,
+      ...(options.dryRun ? {} : { overwriteCommands }),
     });
 
     if (!options.json) {
@@ -7127,9 +7364,17 @@ export async function initRecipe(options) {
         approvedArtifacts: applyDryRun.autoInstalledArtifacts,
         // ADR-0029, Decision 6: the package copies the approved dry run computed.
         approvedPackageCopies: applyDryRun.packageCopies,
-        // ADR-0024, Decision 4: init has written the recipe by now, so the remedy for a refused
-        // approved version is apply's dry run, with the same --config.
-        approvalDryRun: calaveraCommand(recipe, options.config, ["apply"], ["--dry-run"]),
+        // ADR-0031, Decision 7: an empty list approves no overwrite, although assumeYes is set.
+        approvedOverwrites: applyDryRun.overwrites.map(({ kind, path, script, digest }) => ({
+          kind,
+          path,
+          script,
+          digest: String(digest),
+        })),
+        overwriteCommands,
+        approvalDryRun: options.force
+          ? overwriteCommands.forceDryRun
+          : overwriteCommands.plainDryRun,
       });
     }
   }
@@ -8000,26 +8245,16 @@ async function cleanManagedItems(options, outcome, holders) {
 }
 
 /**
- * The start of an eject summary when eject first rolled back an artifact transaction that an
- * earlier command left pending, naming what the rollback restored and removed (#612), so the
- * person knows what that change was.
- *
- * @param {RolledBackTransaction | undefined} rolledBack
- */
-function ejectRolledBackPrefix(rolledBack) {
-  return rolledBack === undefined ? "" : `eject first ${rolledBackTransactionClause(rolledBack)}. `;
-}
-
-/**
- * `eject` (#678, ADR-0017): removes Calavera's footprint from the current directory and keeps the
- * tooling it installed. The planner and the removal are in `eject.js`; this function chooses how
- * the person approves the list. A dry run lists and changes nothing. An interactive run shows the
- * list, with each item marked edited, unedited, or "edits cannot be detected", and removes
- * nothing until the person approves all of it. A run that cannot ask refuses unless `--yes` is
- * given, and `--yes` removes only the items that match Calavera's records exactly (Decision 5).
+ * `eject` (#678, ADR-0017, ADR-0033): removes Calavera's footprint from every folder of the project
+ * and keeps the tooling it installed. The list, the check before removal, and the removal are in
+ * `eject.js`; this function finds the folders and chooses how the person approves the list. A dry run
+ * lists and changes nothing. An interactive run shows the list, with each item marked edited,
+ * unedited, or "edits cannot be detected", and removes nothing until the person approves all of it. A
+ * run that cannot ask refuses unless `--yes` is given. An approved run and `--yes` remove the same
+ * items: every one on the list.
  * Every run also reports what it keeps for the person: footprint text it does not remove, the
- * `package.json` scripts and development dependency that call Calavera, and a footprint elsewhere
- * in the workspace.
+ * `package.json` scripts and development dependency that call Calavera, and a footprint in a folder
+ * that is not part of the project.
  *
  * @param {CliOptions} options
  * @param {EjectRuntime} [runtime]
@@ -8029,104 +8264,161 @@ export async function ejectProject(options, runtime = {}) {
   const interactive = runtime.interactive ?? canPrompt(options);
   const refuse = !options.dryRun && !options.assumeYes && !interactive;
   assertEjectConfig(options.config);
-  const packageJSON = await readEjectPackageJSON();
-  const pendingTransaction = await fileExists(EJECT_TRANSACTION_PATH);
-  /** @type {RolledBackTransaction | undefined} What the rollback changed, once planEject ran it. */
-  let rolledBack;
-  /** @param {EjectResult["status"]} status @param {string} message @param {EjectResultItem[]} items @param {Pick<EjectResult, "reported" | "kept">} [found] */
-  const result = async (status, message, items, found = { reported: [], kept: [] }) => ({
+  const start = await realpath(process.cwd());
+  /** The folders that this run covers, and the recipe that `--config` adds. */
+  const findCovered = async () => {
+    const workspace = await findProjectFolders(start);
+    const [cause] = workspace.unreadable;
+    if (cause !== undefined) {
+      // Without that file, `eject` cannot know which folders belong to the project.
+      throw new Error(
+        `${EJECT_WORDS.stopped}. ${cause.message.replace(/\.$/, "")}. Repair the file, then ${EJECT_WORDS.again}.`,
+        { cause },
+      );
+    }
+    const recipePath = await checkedRecipePath(start, options.config, {
+      folders: workspace.folders,
+      readRecipe,
+    });
+    // ADR-0033, Decision 2: a workspace without a record of Calavera's is ignored.
+    const hasFootprint =
+      recipePath !== undefined || (await holdsRecord(workspace.folders, EJECT_WORDS));
+    const covered = hasFootprint
+      ? workspace
+      : { ...workspace, root: start, folders: [start], outside: [] };
+    return { workspace, recipePath, ...covered };
+  };
+  const { workspace, recipePath, root, folders, outside } = await findCovered();
+  // Read before anything is removed, so no failure here can hide what the run removed.
+  const elsewhere = await ejectFootprintElsewhere({ ...workspace, root, outside });
+
+  /** @param {string} folder */
+  const nameOf = (folder) => relative(root, folder).split(sep).join("/") || ".";
+  /** @type {import("./eject.js").Recovered} */
+  let recovered = new Map();
+  /** @type {import("./eject.js").EjectPlan[]} */
+  let plans = [];
+  /** @param {EjectResult["status"]} status @param {string} message @param {Map<import("./eject.js").EjectPlan, EjectResultItem[]>} [items] The items of each folder; as planned without it. */
+  const result = async (status, message, items) => ({
     command: /** @type {const} */ ("eject"),
     dryRun: options.dryRun,
     status,
     message,
-    items,
-    ...found,
-    packageJson: await ejectPackageJsonReport(packageJSON),
-    elsewhere: await ejectFootprintElsewhere(packageJSON.manifest),
-    ...(rolledBack === undefined ? {} : { rolledBackTransaction: rolledBack }),
+    folders: (
+      await Promise.all(
+        folders.map(async (folder) => {
+          const plan = plans.find((candidate) => candidate.root === folder);
+          const rolledBack = recovered.get(folder);
+          return {
+            directory: nameOf(folder),
+            items:
+              plan === undefined
+                ? []
+                : (items?.get(plan) ?? plan.items.map((item) => ejectResultItem(item, "planned"))),
+            reported: plan?.reported ?? [],
+            kept: plan?.kept ?? [],
+            packageJson: await ejectPackageJsonReport(folder, root),
+            ...(rolledBack === undefined ? {} : { rolledBackTransaction: rolledBack }),
+          };
+        }),
+      )
+    ).filter(hasEjectReport),
+    elsewhere,
   });
 
-  // A refused run writes nothing, so it cannot recover a pending artifact transaction, and
-  // without that recovery it cannot list the footprint (Decision 7).
-  if (refuse && pendingTransaction) {
+  // A dry run and a refused run write nothing, so they cannot recover a pending artifact
+  // transaction, and without that recovery they cannot list the footprint (ADR-0017, Decision 7).
+  const pending = (await foldersWithPendingTransaction(folders)).map((folder) =>
+    posix.join(nameOf(folder), EJECT_TRANSACTION_PATH),
+  );
+  if (pending.length > 0 && options.dryRun) {
+    throw new Error(
+      `eject --dry-run stopped, because ${pending.join(" and ")} ${pending.length === 1 ? "records" : "each record"} a pending artifact transaction, and recovering it writes files. Run eject without --dry-run, in a terminal or with --yes, or any artifacts command in that folder, to recover it first, then run eject --dry-run again.`,
+    );
+  }
+  if (pending.length > 0 && refuse) {
     return result(
       "refused",
-      `${ejectRefusal(options)} ${EJECT_TRANSACTION_PATH} also records a pending artifact transaction, which eject recovers before it lists anything; a run in a terminal or with --yes recovers it first.`,
-      [],
+      `${ejectRefusal(options)} ${pending.join(" and ")} also ${pending.length === 1 ? "records" : "each record"} a pending artifact transaction, which eject recovers before it lists anything; a run in a terminal or with --yes recovers it first.`,
     );
   }
-
-  const loadFormatter = projectFormatterLoader(process.cwd());
-  const guidance = await agentBootstrapTexts(loadFormatter);
-  // A refused run plans as a dry run, so it writes nothing.
-  const plan = await planEject({
-    dryRun: options.dryRun || refuse,
-    config: options.config,
-    guidance,
-    loadFormatter,
-  });
-  rolledBack = plan.rolledBackTransaction;
-  const found = { reported: plan.reported, kept: plan.kept };
-  // What --yes would do, so the list the person sees says it: the items it leaves for an
-  // approval, and the records it keeps while one of those items needs them (Decision 5).
-  const yesLeaves = new Set(selectEjectItems(plan, { assumeYes: true }).leave);
+  // Not even for a journal that arrived since the search above.
+  if (!options.dryRun && !refuse) recovered = await recoverPendingTransactions(folders);
+  const prefix = recoveredPrefix(folders, recovered);
+  const list = () =>
+    planEject(folders, {
+      words: EJECT_WORDS,
+      sources: {
+        mcpLaunchCommands: mcpLaunchCommands(),
+        guidanceTexts: (folder) => agentBootstrapTexts(projectFormatterLoader(folder)),
+        loadFormatter: (folder) => projectFormatterLoader(folder)(),
+      },
+      ...(recipePath === undefined ? {} : { recipe: { root: start, path: recipePath } }),
+    });
   /**
-   * The item as the result shows it, without the check values, which hold whole file texts.
+   * #612: what a rollback restored and removed is reported before the error that stops the run after
+   * it, because the rollback already changed files.
    *
-   * @param {import("./eject.js").EjectItem} item
-   * @param {EjectResultItem["outcome"]} outcome
-   * @param {string} [error]
-   * @returns {EjectResultItem}
+   * @param {() => Promise<void>} step
    */
-  const describe = (item, outcome, error) => {
-    // An MCP entry's text afterward can hold the person's other servers and their tokens, so it
-    // stays internal and the result shows `around` (ADR-0017, Amendment 3).
-    const { seen: _seen, ...visible } = item;
-    if (item.kind === "mcp-entry") delete visible.contents;
-    return {
-      ...visible,
-      outcome,
-      ...(error === undefined ? {} : { error }),
-      ...((outcome === "planned" || outcome === "left") &&
-      item.matchesRecords &&
-      yesLeaves.has(item)
-        ? { keptRecord: true }
-        : {}),
-    };
+  const afterRollback = async (step) => {
+    try {
+      await step();
+    } catch (error) {
+      if (prefix === "") throw error;
+      throw new Error(`${prefix}${error instanceof Error ? error.message : String(error)}`, {
+        cause: error,
+      });
+    }
   };
-  const planned = plan.items.map((item) => describe(item, "planned"));
-  const listed = `eject would remove ${pluralizeCount(plan.items.length, "item")}${yesSummary(
-    plan.items.filter((item) => yesLeaves.has(item)),
-    false,
-  )}.`;
-  const recovered = ejectRolledBackPrefix(rolledBack);
+  let coveredAtList = folders;
+  await afterRollback(async () => {
+    // The rollback can put something else where the recipe was, and it removes a journal, which can be
+    // all that made a folder a member. That folder stays on the list.
+    if (recovered.size > 0) coveredAtList = (await findCovered()).folders;
+    plans = await list();
+    refuseProblems(plans);
+  });
 
-  if (plan.nothingToDo) {
-    return result(
-      "nothing-to-do",
-      `${recovered}eject found no Calavera footprint to remove here.`,
-      [],
-      found,
-    );
+  const all = plans.flatMap(({ items }) => items);
+  const count = all.filter(({ unreadable }) => unreadable === undefined).length;
+  const unreadable = all.length - count;
+  const listed = plans.filter(({ items }) => items.length > 0).length;
+  const inFolders = folders.length > 1 ? ` in ${pluralizeCount(listed, "folder")}` : "";
+  const scope =
+    folders.length > 1
+      ? ` The list covers the ${folders.length} folders of the workspace at ${root}${start === root ? "" : `, although you ran eject in ${nameOf(start)}`}.`
+      : "";
+  const keptRecords = plans.flatMap((plan) =>
+    plan.keptRecords.map((path) => posix.join(nameOf(plan.root), path)),
+  );
+  const stillManaged =
+    keptRecords.length > 0
+      ? ` eject keeps ${keptRecords.join(" and ")}, for the reason below, so a part of Calavera stays in the project. Fix that, then run eject again.`
+      : "";
+
+  if (all.length === 0 && keptRecords.length === 0) {
+    return result("nothing-to-do", `${prefix}eject found no Calavera footprint to remove here.`);
   }
-
+  const left =
+    unreadable > 0
+      ? ` It cannot read ${pluralizeCount(unreadable, "item")}, and leaves ${unreadable === 1 ? "it" : "them"}.`
+      : "";
+  const summary = `eject would remove ${pluralizeCount(count, "item")}${inFolders}.${left}${scope}${stillManaged}`;
   if (options.dryRun) {
-    return result("dry-run", `Dry run complete. Nothing was changed. ${listed}`, planned, found);
+    return result("dry-run", `Dry run complete. Nothing was changed. ${summary}`);
   }
+  if (refuse) return result("refused", `${ejectRefusal(options)}${scope}`);
 
-  if (refuse) {
-    return result("refused", ejectRefusal(options), planned, found);
-  }
-
-  if (!options.assumeYes) {
+  if (!options.assumeYes && count > 0) {
     const show =
       runtime.show ??
       ((lines) => {
         for (const { text } of lines) logger.info(text);
       });
     // The same list the dry run prints, so the approval covers exactly what it names. A rollback
-    // that planEject ran has already changed files, so the list says so before the question (#612).
-    show(ejectSummaryLines(await result("dry-run", `${recovered}${listed}`, planned, found)));
+    // has already changed files, so the list says so before the question (#612).
+    show(ejectSummaryLines(await result("dry-run", `${prefix}${summary}`)));
     const ask =
       runtime.confirm ??
       (async (message) => {
@@ -8134,87 +8426,135 @@ export async function ejectProject(options, runtime = {}) {
         return answer === true && !isCancel(answer);
       });
     const approved = await ask(
-      `Remove the ${pluralizeCount(plan.items.length, "item")} listed above, including any marked edited?`,
+      `Remove the ${pluralizeCount(count, "item")} listed above${inFolders}, including any marked edited?`,
     );
     if (!approved) {
       return result(
         "cancelled",
-        rolledBack === undefined
+        prefix === ""
           ? "eject cancelled. Nothing was changed."
-          : `eject cancelled. It first ${rolledBackTransactionClause(rolledBack)}, and changed nothing else.`,
-        planned,
-        found,
+          : `eject cancelled. It first ${recoveredClauses(folders, recovered).join(", and ")}, and changed nothing else.`,
       );
     }
   }
 
-  const { remove, leave } = selectEjectItems(plan, { assumeYes: options.assumeYes });
-  const outcome = await executeEject(remove);
-  /** @type {Map<import("./eject.js").EjectItem, EjectResultItem>} */
+  // These checks cover every folder before anything goes in any of them.
+  await afterRollback(async () => {
+    await assertUnchanged(plans);
+    if (!isDeepStrictEqual((await findCovered()).folders, coveredAtList)) {
+      throw new Error(
+        `${EJECT_WORDS.stopped}, because the folders of the workspace changed since eject listed what it would remove. Run eject again to see the new list.`,
+      );
+    }
+    const again = await list();
+    refuseProblems(again);
+    assertSameList(plans, again);
+    // Once more, because the second list runs the project's formatter, which takes time. An edit made
+    // meanwhile must stop the run too.
+    await assertUnchanged(plans);
+  });
+  /** @type {Map<import("./eject.js").EjectPlan, EjectResultItem[]>} */
   const done = new Map();
-  for (const item of outcome.removed) done.set(item, describe(item, "removed"));
-  for (const { item, error } of outcome.failed)
-    done.set(item, describe(item, "failed", error.message));
-  for (const { item, reason } of outcome.skipped) done.set(item, describe(item, "skipped", reason));
-  for (const item of leave) done.set(item, describe(item, "left"));
-  const items = [
-    ...plan.items.flatMap((item) => done.get(item) ?? []),
-    // What the run created, such as `.calavera/tmp/` for staging, is in no plan, but a failure to
-    // remove it is listed.
-    ...outcome.failed
-      .filter(({ item }) => !plan.items.some(({ path }) => path === item.path))
-      .flatMap(({ item }) => done.get(item) ?? []),
-  ];
+  for (const plan of plans)
+    done.set(plan, ejectOutcomeItems(plan, await removeItems(plan, EJECT_WORDS)));
+
   // Counted from the list, so the message never counts what the person cannot see.
-  const notRemoved = items.filter(
-    ({ outcome }) => outcome === "failed" || outcome === "skipped",
-  ).length;
-  const removed = `${recovered}Removed ${pluralizeCount(outcome.removed.length, "item")}${yesSummary(leave, true)}.`;
-  const approveLeft =
-    leave.length > 0 ? " Run eject in a terminal to review and approve what is left." : "";
-  if (notRemoved > 0) {
-    return result(
-      "failed",
-      `${removed} ${pluralizeCount(notRemoved, "item")} could not be removed; each one says why below. Fix the cause, then run eject again.${approveLeft}`,
-      items,
-      found,
-    );
+  const outcomes = [...done.values()].flat().map(({ outcome }) => outcome);
+  const removed = outcomes.filter((outcome) => outcome === "removed").length;
+  const notRemoved = outcomes.length - removed;
+  // A run in a folder always covers that folder, also when the workspace holds no record anymore.
+  const failedIn = plans
+    .filter((plan) => done.get(plan)?.some(({ outcome }) => outcome !== "removed"))
+    .map(({ root: folder }) => (folder === root ? "the workspace root" : nameOf(folder)));
+  const headline = `${prefix}Removed ${pluralizeCount(removed, "item")}${inFolders}.`;
+  if (notRemoved > 0 || keptRecords.length > 0) {
+    const failures =
+      notRemoved > 0
+        ? ` ${pluralizeCount(notRemoved, "item")} could not be removed; each one says why below. Fix the cause, then run eject again${folders.length > 1 ? ` in ${failedIn.join(" and ")}` : ""}.`
+        : "";
+    return result("failed", `${headline}${failures}${stillManaged}`, done);
   }
-  return result("ejected", `${removed}${approveLeft}`, items, found);
+  return result("ejected", headline, done);
 }
 
 /**
- * What `--yes` leaves, in words: the items that need an approval, and the records it keeps while
- * one of them needs them. Empty when it leaves nothing. A kept record never comes without an item
- * that needs an approval, because only such an item needs a record.
+ * An item as the result shows it, without the value the check before removal compares. The text an MCP
+ * harness file or a hook script holds afterward can include tokens, so it stays internal too
+ * (ADR-0017, Amendment 3).
  *
- * @param {import("./eject.js").EjectItem[]} leave From `selectEjectItems` with `assumeYes`.
- * @param {boolean} done Whether `--yes` has run, so the words are in the past tense.
+ * @param {import("./eject.js").EjectItem} item
+ * @param {EjectResultItem["outcome"]} outcome
+ * @param {string} [error]
+ * @returns {EjectResultItem}
  */
-function yesSummary(leave, done) {
-  if (leave.length === 0) return "";
-  const approvals = leave.filter(({ matchesRecords }) => !matchesRecords).length;
-  const records = leave.length - approvals;
-  const [leaves, keeps, left] = done
-    ? ["left", "kept", "left"]
-    : ["would leave", "would keep", "leaves"];
-  const needing = approvals === 1 ? `the item it ${left} needs` : `the items it ${left} need`;
-  return `; --yes ${leaves} ${pluralizeCount(approvals, "item")} for an interactive approval${records > 0 ? `, and ${keeps} ${pluralizeCount(records, "record")} that ${needing}` : ""}`;
+function ejectResultItem(item, outcome, error) {
+  const { seen: _seen, unreadable: _unreadable, wholeFolder: _wholeFolder, ...visible } = item;
+  if (item.kind === "mcp-entry" || item.kind === "hook-script") delete visible.contents;
+  // A file that goes whole with Calavera's own text loses no line of the person's.
+  if (item.kind === "guidance-section" && item.action === "delete" && item.edits === "unedited") {
+    delete visible.removedLines;
+  }
+  return { ...visible, outcome, ...(error === undefined ? {} : { error }) };
 }
 
 /**
- * The project's `package.json`, which `eject` only reads for its reports. A file that cannot be
- * read stops nothing, because `eject` never writes it; the report says why it is missing.
+ * The items of one folder with what the run did to each, in the order of the list. What the run
+ * created, such as `.calavera/tmp/` for staging, is in no list, but a failure to remove it is shown.
  *
+ * @param {import("./eject.js").EjectPlan} plan
+ * @param {import("./eject.js").EjectOutcome} outcome
+ * @returns {EjectResultItem[]}
+ */
+function ejectOutcomeItems(plan, { removed, failed, skipped }) {
+  /** @type {Map<import("./eject.js").EjectItem, EjectResultItem>} */
+  const done = new Map([
+    ...removed.map((item) => /** @type {const} */ ([item, ejectResultItem(item, "removed")])),
+    ...failed.map(
+      ({ item, error }) =>
+        /** @type {const} */ ([item, ejectResultItem(item, "failed", error.message)]),
+    ),
+    ...skipped.map(
+      ({ item, reason }) => /** @type {const} */ ([item, ejectResultItem(item, "skipped", reason)]),
+    ),
+  ]);
+  const listed = plan.items.flatMap((item) => done.get(item) ?? []);
+  const unlisted = failed.filter(({ item }) => !plan.items.includes(item));
+  return [...listed, ...unlisted.flatMap(({ item }) => done.get(item) ?? [])];
+}
+
+/**
+ * Whether a folder has anything to say. The others are left out of the result.
+ *
+ * @param {EjectFolderResult} folder
+ */
+function hasEjectReport({ items, reported, kept, packageJson: manifest, rolledBackTransaction }) {
+  return (
+    items.length > 0 ||
+    reported.length > 0 ||
+    kept.length > 0 ||
+    manifest.scripts.length > 0 ||
+    manifest.devDependency !== undefined ||
+    manifest.problem !== undefined ||
+    rolledBackTransaction !== undefined
+  );
+}
+
+/**
+ * The `package.json` of a folder, which `eject` only reads for its reports. A file that cannot be
+ * read stops nothing here, because `eject` never writes it; the report says why it is missing. The
+ * search for the folders of the project has already stopped when it needed the file.
+ *
+ * @param {string} directory
  * @returns {Promise<{ manifest: PackageJSON, problem?: string }>}
  */
-async function readEjectPackageJSON() {
+async function readEjectPackageJSON(directory) {
   try {
-    const manifest = await readPackageJSONIfPresent();
+    const manifest = await readJSON(join(directory, "package.json"));
     return isPlainObject(manifest)
       ? { manifest }
       : { manifest: {}, problem: "package.json does not hold a JSON object" };
   } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return { manifest: {} };
     return {
       manifest: {},
       problem: `package.json could not be read (${error instanceof Error ? error.message : String(error)})`,
@@ -8232,7 +8572,7 @@ function ejectRefusal(options) {
     ...(options.json ? ["--json is set"] : []),
     ...(process.stdin.isTTY ? [] : ["stdin is not a terminal"]),
   ];
-  return `eject cannot ask for confirmation because ${reasons.length > 0 ? reasons.join(" and ") : "it is not running interactively"}, so it changed nothing. Run eject in a terminal to review and approve the list, or pass --yes to remove only the items that match Calavera's records exactly.`;
+  return `eject cannot ask for confirmation because ${reasons.length > 0 ? reasons.join(" and ") : "it is not running interactively"}, so it changed nothing. Run eject in a terminal to review and approve the list, or pass --yes to remove everything on the list, including files you edited.`;
 }
 
 /**
@@ -8241,14 +8581,16 @@ function ejectRefusal(options) {
  * when Vite+ manages the project. `eject` reports them and never writes `package.json` (ADR-0017,
  * Decision 4).
  *
- * @param {{ manifest: PackageJSON, problem?: string }} read From `readEjectPackageJSON`.
- * @returns {Promise<EjectResult["packageJson"]>}
+ * @param {string} directory A folder of the project.
+ * @param {string} root The root of the project, whose package manager a member uses.
+ * @returns {Promise<EjectFolderResult["packageJson"]>}
  */
-async function ejectPackageJsonReport({ manifest: packageJSON, problem }) {
+async function ejectPackageJsonReport(directory, root) {
+  const { manifest: packageJSON, problem } = await readEjectPackageJSON(directory);
   if (problem !== undefined) {
     return {
       scripts: [],
-      problem: `${problem}, so eject cannot report the scripts or the development dependency that call Calavera, or name a footprint in the workspace packages it lists. eject never changes package.json; fix it and run eject again to see them.`,
+      problem: `${problem}, so eject cannot report the scripts or the development dependency that call Calavera. eject never changes package.json; fix it and run eject again to see them.`,
     };
   }
   const scripts = Object.entries(packageJSON.scripts ?? {}).flatMap(([name, value]) =>
@@ -8261,46 +8603,42 @@ async function ejectPackageJsonReport({ manifest: packageJSON, problem }) {
   if (!Object.hasOwn(devDependencies, name)) {
     return { scripts };
   }
-  const packageManager = detectPackageManager(packageJSON) ?? "npm";
-  const command = devDependencyRemoveCommand(packageManager, await detectVitePlus(process.cwd()), [
+  const packageManager =
+    detectPackageManager(packageJSON, directory) ??
+    detectPackageManager((await readEjectPackageJSON(root)).manifest, root) ??
+    "npm";
+  const command = devDependencyRemoveCommand(packageManager, await detectVitePlus(directory), [
     name,
   ]);
   return { scripts, devDependency: { name, removeCommand: formatCommand(command) } };
 }
 
 /**
- * The footprint in other directories of the workspace, which `eject` names so the person can run
- * it there too (ADR-0017, Decision 8): at the repository root, when `eject` runs below it, and in
- * each workspace package, when it runs at a workspace root.
+ * The footprint in folders that are not part of the project, which `eject` names so the person can
+ * run it there too: a folder that a workspace root lists but that `findProjectFolders` left out, and
+ * the root of the Git repository (ADR-0033, Decision 2).
  *
- * @param {PackageJSON} packageJSON
+ * @param {import("./workspace-folders.js").ProjectFolders} project
  * @returns {Promise<EjectResult["elsewhere"]>}
  */
-async function ejectFootprintElsewhere(packageJSON) {
-  const directory = process.cwd();
-  /** @type {string[]} */
-  const locations = [];
-  const repositoryRoot = findRepositoryRoot(directory);
-  if (repositoryRoot !== undefined) locations.push(repositoryRoot);
-  const patterns =
-    (await workspacePackagePatterns(directory, packageJSON, "pnpm")) ??
-    (await workspacePackagePatterns(directory, packageJSON, "npm"));
-  if (patterns) {
-    /** @type {string[]} */
-    const members = [];
-    for await (const manifestPath of workspaceMemberManifests(directory, patterns)) {
-      members.push(join(directory, dirname(manifestPath)));
-    }
-    locations.push(...members.sort());
+async function ejectFootprintElsewhere({ root, folders, outside }) {
+  const repositoryRoot = findRepositoryRoot(root);
+  const locations = [...outside];
+  if (
+    repositoryRoot !== undefined &&
+    ![...folders, ...outside.map(({ directory }) => directory)].includes(repositoryRoot)
+  ) {
+    locations.unshift({
+      directory: repositoryRoot,
+      reason: "it is the root of the Git repository, and its workspace does not list this project",
+    });
   }
   /** @type {EjectResult["elsewhere"]} */
   const elsewhere = [];
-  // A workspace that lists `.` among its packages, or a root met twice, is not elsewhere.
-  for (const location of new Set(locations)) {
-    if (location === directory) continue;
-    const paths = await footprintIn(location);
+  for (const { directory, reason } of locations) {
+    const paths = await footprintIn(directory);
     if (paths.length > 0) {
-      elsewhere.push({ directory: relative(directory, location).split(sep).join("/"), paths });
+      elsewhere.push({ directory: relative(root, directory).split(sep).join("/"), reason, paths });
     }
   }
   return elsewhere;
@@ -8458,8 +8796,9 @@ Options:
   --new [args]         Scaffold a new project with vp create, then run --init there
                        Every token after --new goes to vp create unchanged
   --dry-run            Preview writes. For apply and update, a recipe that selects
-                       an artifact writes only in .calavera/tmp/, the plan the
-                       next apply uses; any other dry run changes no files
+                       an artifact, or a --force run that would replace something,
+                       writes only in .calavera/tmp/, the plan the next apply uses;
+                       any other dry run only deletes an earlier plan
   --apply              Preview and optionally apply after composing a recipe
   --config <path>      Recipe path, defaults to calavera.config.json
                        Before --new: copy this recipe into the new project
@@ -8476,17 +8815,16 @@ Options:
   --check-updates      Allow artifacts status to query the registry
   --mcp-harness <host> claude-code, codex, cursor, opencode, or skip
   --json               Print JSON output
-  --yes                Use defaults and skip prompts; with eject, remove only the
-                       items that match Calavera's records exactly; init --yes
+  --yes                Use defaults and skip prompts; eject --yes removes
+                       everything eject --dry-run lists, edited files
+                       included, in every folder of the workspace; init --yes
                        never replaces a calavera.config.json that differs
   --no-install         Write files without installing dependencies during apply
-  --reown-managed-file <path>
-                       Replace an edited, tracked managed file's contents with
-                       Calavera's; the edits are lost unless you save a copy first
-  --reown-package-script <name>
-                       Replace a package.json script Calavera keeps as your own
-                       with Calavera's value; your value is lost unless you save
-                       a copy first
+  --force              With apply, update, or init --apply: replace the managed
+                       files, AI artifacts, and package.json scripts that apply
+                       would otherwise stop on or keep as your own. Your version
+                       is lost unless you save a copy first; --dry-run --force
+                       lists each one
   --manifest-choice <choice>
                       Without a package.json here but with one above: create-here,
                       apply-at-ancestor, or abandon
@@ -8742,9 +9080,10 @@ function printResult(result, asJSON = false, { dryRun: commandDryRun = false, no
 function printArtifactCacheBlock(result) {
   if (result.dryRun) {
     for (const change of /** @type {IgnoreChange[]} */ (result.ignoreChanges ?? [])) {
-      // No file line above it, so the line names the file (#1135).
-      if (change.type !== "unchanged") {
-        logger.info(ignoreChangeLine(change, true, { namePath: true }));
+      // No file line above it, so the line names the file (#1135). A block that is in place needs
+      // no line, but the lines Calavera leaves to the person do (ADR-0033, Decision 6).
+      if (change.type !== "unchanged" || change.skippedLines !== undefined) {
+        for (const line of ignoreChangeLines(change, true, { namePath: true })) logger.info(line);
       }
     }
   }
@@ -9052,6 +9391,12 @@ export async function runCli() {
     versionNotice = startVersionCheck(options, args);
     await main(options);
   } catch (error) {
+    // ADR-0031, Decision 7: answering no is not a failure. The question is only asked in a terminal,
+    // so there is no JSON result to print.
+    if (errorOfType(error, OverwritesDeclined)) {
+      logger.info(error instanceof Error ? error.message : String(error));
+      return;
+    }
     // A command that throws while it runs prints the same redacted text as plain output, or, with
     // `--json`, as a JSON result, because `--json` always prints JSON (#1227).
     printStop(

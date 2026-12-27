@@ -1086,32 +1086,37 @@ test("a package.json script name is not a listing of the package it shares a nam
   );
 });
 
-test("the script-name mask covers the Project group's kept and handed-back script lines (ADR-0025)", () => {
-  // Each line names the script it keeps, and the kept line names it again in the command that
-  // hands it back, while the Integrations group lists the knip package once.
+test("the script-name mask covers the Project group's kept script line, and nothing in the Overwrites group counts (ADR-0025, ADR-0031)", () => {
+  // Each line names the script it keeps, while the Integrations group lists the knip package once.
   const kept =
-    '  Inspection warning: package.json script knip is "knip --production", not Calavera\'s "knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: npm create project-calavera apply -- --reown-package-script knip';
+    '  Inspection warning: package.json script knip is "knip --production", not Calavera\'s "knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: `npm create project-calavera apply -- --dry-run --force`. It lists everything `--force` would replace, not only this script.';
   const keptWithFlags =
-    "  Inspection warning: package.json script knip is 42, not Calavera's \"knip\", so Calavera keeps it as your own script. To replace it with Calavera's value, run: pnpm dlx create-project-calavera apply --reown-package-script knip --package-manager pnpm --config recipes/web.json";
-  const handedBack =
-    '  Inspection warning: package.json script knip is "knip --production", not Calavera\'s "knip"; apply will replace it with Calavera\'s value, so your value is lost unless you save a copy first.';
+    "  Inspection warning: package.json script knip is 42, not Calavera's \"knip\", so Calavera keeps it as your own script. To replace it with Calavera's value, run: `pnpm dlx create-project-calavera apply --dry-run --force --package-manager pnpm --config recipes/web.json`. It lists everything `--force` would replace, not only this script.";
   const listed = ["Integrations:", "  knip"];
-  for (const line of [kept, keptWithFlags, handedBack]) {
+  for (const line of [kept, keptWithFlags]) {
     assert.deepEqual(listingViolations([...listed, "Project:", line].join("\n"), ["knip"]), []);
   }
+  const overwrites = [
+    "Overwrites:",
+    '  package.json script knip is "knip --production", not Calavera\'s "knip"; apply will replace it with Calavera\'s value, so your value is lost unless you save a copy first.',
+    "  knip.json is not recorded as Calavera-managed.",
+    "    Your knip.json:",
+    '      "{}"',
+    "",
+  ];
+  assert.deepEqual(
+    listingViolations([...overwrites, ...listed, "Files:", "  Wrote knip.json"].join("\n"), [
+      "knip",
+      "knip.json",
+    ]),
+    [],
+  );
   // Outside the Project group, or in another shape, the name still counts.
   assert.deepEqual(listingViolations([...listed, "Notes:", kept].join("\n"), ["knip"]), [
-    "knip is printed 3 times",
+    "knip is printed 2 times",
   ]);
   assert.deepEqual(
     listingViolations([...listed, "Project:", "  Inspection warning: knip is kept"].join("\n"), [
-      "knip",
-    ]),
-    ["knip is printed 2 times"],
-  );
-  // A command that names another script masks neither name.
-  assert.deepEqual(
-    listingViolations([...listed, "Project:", kept.replace(/knip$/, "lint:styles")].join("\n"), [
       "knip",
     ]),
     ["knip is printed 2 times"],
@@ -2668,29 +2673,21 @@ test("the app vp check check fails when vp check does, and names its output", as
 // The eject checks (#1074): a stubbed CLI over a real project directory, so the footprint that
 // remains is read by the same `footprintIn` the release candidate ships.
 
-// The .gitignore holds an integration block eject keeps (ADR-0017 Decision 3) and the
-// artifact-cache block it removes.
-const GITIGNORE_KEPT =
-  "node_modules\n# calavera:stylelint:start\n.stylelintcache\n# calavera:stylelint:end\n";
-const GITIGNORE_BEFORE = `${GITIGNORE_KEPT}# calavera:artifact-cache:start\n.calavera/cache/\n# calavera:artifact-cache:end\n`;
+// The .gitignore holds an integration block, whose markers eject removes and whose line it keeps
+// (ADR-0033, Decision 6), and the artifact-cache block, which goes whole.
+const GITIGNORE_KEPT = "node_modules\n.stylelintcache\n";
+const GITIGNORE_BEFORE =
+  "node_modules\n# calavera:stylelint:start\n.stylelintcache\n# calavera:stylelint:end\n# calavera:artifact-cache:start\n.calavera/cache/\n# calavera:artifact-cache:end\n";
 
 const EJECT_PLAN = [
-  { kind: "state", path: ".calavera/state.json", matchesRecords: true },
-  { kind: "cache", path: ".calavera/cache", matchesRecords: true },
-  { kind: "lock", path: ".calavera/artifacts.lock.json", matchesRecords: true, keptRecord: true },
-  { kind: "recipe", path: "calavera.config.json", matchesRecords: false },
-  { kind: "package-folder", path: ".calavera/packages/skill-x/1.0.0", matchesRecords: false },
-  { kind: "mcp-notes", path: ".agents/calavera/mcp.md", matchesRecords: true },
-  {
-    kind: "artifact-cache-block",
-    path: ".gitignore",
-    action: "edit",
-    matchesRecords: true,
-    contents: GITIGNORE_KEPT,
-  },
+  { kind: "state", path: ".calavera/state.json" },
+  { kind: "cache", path: ".calavera/cache" },
+  { kind: "lock", path: ".calavera/artifacts.lock.json" },
+  { kind: "recipe", path: "calavera.config.json" },
+  { kind: "package-folder", path: ".calavera/packages/skill-x/1.0.0" },
+  { kind: "mcp-notes", path: ".agents/calavera/mcp.md" },
+  { kind: "gitignore", path: ".gitignore", action: "edit", contents: GITIGNORE_KEPT },
 ];
-const EJECT_REMOVES = EJECT_PLAN.filter((item) => item.matchesRecords && !item.keptRecord);
-const EJECT_LEAVES = EJECT_PLAN.filter((item) => !EJECT_REMOVES.includes(item));
 
 const ejectDryRunOutput = [
   "Dry run complete. Nothing was changed. eject would remove 7 items.",
@@ -2699,13 +2696,10 @@ const ejectDryRunOutput = [
   ...EJECT_PLAN.map(({ path }) => `  ${path} (unedited)`),
 ].join("\n");
 const ejectYesOutput = [
-  "Removed 4 items; --yes left 2 items for an interactive approval.",
+  "Removed 7 items.",
   "",
   "Removed:",
-  ...EJECT_REMOVES.map(({ path }) => `  ${path} (unedited)`),
-  "",
-  "Left for an interactive run:",
-  ...EJECT_LEAVES.map(({ path }) => `  ${path} (edits cannot be detected)`),
+  ...EJECT_PLAN.map(({ path }) => `  ${path} (unedited)`),
 ].join("\n");
 
 /**
@@ -2726,6 +2720,7 @@ const ejectYesOutput = [
  *   commitFails?: boolean,
  *   secondRun?: Record<string, unknown>,
  *   kept?: string[],
+ *   otherFolders?: string[],
  *   yesDeletes?: string[],
  *   yesWrites?: Record<string, string>,
  *   yesModes?: Record<string, number>,
@@ -2801,9 +2796,20 @@ async function ejectFixture(options = {}) {
       if (args.join(" ") === "eject --dry-run --json") {
         const report = {
           status: "dry-run",
-          items: plan,
-          reported: (options.reported ?? []).map((path) => ({ path, reason: "edited" })),
-          kept: options.kept ?? [],
+          folders: [
+            {
+              directory: ".",
+              items: plan,
+              reported: (options.reported ?? []).map((path) => ({ path, reason: "edited" })),
+              kept: options.kept ?? [],
+            },
+            ...(options.otherFolders ?? []).map((directory) => ({
+              directory,
+              items: [],
+              reported: [],
+              kept: [],
+            })),
+          ],
         };
         return result(display, exitCode, JSON.stringify(report));
       }
@@ -2813,15 +2819,20 @@ async function ejectFixture(options = {}) {
         return result(display, exitCode, options.dryRunOutput ?? ejectDryRunOutput);
       }
       if (args.join(" ") === "eject --yes") {
-        for (const item of plan.filter(
-          ({ matchesRecords, keptRecord }) => matchesRecords && !keptRecord,
-        )) {
+        for (const item of plan) {
           if ((options.yesKeeps ?? []).includes(item.path)) continue;
           if (item.action === "edit") await writeFile(join(cwd, item.path), item.contents ?? "");
           else await rm(join(cwd, item.path), { recursive: true, force: true });
         }
         // Like eject, remove a Calavera folder its last item leaves empty.
-        await rmdir(join(cwd, ".agents/calavera")).catch(() => {});
+        for (const path of [
+          ".agents/calavera",
+          ".calavera/packages/skill-x",
+          ".calavera/packages",
+          ".calavera",
+        ]) {
+          await rmdir(join(cwd, path)).catch(() => {});
+        }
         for (const path of options.yesDeletes ?? []) {
           await rm(join(cwd, path), { recursive: true, force: true });
         }
@@ -2834,12 +2845,7 @@ async function ejectFixture(options = {}) {
         return result(display, exitCode, options.yesOutput ?? ejectYesOutput);
       }
       if (args.join(" ") === "eject --yes --json") {
-        const report = options.secondRun ?? {
-          status: "ejected",
-          items: EJECT_LEAVES.map((item) => ({ ...item, outcome: "left" })),
-          reported: [],
-          kept: [],
-        };
+        const report = options.secondRun ?? { status: "nothing-to-do", folders: [] };
         return result(display, exitCode, JSON.stringify(report));
       }
       return result(display, 127, `unexpected command ${display}`);
@@ -2872,7 +2878,7 @@ const EJECT_CHECK_IDS = [
   "eject-second-run",
 ];
 
-test("the eject checks pass when eject leaves only what ADR-0017 keeps and the toolchain runs (#1074)", async () => {
+test("the eject checks pass when eject leaves only what it reports and the toolchain runs (#1074)", async () => {
   const { context, calls, pnpmOptions, source } = await ejectFixture();
   for (const id of EJECT_CHECK_IDS) await ejectCheck(id).run(context);
   // vp check and the scripts run in the ejected copy, with the five-minute limit the pasted
@@ -2897,14 +2903,14 @@ test("the eject checks fail when a footprint item remains that --yes must remove
   const kept = await ejectFixture({ yesKeeps: [".agents/calavera/mcp.md"] });
   await assertCheckFails(
     ejectCheck("eject-yes-footprint").run(kept.context),
-    /only the footprint ADR-0017 keeps/,
+    /only the footprint eject keeps and reports/,
     /^\.agents\/calavera\/mcp\.md$/m,
   );
   // A package folder the plan never named counts too, although its parent folder may stay.
   const extra = await ejectFixture({ extraFiles: [".calavera/packages/other/2.0.0/package.json"] });
   await assertCheckFails(
     ejectCheck("eject-yes-footprint").run(extra.context),
-    /only the footprint ADR-0017 keeps/,
+    /only the footprint eject keeps and reports/,
     /^\.calavera\/packages\/other\/2\.0\.0\/package\.json$/m,
   );
   // A file in Calavera's folders that eject does not name is a footprint eject does not know.
@@ -2958,49 +2964,39 @@ test("the eject checks fail when vp check or a generated script fails after ejec
   assert.ok(!script.calls.includes("pnpm run build"));
 });
 
-test("a second eject passes with nothing to do, and fails when it removes or leaves something new (#1074)", async () => {
-  const nothingToDo = { status: "nothing-to-do", items: [], reported: [], kept: [] };
-  // Nothing to do is right only when the first run left nothing.
-  const done = await ejectFixture({
-    plan: EJECT_PLAN.map((item) => ({ ...item, matchesRecords: true, keptRecord: undefined })),
-    secondRun: nothingToDo,
-  });
-  await ejectCheck("eject-second-run").run(done.context);
-  // Otherwise --yes removed the recipe, a package folder, or a record it had to leave.
-  const overRemoved = await ejectFixture({ secondRun: nothingToDo });
+test("a second eject passes with nothing to do, and fails when it lists or removes anything (#1074)", async () => {
+  await ejectCheck("eject-second-run").run((await ejectFixture()).context);
+  for (const outcome of ["removed", "failed", "planned"]) {
+    const { context } = await ejectFixture({
+      secondRun: {
+        status: "ejected",
+        folders: [
+          { directory: ".", items: [{ ...EJECT_PLAN[0], outcome }], reported: [], kept: [] },
+        ],
+      },
+    });
+    await assert.rejects(ejectCheck("eject-second-run").run(context), (error) => {
+      assert.ok(error instanceof CheckFailure);
+      assert.equal(error.expected, "a second eject to have nothing to do");
+      assert.equal(error.actual, `status ejected\n.calavera/state.json (${outcome})`);
+      return true;
+    });
+  }
+  // Another status without items is wrong too.
+  const { context } = await ejectFixture({ secondRun: { status: "failed", folders: [] } });
   await assertCheckFails(
-    ejectCheck("eject-second-run").run(overRemoved.context),
-    /a second eject to have nothing to remove/,
-    /^status nothing-to-do:\n\.calavera\/artifacts\.lock\.json \(not listed\)\ncalavera\.config\.json \(not listed\)/,
+    ejectCheck("eject-second-run").run(context),
+    /nothing to do/,
+    /^status failed$/,
   );
-  const removes = await ejectFixture({
-    secondRun: {
-      status: "ejected",
-      items: [
-        ...EJECT_LEAVES.map((item) => ({ ...item, outcome: "left" })),
-        { ...EJECT_REMOVES[0], outcome: "removed" },
-      ],
-      reported: [],
-      kept: [],
-    },
-  });
+});
+
+test("the eject checks fail when eject reports more than the one folder of the project (#1602)", async () => {
+  const { context } = await ejectFixture({ otherFolders: ["packages/app"] });
   await assertCheckFails(
-    ejectCheck("eject-second-run").run(removes.context),
-    /a second eject to have nothing to remove/,
-    /\.calavera\/state\.json \(removed\)/,
-  );
-  const differs = await ejectFixture({
-    secondRun: {
-      status: "ejected",
-      items: [{ ...EJECT_PLAN.find(({ kind }) => kind === "recipe"), outcome: "left" }],
-      reported: [],
-      kept: [],
-    },
-  });
-  await assertCheckFails(
-    ejectCheck("eject-second-run").run(differs.context),
-    /a second eject to have nothing to remove/,
-    /\.calavera\/artifacts\.lock\.json \(not listed\)/,
+    ejectCheck("eject-yes-footprint").run(context),
+    /to report one folder/,
+    /\., packages\/app$/,
   );
 });
 
@@ -3010,10 +3006,7 @@ test("the eject checks name exactly what remains, and allow what eject keeps and
   });
   await assert.rejects(ejectCheck("eject-yes-footprint").run(context), (error) => {
     assert.ok(error instanceof CheckFailure);
-    assert.equal(
-      error.expected,
-      "only the footprint ADR-0017 keeps after --yes: .calavera/artifacts.lock.json, calavera.config.json, .calavera/packages/skill-x/1.0.0",
-    );
+    assert.equal(error.expected, "only the footprint eject keeps and reports after --yes: nothing");
     assert.equal(
       error.actual,
       "still in the project:\n.calavera/state.json\n.agents/calavera/mcp.md",
@@ -3030,21 +3023,8 @@ test("the eject checks name exactly what remains, and allow what eject keeps and
   const empty = await ejectFixture({ extraDirectories: [".calavera/.staging"] });
   await assertCheckFails(
     ejectCheck("eject-yes-footprint").run(empty.context),
-    /only the footprint ADR-0017 keeps/,
+    /only the footprint eject keeps and reports/,
     /^\.calavera\/\.staging$/m,
-  );
-  // Only the recipe and package folders may stay unmatched: any other item --yes leaves means
-  // eject took Calavera's own text for an edit in a project nobody edited.
-  const misread = await ejectFixture({
-    plan: EJECT_PLAN.map((item) =>
-      item.kind === "mcp-notes" ? { ...item, matchesRecords: false } : item,
-    ),
-    yesKeeps: [".agents/calavera/mcp.md"],
-  });
-  await assertCheckFails(
-    ejectCheck("eject-yes-footprint").run(misread.context),
-    /only the footprint ADR-0017 keeps/,
-    /^\.agents\/calavera\/mcp\.md$/m,
   );
   const unknown = await ejectFixture({ kept: [".calavera/a.json", ".calavera/b.json"] });
   await assertCheckFails(
@@ -3056,7 +3036,7 @@ test("the eject checks name exactly what remains, and allow what eject keeps and
 
 test("each eject check fails when the eject run it reads exits with an error (#1074)", async () => {
   for (const [args, ids] of /** @type {Array<[string, string[]]>} */ ([
-    ["eject --dry-run --json", EJECT_CHECK_IDS.filter((id) => id !== "eject-keeps-toolchain")],
+    ["eject --dry-run --json", ["eject-dry-run-output", "eject-yes-footprint"]],
     ["eject --dry-run", ["eject-dry-run-output"]],
     ["eject --yes", ["eject-yes-footprint", "eject-keeps-toolchain", "eject-second-run"]],
     ["eject --yes --json", ["eject-second-run"]],
@@ -3073,35 +3053,6 @@ test("the eject checks use the applied project when the commit failed (#1074)", 
   for (const id of EJECT_CHECK_IDS) await ejectCheck(id).run(context);
 });
 
-test("a second eject fails when it removes or fails an item the first run left (#1074)", async () => {
-  const { context } = await ejectFixture({
-    secondRun: {
-      status: "failed",
-      items: EJECT_LEAVES.map((item, index) => ({
-        ...item,
-        outcome: index === 0 ? "failed" : "left",
-      })),
-    },
-  });
-  await assert.rejects(ejectCheck("eject-second-run").run(context), (error) => {
-    assert.ok(error instanceof CheckFailure);
-    assert.equal(
-      error.expected,
-      "a second eject to have nothing to remove, and to list only what the first left: .calavera/artifacts.lock.json, calavera.config.json, .calavera/packages/skill-x/1.0.0",
-    );
-    assert.equal(error.actual, "status failed:\n.calavera/artifacts.lock.json (failed)");
-    return true;
-  });
-  const two = await ejectFixture({
-    secondRun: { status: "ejected", items: [] },
-  });
-  await assertCheckFails(
-    ejectCheck("eject-second-run").run(two.context),
-    /nothing to remove/,
-    /\(not listed\)\n.*\(not listed\)\n.*\(not listed\)$/,
-  );
-});
-
 test("the footprint check reads footprintIn from the release candidate's own eject.js (#1074)", async () => {
   const { context } = await ejectFixture();
   const candidate = await mkdtemp(join(scratch, "candidate-"));
@@ -3114,7 +3065,7 @@ test("the footprint check reads footprintIn from the release candidate's own eje
   context.calavera.packageDirectory = candidate;
   await assertCheckFails(
     ejectCheck("eject-yes-footprint").run(context),
-    /only the footprint ADR-0017 keeps/,
+    /only the footprint eject keeps and reports/,
     /^candidate-only\.json$/m,
   );
 });
@@ -3158,31 +3109,10 @@ test("eject-yes-footprint fails when --yes deletes or edits anything its plan do
     /each planned edit to leave the text the dry run showed/,
     /^\.gitignore \(not the text the dry run planned\)$/,
   );
-  // An edit --yes leaves for an interactive run must leave the file as it was.
-  const leftEdit = await ejectFixture({
-    plan: EJECT_PLAN.map((item) =>
-      item.kind === "artifact-cache-block" ? { ...item, keptRecord: true } : item,
-    ),
-  });
-  await ejectCheck("eject-yes-footprint").run(leftEdit.context);
-  const leftEditWritten = await ejectFixture({
-    plan: EJECT_PLAN.map((item) =>
-      item.kind === "artifact-cache-block" ? { ...item, keptRecord: true } : item,
-    ),
-    yesWrites: { ".gitignore": GITIGNORE_KEPT },
-  });
-  await assertCheckFails(
-    ejectCheck("eject-yes-footprint").run(leftEditWritten.context),
-    /each planned edit/,
-    /^\.gitignore \(changed, although --yes leaves it\)$/,
-  );
   // An MCP entry's text afterward stays out of the JSON (ADR-0017, Amendment 3), so only the
   // path rule covers it.
   const mcpEntry = await ejectFixture({
-    plan: [
-      ...EJECT_PLAN,
-      { kind: "mcp-entry", path: ".mcp.json", action: "edit", matchesRecords: true },
-    ],
+    plan: [...EJECT_PLAN, { kind: "mcp-entry", path: ".mcp.json", action: "edit" }],
     extraFiles: [".mcp.json"],
     yesOutput: `${ejectYesOutput}\n  .mcp.json (unedited)`,
     dryRunOutput: `${ejectDryRunOutput}\n  .mcp.json (unedited)`,
@@ -3202,32 +3132,6 @@ test("eject-yes-footprint fails when --yes deletes or edits anything its plan do
     /change only the items its dry run planned/,
     /^notes\.md \(added\)$/m,
   );
-});
-
-test("eject-yes-footprint fails when --yes changes anything it must leave (#1074)", async () => {
-  const cases = /** @type {Array<[Parameters<typeof ejectFixture>[0], string]>} */ ([
-    [
-      { yesDeletes: [".calavera/packages/skill-x/1.0.0/payload/SKILL.md"] },
-      ".calavera/packages/skill-x/1.0.0/payload/SKILL.md (removed, although --yes leaves .calavera/packages/skill-x/1.0.0)",
-    ],
-    [
-      { yesWrites: { ".calavera/artifacts.lock.json": '{"rewritten":true}\n' } },
-      ".calavera/artifacts.lock.json (changed, although --yes leaves it)",
-    ],
-    [
-      { yesWrites: { "calavera.config.json": '{"rewritten":true}\n' } },
-      "calavera.config.json (changed, although --yes leaves it)",
-    ],
-  ]);
-  for (const [options, line] of cases) {
-    const { context } = await ejectFixture(options);
-    await assert.rejects(ejectCheck("eject-yes-footprint").run(context), (error) => {
-      assert.ok(error instanceof CheckFailure);
-      assert.match(error.expected, /change only the items its dry run planned/);
-      assert.equal(error.actual, line);
-      return true;
-    });
-  }
 });
 
 test("eject-yes-footprint notices a file that loses its executable bit (#1074)", async () => {
@@ -3251,7 +3155,8 @@ test("eject-yes-footprint allows an empty removed folder only in Calavera's own 
   );
   const inside = await ejectFixture({
     extraDirectories: [".calavera/.staging"],
-    yesDeletes: [".calavera/.staging"],
+    // eject removes `.calavera` too once it is empty.
+    yesDeletes: [".calavera"],
   });
   await ejectCheck("eject-yes-footprint").run(inside.context);
   // eject also removes an empty .agents/calavera folder.

@@ -906,16 +906,8 @@ test("CLI parser accepts scripted rich composer options", () => {
   ]);
   assert.equal(options.apply, true);
   assert.equal(options.assumeYes, true);
-  assert.deepEqual(
-    parseArgs([
-      "apply",
-      "--reown-managed-file",
-      ".stylelintrc.json",
-      "--reown-managed-files",
-      ".editorconfig,knip.json",
-    ]).reownManagedFiles,
-    [".stylelintrc.json", ".editorconfig", "knip.json"],
-  );
+  assert.equal(options.force, false);
+  assert.equal(parseArgs(["apply", "--force"]).force, true);
 
   assert.deepEqual(
     parseArgs(["init", "--ai-artifact", "hook-block-dangerous-commands@team@codex"]).aiArtifacts,
@@ -1483,6 +1475,13 @@ test("standard MCP server exposes Calavera recipe composition tools", async () =
     assert.match(dryRunDescription ?? "", /ignoreChanges/);
     assert.match(dryRunDescription ?? "", /\.gitignore/);
     assert.match(dryRunDescription ?? "", /\.htmlvalidateignore/);
+    // ADR-0033, Decision 6: the agent shows the lines apply leaves to the person.
+    assert.match(dryRunDescription ?? "", /skippedLines/);
+    const dryRunSchema = JSON.stringify(
+      tools.find(({ name }) => name === "dry_run_apply")?.outputSchema,
+    );
+    assert.match(dryRunSchema, /"ignoreChanges":.*"skippedLines":.*"negatedBy":/);
+    assert.match(dryRunSchema, /"wiringChanges":.*"skippedLines":/);
     assert.equal(
       tools.find(({ name }) => name === "inspect_project")?.description,
       recipeToolDescriptions.inspect_project,
@@ -2384,9 +2383,9 @@ test("apply dry runs allow formatting-only drift in managed JSON files", async (
   }
 });
 
-test("apply can re-own approved managed file drift before writing recipe updates", async (t) => {
+test("apply --force replaces an approved edit to a managed file before writing recipe updates", async (t) => {
   const originalDirectory = process.cwd();
-  const projectDirectory = await temporaryFolder(t, "calavera-reown-managed-file-");
+  const projectDirectory = await temporaryFolder(t, "calavera-force-managed-file-");
 
   try {
     process.chdir(projectDirectory);
@@ -2424,7 +2423,7 @@ test("apply can re-own approved managed file drift before writing recipe updates
     );
 
     const inspection = await inspectProject(nextRecipe, {
-      reownManagedFiles: [".\\.stylelintrc.json"],
+      force: true,
     });
     assert.equal(
       inspection.findings.some(
@@ -2435,7 +2434,8 @@ test("apply can re-own approved managed file drift before writing recipe updates
     );
     assert.equal(
       inspection.findings.some(
-        (finding) => finding.kind === "managed-file-reown" && finding.path === ".stylelintrc.json",
+        (finding) =>
+          finding.kind === "managed-file-overwrite" && finding.path === ".stylelintrc.json",
       ),
       true,
     );
@@ -2445,12 +2445,13 @@ test("apply can re-own approved managed file drift before writing recipe updates
       json: true,
       noInstall: true,
       assumeYes: true,
-      reownManagedFiles: ["./.stylelintrc.json"],
+      force: true,
     });
     assert.equal(dryRun.dryRun, true);
     assert.equal(
       dryRun.projectInspection.findings.some(
-        (finding) => finding.kind === "managed-file-reown" && finding.path === ".stylelintrc.json",
+        (finding) =>
+          finding.kind === "managed-file-overwrite" && finding.path === ".stylelintrc.json",
       ),
       true,
     );
@@ -2459,7 +2460,7 @@ test("apply can re-own approved managed file drift before writing recipe updates
       json: true,
       noInstall: true,
       assumeYes: true,
-      reownManagedFiles: [join(projectDirectory, ".stylelintrc.json")],
+      force: true,
     });
 
     const stylelintConfig = JSON.parse(await readFile(".stylelintrc.json", "utf8"));

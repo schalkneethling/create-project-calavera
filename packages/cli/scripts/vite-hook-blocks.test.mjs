@@ -143,6 +143,62 @@ test("Given a marker the person changed, such as an indented block inside an if,
   }
 });
 
+// ADR-0033, Decision 6: the planner skips a line that the script holds outside Calavera's blocks.
+test("Given a script that holds the line already, when the block is planned, then nothing is written and the line is reported as skipped", () => {
+  for (const contents of [
+    `#!/bin/sh\n${line}\nvp staged\n`,
+    `vp staged\r\n${line}\r\n`,
+    // ADR-0032: the ejected block of an earlier release is plain text.
+    `# calavera:ejected:start\n${line}\n# calavera:ejected:end\n`,
+  ]) {
+    assert.deepEqual(plan({ contents }), {
+      type: "unchanged",
+      contents,
+      skippedLines: [{ line }],
+    });
+  }
+  // Only an exact line counts, and a line in another artifact's block is not the person's.
+  for (const contents of [
+    `  ${line}\n`,
+    `${line} # mine\n`,
+    `# calavera:other:start\n${line}\n# calavera:other:end\n`,
+  ]) {
+    assert.equal(plan({ contents }).type, "update", contents);
+  }
+});
+
+test("Given a block that holds the line, when the script holds it elsewhere too, then the block stays", () => {
+  const contents = `${block}\n${line}\n`;
+  assert.deepEqual(plan({ contents, recorded: line }), {
+    type: "unchanged",
+    contents,
+    block: line,
+  });
+});
+
+test("Given a recorded block that would become empty, when it is planned, then it is dropped", () => {
+  const emptied = `${start}\n${end}\nvp staged\n${line}\n`;
+  assert.deepEqual(plan({ contents: emptied, recorded: line }), {
+    type: "update",
+    contents: `vp staged\n${line}\n`,
+    removedBlock: "",
+    skippedLines: [{ line }],
+  });
+  const trunk = line.replace(/main$/, "trunk");
+  assert.deepEqual(plan({ contents: `${block}\n${trunk}\n`, recorded: line, line: trunk }), {
+    type: "update",
+    contents: `${trunk}\n`,
+    removedBlock: line,
+    skippedLines: [{ line: trunk }],
+  });
+  // Without a record, or with another edit in the block, it stays a conflict.
+  assert.equal(plan({ contents: emptied }).type, "conflict");
+  const mine = plan({ contents: `${start}\nmine\n${end}\n${line}\n`, recorded: line });
+  assert.equal(mine.type, "conflict");
+  assert.match(mine.reason ?? "", /was edited since Calavera wrote it/);
+  assert.equal(plan({ contents: `${start}\n${end}\n`, recorded: line }).type, "conflict");
+});
+
 test("Given a script with Windows line endings, when the block is planned, then it keeps them and still matches its block", () => {
   const crlf = `#!/bin/sh\r\n${start}\r\n${line}\r\n${end}\r\nvp staged\r\n`;
   assert.equal(plan({ contents: crlf, recorded: line }).type, "unchanged");
@@ -265,6 +321,16 @@ test("Given a block apply wrote for a hook the artifact no longer wires, when it
   assert.equal(remove("vp staged\n").type, "unchanged");
   assert.deepEqual(remove(undefined), { type: "unchanged" });
   assert.equal(remove(`${start}\r\n${line}\r\n${end}\r\nvp staged\r\n`).contents, "vp staged\r\n");
+});
+
+test("Given a block at the end of a script without a final line break, when it is removed, then the line before it keeps its own", () => {
+  const removal = planViteHookBlockRemoval({
+    path: ".vite-hooks/pre-push",
+    contents: `vp staged\n${block}`,
+    artifactId,
+    recorded: line,
+  });
+  assert.equal(removal.contents, "vp staged\n");
 });
 
 test("Given an edited or broken block for a dropped hook, when its removal is planned, then it is a conflict and nothing is removed", () => {

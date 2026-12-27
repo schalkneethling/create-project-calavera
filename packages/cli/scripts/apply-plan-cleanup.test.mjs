@@ -173,8 +173,7 @@ test("eject --yes removes the plan and leftover temporary plan files", async () 
 
     await cli(["eject", "--yes"]);
 
-    // --yes leaves the package folder and the recipe for an interactive approval, so .calavera
-    // stays, but the plan and the leftover are footprint items it removes without one.
+    // The plan and the leftover are footprint items.
     assert.equal(await exists(APPLY_PLAN_PATH), false, "eject removes the plan");
     assert.equal(await exists(LEFTOVER), false, "eject removes a leftover temporary plan file");
   });
@@ -370,7 +369,7 @@ test("eject --dry-run lists the plan, and eject keeps .calavera and lists a file
   });
 });
 
-test("eject --yes leaves a folder at the plan's path for an interactive approval", async () => {
+test("eject --yes leaves a folder at the plan's path", async () => {
   await inProject([GOAL], async () => {
     await mkdir(APPLY_PLAN_PATH, { recursive: true });
     await writeFile(join(APPLY_PLAN_PATH, "inside.txt"), "mine\n");

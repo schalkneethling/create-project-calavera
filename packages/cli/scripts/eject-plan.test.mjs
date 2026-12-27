@@ -2,7 +2,7 @@
 // for the items Calavera records itself (ADR-0017). It covers the state, the recipe, the artifact
 // lock and package folders, the cache and the transient folders, the base Calavera skill, and the
 // `artifact-cache` block in `.gitignore`, with the write order, the recovery of a pending artifact
-// transaction, and the records `--yes` keeps. These tests call the planner directly; `eject-command.test.mjs` covers the command.
+// transaction. These tests call the planner directly; `eject-command.test.mjs` covers the command.
 import assert from "node:assert/strict";
 import fsPromises, {
   chmod,
@@ -21,15 +21,16 @@ import fsPromises, {
 } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 
 import { artifactForId } from "@schalkneethling/calavera-artifact-core";
 import { hashArtifactPayload } from "@schalkneethling/calavera-artifact-core/registry";
 
 import { hashAiInstall } from "../src/ai/artifacts.js";
-import { ejectSteps, executeEject, planEject, selectEjectItems } from "../src/eject.js";
-import { agentBootstrapTexts } from "../src/index.js";
+import { assertEjectConfig, ejectSteps } from "../src/eject.js";
+import { executeEject, planEject } from "./eject-one-folder.mjs";
+import { agentBootstrapTexts, ejectProject, parseArgs } from "../src/index.js";
 import { snapshotDirectory } from "./project-snapshot.mjs";
 import { removeTemporaryFolderAfter } from "../../../scripts/temporary-folder.mjs";
 
@@ -156,25 +157,16 @@ test("a dry run lists every recorded footprint item and changes nothing", async 
       ".gitignore",
       "calavera.config.json",
     ]);
-    assert.equal(plan.nothingToDo, false);
+    assert.notEqual(plan.items.length, 0);
     assert.deepEqual(await snapshotDirectory(), before);
   });
 });
 
-test("each item says whether it matches Calavera's records, and how its edits were checked", async () => {
+test("each item says how its edits were checked", async () => {
   await inProject(async () => {
     await writeFootprint();
     const plan = await planEject({ guidance, loadFormatter, dryRun: true });
 
-    for (const path of [
-      ".calavera/state.json",
-      ".calavera/artifacts.lock.json",
-      ".calavera/cache",
-      SKILL_PATH,
-      ".gitignore",
-    ]) {
-      assert.equal(item(plan, path).matchesRecords, true, path);
-    }
     assert.equal(item(plan, SKILL_PATH).edits, "unedited");
     assert.equal(item(plan, ".gitignore").edits, "unedited");
     assert.equal(item(plan, ".gitignore").reason, undefined);
@@ -189,7 +181,6 @@ test("each item says whether it matches Calavera's records, and how its edits we
 
     const recipe = item(plan, "calavera.config.json");
     assert.equal(recipe.edits, "cannot-detect");
-    assert.equal(recipe.matchesRecords, false);
     assert.match(recipe.reason ?? "", /the project's recipe; edits cannot be detected/i);
     assert.equal(recipe.action, "delete");
     assert.equal(recipe.kind, "recipe");
@@ -197,7 +188,6 @@ test("each item says whether it matches Calavera's records, and how its edits we
     const folder = item(plan, PACKAGE_ROOT);
     assert.equal(folder.action, "delete");
     assert.equal(folder.edits, "cannot-detect");
-    assert.equal(folder.matchesRecords, false);
     assert.equal(folder.payload?.edits, "unedited");
     assert.match(folder.reason ?? "", /edits cannot be detected/);
   });
@@ -209,7 +199,6 @@ test("an edited base skill is listed as edited, and so is one with no record", a
     await writeFile(`${SKILL_PATH}/SKILL.md`, "# Calavera, edited\n");
     const edited = item(await planEject({ guidance, loadFormatter, dryRun: true }), SKILL_PATH);
     assert.equal(edited.edits, "edited");
-    assert.equal(edited.matchesRecords, false);
     assert.match(
       edited.reason ?? "",
       /^The base Calavera skill has local edits \(installed=[0-9a-f]{7}, state=[0-9a-f]{7}\)\.$/,
@@ -230,7 +219,6 @@ test("an edited base skill is listed as edited, and so is one with no record", a
     await writeFile(".calavera/state.json", JSON.stringify(state));
     const unrecorded = item(await planEject({ guidance, loadFormatter, dryRun: true }), SKILL_PATH);
     assert.equal(unrecorded.edits, "edited");
-    assert.equal(unrecorded.matchesRecords, false);
     assert.equal(
       unrecorded.reason,
       ".calavera/state.json holds no record of the base Calavera skill, so eject cannot tell whether you edited it.",
@@ -266,7 +254,11 @@ test("the artifact-cache block edit removes only Calavera's lines", async () => 
     await writeFootprint({ gitignore: `node_modules/\n${CACHE_BLOCK}dist/\n` });
     const block = item(await planEject({ guidance, loadFormatter, dryRun: true }), ".gitignore");
     assert.equal(block.action, "edit");
-    assert.deepEqual(block.removedLines, [".calavera/cache/"]);
+    assert.deepEqual(block.removedLines, [
+      "# calavera:artifact-cache:start",
+      ".calavera/cache/",
+      "# calavera:artifact-cache:end",
+    ]);
     assert.equal(block.contents, "node_modules/\ndist/\n");
   });
 });
@@ -279,8 +271,8 @@ test("an edited artifact-cache block, or one with no record, is listed as edited
     });
     const block = item(await planEject({ guidance, loadFormatter, dryRun: true }), ".gitignore");
     assert.equal(block.edits, "edited");
-    assert.equal(block.matchesRecords, false);
-    assert.equal(block.contents, "");
+    // Nothing else is in the file, so it goes whole (ADR-0033, question 3).
+    assert.equal(block.action, "delete");
     assert.equal(block.reason, "The artifact-cache block was edited since Calavera wrote it.");
   });
 
@@ -288,7 +280,6 @@ test("an edited artifact-cache block, or one with no record, is listed as edited
     await writeFootprint({ cacheRecord: false });
     const block = item(await planEject({ guidance, loadFormatter, dryRun: true }), ".gitignore");
     assert.equal(block.edits, "edited");
-    assert.equal(block.matchesRecords, false);
     assert.equal(
       block.reason,
       ".calavera/state.json holds no record of the artifact-cache block, so eject cannot tell whether you edited it.",
@@ -336,7 +327,6 @@ test("a package folder whose payload was edited lists the payload as edited", as
     await writeFile(`${PACKAGE_ROOT}/${payload}/SKILL.md`, "# Edited\n");
     const folder = item(await planEject({ guidance, loadFormatter, dryRun: true }), PACKAGE_ROOT);
     assert.equal(folder.payload?.edits, "edited");
-    assert.equal(folder.matchesRecords, false);
   });
 });
 
@@ -359,7 +349,6 @@ test("a package folder no lock entry names, or for an artifact the catalog lacks
       const folder = item(plan, path);
       assert.equal(folder.edits, "cannot-detect", path);
       assert.equal(folder.payload, undefined, path);
-      assert.equal(folder.matchesRecords, false, path);
       assert.equal(
         folder.reason,
         "No entry in .calavera/artifacts.lock.json names this package folder; edits cannot be detected.",
@@ -383,70 +372,46 @@ test("a package folder no lock entry names, or for an artifact the catalog lacks
   });
 });
 
-test("--yes removes only items that match Calavera's records, and keeps the records a left item needs", async () => {
-  await inProject(async () => {
-    await writeFootprint();
-    const { remove, leave } = selectEjectItems(
-      await planEject({ guidance, loadFormatter, dryRun: false }),
-      {
-        assumeYes: true,
-      },
-    );
-    // The package folder stays, so the lock that checks it stays too.
-    assert.deepEqual(paths(leave), [
-      ".calavera/artifacts.lock.json",
-      PACKAGE_ROOT,
-      "calavera.config.json",
-    ]);
-    assert.deepEqual(paths(remove), [
-      ".agents/skills/calavera",
-      ".calavera/cache",
-      ".calavera/state.json",
+test("an edited item is listed with its mark, and removed with the rest", async () => {
+  /** @type {[string, Parameters<typeof writeFootprint>[0], () => Promise<void>][]} */
+  const cases = [
+    [
+      SKILL_PATH,
+      { packageFolder: false },
+      async () => writeFile(`${SKILL_PATH}/SKILL.md`, "# Edited\n"),
+    ],
+    [
       ".gitignore",
-    ]);
-  });
-
-  await inProject(async () => {
-    await writeFootprint({ packageFolder: false });
-    await writeFile(`${SKILL_PATH}/SKILL.md`, "# Edited\n");
-    const { remove, leave } = selectEjectItems(
-      await planEject({ guidance, loadFormatter, dryRun: false }),
       {
-        assumeYes: true,
+        packageFolder: false,
+        gitignore: "# calavera:artifact-cache:start\nedited/\n# calavera:artifact-cache:end\n",
       },
-    );
-    // The edited skill stays, so the state that records its hash stays too, and so does the
-    // artifact-cache block that state records (owner decision of 2026-11-26 on #1112); the lock
-    // checks no package folder, so it goes.
-    assert.deepEqual(
-      paths(leave),
-      [SKILL_PATH, ".calavera/state.json", ".gitignore", "calavera.config.json"].sort(),
-    );
-    assert.ok(paths(remove).includes(".calavera/artifacts.lock.json"));
-  });
-
-  await inProject(async () => {
-    await writeFootprint({
-      packageFolder: false,
-      gitignore: "# calavera:artifact-cache:start\nedited/\n# calavera:artifact-cache:end\n",
+      async () => {},
+    ],
+  ];
+  for (const [path, footprint, edit] of cases) {
+    await inProject(async () => {
+      await writeFootprint(footprint);
+      await edit();
+      const plan = await planEject({ guidance, loadFormatter, dryRun: false });
+      assert.equal(item(plan, path).edits, "edited");
+      const outcome = await executeEject(plan.items);
+      assert.deepEqual(outcome.failed, []);
+      assert.deepEqual(outcome.skipped, []);
+      assert.deepEqual(paths(outcome.removed), paths(plan.items));
+      await assert.rejects(lstat(path), { code: "ENOENT" });
     });
-    const { leave } = selectEjectItems(
-      await planEject({ guidance, loadFormatter, dryRun: false }),
-      {
-        assumeYes: true,
-      },
-    );
-    assert.deepEqual(paths(leave), [".calavera/state.json", ".gitignore", "calavera.config.json"]);
-  });
+  }
 });
 
-test("an approved run removes every item", async () => {
+test("a run removes every item", async () => {
   await inProject(async () => {
     await writeFootprint();
     const plan = await planEject({ guidance, loadFormatter, dryRun: false });
-    const { remove, leave } = selectEjectItems(plan, { assumeYes: false });
-    assert.deepEqual(leave, []);
-    assert.deepEqual(paths(remove), paths(plan.items));
+    const outcome = await executeEject(plan.items);
+    assert.deepEqual(outcome.skipped, []);
+    assert.deepEqual(outcome.failed, []);
+    assert.deepEqual(paths(outcome.removed), paths(plan.items));
   });
 });
 
@@ -455,9 +420,7 @@ test("the steps run in the order ADR-0017 Decision 7 sets", async () => {
     await writeFootprint();
     await write(".calavera/.transactions/old/file", "x\n");
     const plan = await planEject({ guidance, loadFormatter, dryRun: false });
-    const order = ejectSteps(selectEjectItems(plan, { assumeYes: false }).remove).map(
-      ({ path }) => path,
-    );
+    const order = ejectSteps(plan.items).map(({ path }) => path);
     const at = (/** @type {string} */ path) => order.indexOf(path);
     assert.ok(at(".calavera/cache") < at(".gitignore"), "the cache goes before its block");
     assert.ok(at(PACKAGE_ROOT) < at(".calavera/artifacts.lock.json"), "folders before the lock");
@@ -474,7 +437,7 @@ test("an approved run removes the footprint, keeps everything else, and a second
     await writeFootprint({ gitignore: `node_modules/\n${CACHE_BLOCK}` });
     await write(".agents/skills/project-goal/SKILL.md", "# Kept\n");
     const plan = await planEject({ guidance, loadFormatter, dryRun: false });
-    await executeEject(selectEjectItems(plan, { assumeYes: false }).remove);
+    await executeEject(plan.items);
 
     const after = await snapshotDirectory();
     assert.deepEqual(Object.keys(after).sort(), [
@@ -488,29 +451,15 @@ test("an approved run removes the footprint, keeps everything else, and a second
     assert.equal(await readFile(".gitignore", "utf8"), "node_modules/\n");
 
     const again = await planEject({ guidance, loadFormatter, dryRun: true });
-    assert.equal(again.nothingToDo, true);
+    assert.deepEqual(again.items, []);
     assert.deepEqual(again.items, []);
   });
 });
 
-test("a --yes run leaves what needs approval, and the next approved run finishes", async () => {
+test("a run leaves the folders that held the base skill", async () => {
   await inProject(async () => {
     await writeFootprint();
-    await executeEject(
-      selectEjectItems(await planEject({ guidance, loadFormatter, dryRun: false }), {
-        assumeYes: true,
-      }).remove,
-    );
-    const second = await planEject({ guidance, loadFormatter, dryRun: true });
-    assert.deepEqual(paths(second.items), [
-      ".calavera/artifacts.lock.json",
-      PACKAGE_ROOT,
-      "calavera.config.json",
-    ]);
-    // The payload is still checked against the lock that --yes kept.
-    assert.equal(item(second, PACKAGE_ROOT).payload?.edits, "unedited");
-
-    await executeEject(selectEjectItems(second, { assumeYes: false }).remove);
+    await executeEject((await planEject({ guidance, loadFormatter, dryRun: false })).items);
     // The folders that held the base skill stay, as ADR-0017 leaves every folder it empties other
     // than .calavera/ and .agents/calavera/.
     assert.deepEqual(Object.keys(await snapshotDirectory()).sort(), [
@@ -530,7 +479,7 @@ test("a file in .calavera that eject does not name is kept and listed, with its 
     const plan = await planEject({ guidance, loadFormatter, dryRun: false });
     assert.deepEqual(plan.kept, [".calavera/packages/README.md", ".calavera/zz-notes.md"]);
 
-    await executeEject(selectEjectItems(plan, { assumeYes: false }).remove);
+    await executeEject(plan.items);
     const after = Object.keys(await snapshotDirectory()).sort();
     assert.ok(after.includes(".calavera/zz-notes.md"));
     assert.ok(after.includes(".calavera/packages/README.md"));
@@ -538,7 +487,7 @@ test("a file in .calavera that eject does not name is kept and listed, with its 
   });
 });
 
-test("a symbolic link where a package folder would be is kept, not followed", async () => {
+test("a symbolic link where a package folder would be is removed, not followed", async () => {
   await inProject(async () => {
     await writeFootprint({ packageFolder: false });
     await using outside = await mkdtempDisposable(join(tmpdir(), "calavera-eject-outside-"));
@@ -547,10 +496,12 @@ test("a symbolic link where a package folder would be is kept, not followed", as
     await mkdir(dirname(link), { recursive: true });
     await symlink(outside.path, link);
     const plan = await planEject({ guidance, loadFormatter, dryRun: false });
-    assert.deepEqual(plan.kept, [link]);
-    await executeEject(selectEjectItems(plan, { assumeYes: false }).remove);
+    assert.deepEqual(plan.kept, []);
+    assert.equal(item(plan, link).kind, "package-folder");
+    assert.equal(item(plan, link).edits, "cannot-detect");
+    await executeEject(plan.items);
     assert.equal(await readFile(join(outside.path, "package.json"), "utf8"), "{}\n");
-    assert.equal((await lstat(link)).isSymbolicLink(), true);
+    await assert.rejects(lstat(".calavera"), { code: "ENOENT" });
   });
 });
 
@@ -576,7 +527,7 @@ test("a pending artifact transaction stops a dry run, and a real run recovers it
     );
     const before = await snapshotDirectory();
     await assert.rejects(
-      planEject({ guidance, loadFormatter, dryRun: true }),
+      ejectProject(parseArgs(["eject", "--dry-run"]), { interactive: false }),
       /pending artifact transaction.*eject without --dry-run/s,
     );
     assert.deepEqual(await snapshotDirectory(), before);
@@ -592,13 +543,12 @@ test("a pending artifact transaction stops a dry run, and a real run recovers it
 test("a project with no footprint has nothing to do", async () => {
   await inProject(async () => {
     const plan = await planEject({ guidance, loadFormatter, dryRun: true });
-    assert.equal(plan.nothingToDo, true);
     assert.deepEqual(plan.items, []);
     assert.deepEqual(plan.kept, []);
   });
 });
 
-test("a multi-line block that matches its record is unedited, and an empty block removes no lines", async () => {
+test("a multi-line block that matches its record is unedited, and an empty block removes only its markers", async () => {
   await inProject(async () => {
     await writeFootprint({
       cacheRecord: [".calavera/cache/", ".calavera/tmp/"],
@@ -607,7 +557,12 @@ test("a multi-line block that matches its record is unedited, and an empty block
     });
     const block = item(await planEject({ guidance, loadFormatter, dryRun: true }), ".gitignore");
     assert.equal(block.edits, "unedited");
-    assert.deepEqual(block.removedLines, [".calavera/cache/", ".calavera/tmp/"]);
+    assert.deepEqual(block.removedLines, [
+      "# calavera:artifact-cache:start",
+      ".calavera/cache/",
+      ".calavera/tmp/",
+      "# calavera:artifact-cache:end",
+    ]);
   });
 
   await inProject(async () => {
@@ -615,7 +570,10 @@ test("a multi-line block that matches its record is unedited, and an empty block
       gitignore: "a\n# calavera:artifact-cache:start\n# calavera:artifact-cache:end\n",
     });
     const block = item(await planEject({ guidance, loadFormatter, dryRun: true }), ".gitignore");
-    assert.deepEqual(block.removedLines, []);
+    assert.deepEqual(block.removedLines, [
+      "# calavera:artifact-cache:start",
+      "# calavera:artifact-cache:end",
+    ]);
     assert.equal(block.contents, "a\n");
   });
 });
@@ -628,7 +586,6 @@ test("the transient folders are listed as Calavera's own", async () => {
       ".calavera/.staging",
     );
     assert.equal(staging.kind, "transient");
-    assert.equal(staging.matchesRecords, true);
   });
 });
 
@@ -663,7 +620,7 @@ test("a failed recovery stops eject, names the journal, and keeps the cause", as
     );
     assert.match(
       error.message,
-      /^eject stopped before removing anything, because recovering the pending artifact transaction in \.calavera\/artifact-transaction\.json failed: Invalid artifact transaction journal\./,
+      /^eject stopped before removing anything, because recovering the pending artifact transaction in \.calavera\/artifact-transaction\.json failed: Invalid artifact transaction journal\. Once that is fixed, run eject again\.$/,
     );
     assert.equal(
       /** @type {Error} */ (error.cause).message,
@@ -672,15 +629,19 @@ test("a failed recovery stops eject, names the journal, and keeps the cause", as
   });
 });
 
-test("a footprint path that leads out of the project stops the plan", async () => {
+test("a footprint path that leads out of the project is kept and reported, and the rest goes", async () => {
   await inProject(async () => {
     await using outside = await mkdtempDisposable(join(tmpdir(), "calavera-eject-outside-"));
     await write(join(outside.path, "skills/calavera/SKILL.md"), "# Not the project's\n");
     await symlink(outside.path, ".agents");
-    await assert.rejects(
-      planEject({ guidance, loadFormatter, dryRun: true }),
-      /Eject path must stay inside/,
-    );
+    await write("calavera.config.json", '{ "profile": "minimal" }\n');
+    const before = await snapshotDirectory(outside.path);
+    const plan = await planEject({ guidance, loadFormatter, dryRun: false });
+    assert.deepEqual(paths(plan.items), ["calavera.config.json"]);
+    assert.deepEqual(paths(plan.reported), [SKILL_PATH]);
+    assert.match(plan.reported[0]?.reason ?? "", /outside the project folder/);
+    assert.deepEqual((await executeEject(plan.items)).failed, []);
+    assert.deepEqual(await snapshotDirectory(outside.path), before);
   });
 });
 
@@ -780,11 +741,7 @@ test("a run with nothing to remove leaves an empty .calavera folder, and one wit
 
   await inProject(async () => {
     await writeFootprint({ packageFolder: false });
-    await executeEject(
-      selectEjectItems(await planEject({ guidance, loadFormatter, dryRun: false }), {
-        assumeYes: false,
-      }).remove,
-    );
+    await executeEject((await planEject({ guidance, loadFormatter, dryRun: false })).items);
     assert.equal(
       Object.keys(await snapshotDirectory()).some((path) => path.startsWith(".calavera")),
       false,
@@ -801,7 +758,7 @@ test("eject removes nothing when an item changed after the plan was made", async
     await writeFile(`${SKILL_PATH}/SKILL.md`, "# Edited after the plan\n");
     const before = await snapshotDirectory();
     await assert.rejects(
-      executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
+      executeEject(plan.items),
       /eject stopped before removing anything, because \.agents\/skills\/calavera, \.gitignore changed since eject listed/,
     );
     assert.deepEqual(await snapshotDirectory(), before);
@@ -811,10 +768,7 @@ test("eject removes nothing when an item changed after the plan was made", async
     await writeFootprint();
     const plan = await planEject({ guidance, loadFormatter, dryRun: false });
     await writeFile(`${SKILL_PATH}/SKILL.md`, "# Edited after the plan\n");
-    await assert.rejects(
-      executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
-      /\.agents\/skills\/calavera changed since/,
-    );
+    await assert.rejects(executeEject(plan.items), /\.agents\/skills\/calavera changed since/);
   });
 
   await inProject(async () => {
@@ -822,10 +776,7 @@ test("eject removes nothing when an item changed after the plan was made", async
     const plan = await planEject({ guidance, loadFormatter, dryRun: false });
     const payload = /** @type {{ payload: string }} */ (artifactForId(PACKAGE_ID)).payload;
     await writeFile(`${PACKAGE_ROOT}/${payload}/SKILL.md`, "# Edited after the plan\n");
-    await assert.rejects(
-      executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
-      /skill-project-goal\/0\.1\.0 changed since/,
-    );
+    await assert.rejects(executeEject(plan.items), /skill-project-goal\/0\.1\.0 changed since/);
   });
 });
 
@@ -861,43 +812,47 @@ test("a lock with a malformed entry is treated as unreadable, and the plan names
   });
 });
 
-test("a packages entry that is not a folder, and an empty package ID folder, are kept and listed", async () => {
+test("a link at .calavera/packages and an empty package ID folder go, and a file there stays", async () => {
   await inProject(async () => {
     await writeFootprint({ packageFolder: false });
     await using outside = await mkdtempDisposable(join(tmpdir(), "calavera-eject-outside-"));
+    await write(join(outside.path, "skill-x/1.0.0/kept"), "theirs\n");
+    const before = await snapshotDirectory(outside.path);
     await symlink(outside.path, ".calavera/packages");
     const plan = await planEject({ guidance, loadFormatter, dryRun: false });
-    assert.deepEqual(plan.kept, [".calavera/packages"]);
-    await executeEject(selectEjectItems(plan, { assumeYes: false }).remove);
-    assert.equal((await lstat(".calavera/packages")).isSymbolicLink(), true);
+    assert.deepEqual(plan.kept, []);
+    assert.equal(item(plan, ".calavera/packages").kind, "package-folder");
+    await executeEject(plan.items);
+    await assert.rejects(lstat(".calavera"), { code: "ENOENT" });
+    assert.deepEqual(await snapshotDirectory(outside.path), before);
   });
 
   await inProject(async () => {
     await writeFootprint();
     await mkdir(".calavera/packages/skill-empty");
     const plan = await planEject({ guidance, loadFormatter, dryRun: false });
-    assert.deepEqual(plan.kept, [".calavera/packages/skill-empty"]);
-    await executeEject(selectEjectItems(plan, { assumeYes: false }).remove);
-    // The folder it emptied goes; the one it did not name stays, and keeps .calavera/ with it.
-    assert.deepEqual(
-      Object.keys(await snapshotDirectory()).filter((path) => path.startsWith(".calavera")),
-      [".calavera/", ".calavera/packages/", ".calavera/packages/skill-empty/"],
-    );
+    assert.deepEqual(plan.kept, []);
+    assert.equal(item(plan, ".calavera/packages/skill-empty").kind, "empty-folder");
+    await executeEject(plan.items);
+    await assert.rejects(lstat(".calavera"), { code: "ENOENT" });
+  });
+
+  await inProject(async () => {
+    await writeFootprint({ packageFolder: false });
+    await writeFile(".calavera/packages", "mine\n");
+    const plan = await planEject({ guidance, loadFormatter, dryRun: false });
+    assert.deepEqual(plan.kept, [".calavera/packages"]);
+    await executeEject(plan.items);
+    assert.equal(await readFile(".calavera/packages", "utf8"), "mine\n");
   });
 });
 
-test("a recipe path that names package.json is refused", async () => {
-  await inProject(async () => {
-    await writeFootprint();
-    await assert.rejects(
-      planEject({ guidance, loadFormatter, dryRun: true, config: "package.json" }),
-      /recipe path package\.json names a package\.json, which eject never changes/,
-    );
-    await assert.rejects(
-      planEject({ guidance, loadFormatter, dryRun: true, config: "nested/package.json" }),
-      /names a package\.json/,
-    );
-  });
+test("a recipe path that names package.json is refused", () => {
+  assert.throws(
+    () => assertEjectConfig("package.json"),
+    /recipe path package\.json names a package\.json, which eject never changes/,
+  );
+  assert.throws(() => assertEjectConfig("nested/package.json"), /names a package\.json/);
 });
 
 test(
@@ -911,9 +866,7 @@ test(
       await chmod(".calavera/cache/npm", 0o555);
       try {
         const outcome = await executeEject(
-          selectEjectItems(await planEject({ guidance, loadFormatter, dryRun: false }), {
-            assumeYes: false,
-          }).remove,
+          (await planEject({ guidance, loadFormatter, dryRun: false })).items,
         );
         assert.deepEqual(paths(outcome.failed.map(({ item: failed }) => failed)), [
           ".calavera/cache",
@@ -925,7 +878,7 @@ test(
         ]);
         assert.match(
           outcome.skipped[0]?.reason ?? "",
-          /removing the (cache|artifact-cache-block) item it depends on failed/,
+          /removing the cache item it depends on failed/,
         );
         // Independent items were removed.
         assert.deepEqual(paths(outcome.removed), [
@@ -951,9 +904,7 @@ test(
       await chmod(SKILL_PATH, 0o555);
       try {
         const outcome = await executeEject(
-          selectEjectItems(await planEject({ guidance, loadFormatter, dryRun: false }), {
-            assumeYes: false,
-          }).remove,
+          (await planEject({ guidance, loadFormatter, dryRun: false })).items,
         );
         assert.deepEqual(paths(outcome.failed.map(({ item: failed }) => failed)), [SKILL_PATH]);
         assert.deepEqual(paths(outcome.skipped.map(({ item: skipped }) => skipped)), [
@@ -990,8 +941,8 @@ for (const [label, entry] of [
 }
 
 // ADR-0017 Amendment 1 (owner decision of 2026-11-18 on #678): `hashAiInstall` skips symbolic
-// links and empty folders, so a base skill that holds either has content no record covers, and
-// `--yes` leaves it for an interactive approval.
+// links and empty folders, so a base skill that holds either has content no record covers, and the
+// list says that edits cannot be detected.
 for (const [label, addUncovered, entry] of [
   [
     "a symbolic link",
@@ -1030,7 +981,7 @@ for (const [label, addUncovered, entry] of [
     `${SKILL_PATH}/references/empty`,
   ],
 ]) {
-  test(`a base skill that holds ${label} needs an interactive approval`, async () => {
+  test(`a base skill that holds ${label} is listed as not checked, and removed`, async () => {
     await inProject(async () => {
       await writeFootprint({ packageFolder: false });
       await addUncovered();
@@ -1043,18 +994,12 @@ for (const [label, addUncovered, entry] of [
       const plan = await planEject({ guidance, loadFormatter, dryRun: false });
       const skill = item(plan, SKILL_PATH);
       assert.equal(skill.edits, "cannot-detect");
-      assert.equal(skill.matchesRecords, false);
       assert.equal(
         skill.reason,
         `The base Calavera skill matches its record, but the record's hash does not cover symbolic links or empty folders, so edits cannot be detected for: ${entry}.`,
       );
-      const { remove, leave } = selectEjectItems(plan, { assumeYes: true });
-      // The state stays for the skill, and the artifact-cache block it records stays with it.
-      assert.deepEqual(
-        paths(leave),
-        [SKILL_PATH, ".calavera/state.json", ".gitignore", "calavera.config.json"].sort(),
-      );
-      assert.equal(paths(remove).includes(SKILL_PATH), false);
+      assert.deepEqual((await executeEject(plan.items)).failed, []);
+      await assert.rejects(lstat(SKILL_PATH), { code: "ENOENT" });
     });
   });
 }
@@ -1073,7 +1018,7 @@ test("an edited base skill names the entries its hash does not cover too", async
   });
 });
 
-test("a base skill that is itself a symbolic link needs an interactive approval", async () => {
+test("a base skill that is itself a symbolic link is listed as not checked", async () => {
   await inProject(async () => {
     await writeFootprint({ packageFolder: false });
     await write(".agents/skills/real-calavera/SKILL.md", "# Calavera\n");
@@ -1081,8 +1026,7 @@ test("a base skill that is itself a symbolic link needs an interactive approval"
     await symlink("real-calavera", SKILL_PATH);
     const skill = item(await planEject({ guidance, loadFormatter, dryRun: true }), SKILL_PATH);
     assert.equal(skill.edits, "cannot-detect");
-    assert.equal(skill.matchesRecords, false);
-    assert.match(skill.reason ?? "", /edits cannot be detected for: \.agents\/skills\/calavera\.$/);
+    assert.match(skill.reason ?? "", /is a symbolic link, .*edits cannot be detected/);
   });
 });
 
@@ -1093,7 +1037,7 @@ test("an uncovered entry added after the plan stops the removal", async () => {
     assert.equal(item(plan, SKILL_PATH).edits, "unedited");
     await mkdir(`${SKILL_PATH}/drafts`);
     await assert.rejects(
-      executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
+      executeEject(plan.items),
       /\.agents\/skills\/calavera changed since eject listed/,
     );
     assert.equal(await readFile(`${SKILL_PATH}/SKILL.md`, "utf8"), "# Calavera\n");
@@ -1104,9 +1048,7 @@ test("an approved run removes a base skill that has no record", async () => {
   await inProject(async () => {
     await writeFootprint({ packageFolder: false, skillRecord: false });
     const outcome = await executeEject(
-      selectEjectItems(await planEject({ guidance, loadFormatter, dryRun: false }), {
-        assumeYes: false,
-      }).remove,
+      (await planEject({ guidance, loadFormatter, dryRun: false })).items,
     );
     assert.ok(paths(outcome.removed).includes(SKILL_PATH));
   });
@@ -1124,7 +1066,7 @@ test(
       await chmod(`${SKILL_PATH}/private`, 0o000);
       try {
         const skill = item(await planEject({ guidance, loadFormatter, dryRun: true }), SKILL_PATH);
-        assert.equal(skill.matchesRecords, false);
+        assert.equal(skill.edits, "cannot-detect");
         assert.match(
           skill.reason ?? "",
           /Calavera could not list every entry of \.agents\/skills\/calavera \(EACCES.*\), so edits cannot be detected for what it could not list\.$/,
@@ -1172,8 +1114,7 @@ test("an approved run removes a base skill that links out of the project, and on
     await rm(SKILL_PATH, { recursive: true });
     await symlink(outside.path, SKILL_PATH);
     const plan = await planEject({ guidance, loadFormatter, dryRun: false });
-    assert.equal(item(plan, SKILL_PATH).matchesRecords, false);
-    const outcome = await executeEject(selectEjectItems(plan, { assumeYes: false }).remove);
+    const outcome = await executeEject(plan.items);
     assert.deepEqual(outcome.failed, []);
     assert.ok(paths(outcome.removed).includes(SKILL_PATH));
     assert.equal(await readFile(join(outside.path, "SKILL.md"), "utf8"), "# Theirs\n");
@@ -1199,7 +1140,7 @@ test("a .gitignore that leads out of the project is never edited: its block is k
       plan.reported.map(({ path }) => path),
       [".gitignore"],
     );
-    const outcome = await executeEject(selectEjectItems(plan, { assumeYes: false }).remove);
+    const outcome = await executeEject(plan.items);
     assert.deepEqual(outcome.failed, []);
   });
   assert.equal(
@@ -1209,7 +1150,7 @@ test("a .gitignore that leads out of the project is never edited: its block is k
 });
 
 // A symbolic link at a path Calavera owns leads to content no record covers, wherever it points,
-// so it needs an interactive approval, as a link in place of a package folder does.
+// so the list says that edits cannot be detected, as for a link in place of a package folder.
 for (const path of [
   ".calavera/cache",
   ".calavera/.staging",
@@ -1217,7 +1158,7 @@ for (const path of [
   ".calavera/state.json",
   ".calavera/artifacts.lock.json",
 ]) {
-  test(`a symbolic link at ${path} needs an interactive approval, and only the link goes`, async () => {
+  test(`a symbolic link at ${path} is listed as not checked, and only the link goes`, async () => {
     await inProject(async () => {
       await writeFootprint({ packageFolder: false });
       await using outside = await mkdtempDisposable(join(tmpdir(), "calavera-eject-outside-"));
@@ -1234,14 +1175,11 @@ for (const path of [
       const plan = await planEject({ guidance, loadFormatter, dryRun: false });
       const linked = item(plan, path);
       assert.equal(linked.edits, "cannot-detect");
-      assert.equal(linked.matchesRecords, false);
       assert.equal(
         linked.reason,
         `${path} is a symbolic link, which no record covers; edits cannot be detected. eject removes only the link, not what it leads to.`,
       );
-      assert.ok(paths(selectEjectItems(plan, { assumeYes: true }).leave).includes(path));
-
-      const outcome = await executeEject(selectEjectItems(plan, { assumeYes: false }).remove);
+      const outcome = await executeEject(plan.items);
       assert.deepEqual(outcome.failed, []);
       await assert.rejects(lstat(path), { code: "ENOENT" });
       assert.ok((await lstat(linkTarget)) !== undefined);
@@ -1249,25 +1187,17 @@ for (const path of [
   });
 }
 
-test("--yes keeps the cache block while it leaves a linked cache", async () => {
+test("the cache block goes with a linked cache", async () => {
   await inProject(async () => {
     await writeFootprint({ packageFolder: false });
     await using outside = await mkdtempDisposable(join(tmpdir(), "calavera-eject-outside-"));
     await rm(".calavera/cache", { recursive: true });
     await symlink(outside.path, ".calavera/cache");
-    const { leave } = selectEjectItems(
-      await planEject({ guidance, loadFormatter, dryRun: false }),
-      {
-        assumeYes: true,
-      },
-    );
-    // Removing the block would show the cache in `git status`, and the state records the block.
-    assert.deepEqual(paths(leave), [
-      ".calavera/cache",
-      ".calavera/state.json",
-      ".gitignore",
-      "calavera.config.json",
-    ]);
+    const { items } = await planEject({ guidance, loadFormatter, dryRun: false });
+    assert.deepEqual((await executeEject(items)).skipped, []);
+    assert.equal(await readFile(".gitignore", "utf8"), "node_modules/\n");
+    await assert.rejects(lstat(".calavera"), { code: "ENOENT" });
+    assert.ok((await lstat(outside.path)).isDirectory());
   });
 });
 
@@ -1278,7 +1208,7 @@ test("an item the person removed between the plan and the removal counts as remo
     await rm(".calavera/cache", { recursive: true });
     await rm(SKILL_PATH, { recursive: true });
     await rm(PACKAGE_ROOT, { recursive: true });
-    const outcome = await executeEject(selectEjectItems(plan, { assumeYes: false }).remove);
+    const outcome = await executeEject(plan.items);
     assert.deepEqual(outcome.failed, []);
     assert.deepEqual(outcome.skipped, []);
     assert.deepEqual(paths(outcome.removed), paths(plan.items));
@@ -1305,7 +1235,7 @@ for (const [label, swap] of [
       await swap(".calavera/cache");
       const before = await snapshotDirectory();
       await assert.rejects(
-        executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
+        executeEject(plan.items),
         /eject stopped before removing anything, because \.calavera\/cache changed since eject listed/,
       );
       assert.deepEqual(await snapshotDirectory(), before);
@@ -1313,33 +1243,16 @@ for (const [label, swap] of [
   });
 }
 
-test("--yes keeps no record for a linked cache when there is no artifact-cache block", async () => {
-  await inProject(async () => {
-    await writeFootprint({ packageFolder: false, gitignore: "node_modules/\n" });
-    await using outside = await mkdtempDisposable(join(tmpdir(), "calavera-eject-outside-"));
-    await rm(".calavera/cache", { recursive: true });
-    await symlink(outside.path, ".calavera/cache");
-    const { leave } = selectEjectItems(
-      await planEject({ guidance, loadFormatter, dryRun: false }),
-      {
-        assumeYes: true,
-      },
-    );
-    assert.deepEqual(paths(leave), [".calavera/cache", "calavera.config.json"]);
-  });
-});
-
 test("a real cache replaced by a link after the plan is not removed", async () => {
   await inProject(async () => {
     await writeFootprint({ packageFolder: false });
     await write("mine/kept.txt", "mine\n");
     const plan = await planEject({ guidance, loadFormatter, dryRun: false });
-    assert.equal(item(plan, ".calavera/cache").matchesRecords, true);
     await rm(".calavera/cache", { recursive: true });
     await symlink("../mine", ".calavera/cache");
     const before = await snapshotDirectory();
     await assert.rejects(
-      executeEject(selectEjectItems(plan, { assumeYes: true }).remove),
+      executeEject(plan.items),
       /eject stopped before removing anything, because \.calavera\/cache changed since eject listed/,
     );
     assert.deepEqual(await snapshotDirectory(), before);
@@ -1350,9 +1263,7 @@ test("a .gitignore whose first line starts with link: is removed as planned", as
   await inProject(async () => {
     await writeFootprint({ packageFolder: false, gitignore: `link:notes\n${CACHE_BLOCK}` });
     const outcome = await executeEject(
-      selectEjectItems(await planEject({ guidance, loadFormatter, dryRun: false }), {
-        assumeYes: false,
-      }).remove,
+      (await planEject({ guidance, loadFormatter, dryRun: false })).items,
     );
     assert.deepEqual(outcome.failed, []);
     assert.equal(await readFile(".gitignore", "utf8"), "link:notes\n");
@@ -1375,7 +1286,7 @@ for (const [label, folder] of [
       await symlink(join(process.cwd(), "mine"), folder);
       const before = await snapshotDirectory();
       await assert.rejects(
-        executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
+        executeEject(plan.items),
         new RegExp(`because ${folder.replaceAll(".", "\\.").replaceAll("/", "\\/")} changed since`),
       );
       assert.deepEqual(await snapshotDirectory(), before);
@@ -1388,7 +1299,7 @@ test("a .gitignore the person deleted after the plan counts as removed", async (
     await writeFootprint({ packageFolder: false });
     const plan = await planEject({ guidance, loadFormatter, dryRun: false });
     await rm(".gitignore");
-    const outcome = await executeEject(selectEjectItems(plan, { assumeYes: false }).remove);
+    const outcome = await executeEject(plan.items);
     assert.deepEqual(outcome.failed, []);
     assert.deepEqual(outcome.skipped, []);
     assert.ok(paths(outcome.removed).includes(".gitignore"));
@@ -1427,7 +1338,7 @@ for (const [label, path, swap] of [
       }
       const before = await snapshotDirectory();
       await assert.rejects(
-        executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
+        executeEject(plan.items),
         new RegExp(
           `eject stopped before removing anything, because (.+, )?${escaped(path)}(, .+)? changed since`,
         ),
@@ -1444,9 +1355,7 @@ test("a linked .gitignore that is unchanged after the plan loses its block as pl
     await rm(".gitignore");
     await symlink("shared-gitignore", ".gitignore");
     const outcome = await executeEject(
-      selectEjectItems(await planEject({ guidance, loadFormatter, dryRun: false }), {
-        assumeYes: false,
-      }).remove,
+      (await planEject({ guidance, loadFormatter, dryRun: false })).items,
     );
     assert.deepEqual(outcome.failed, []);
     assert.ok(paths(outcome.removed).includes(".gitignore"));
@@ -1468,7 +1377,7 @@ test("a linked .gitignore retargeted to identical text after the plan stops the 
     await symlink("second-gitignore", ".gitignore");
     const before = await snapshotDirectory();
     await assert.rejects(
-      executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
+      executeEject(plan.items),
       /eject stopped before removing anything, because \.gitignore changed since/,
     );
     assert.deepEqual(await snapshotDirectory(), before);
@@ -1489,7 +1398,7 @@ test("a linked .gitignore retargeted to a name with a line break stops the run",
     await symlink("first\na", ".gitignore");
     const before = await snapshotDirectory();
     await assert.rejects(
-      executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
+      executeEject(plan.items),
       /eject stopped before removing anything, because \.gitignore changed since/,
     );
     assert.deepEqual(await snapshotDirectory(), before);
@@ -1506,19 +1415,16 @@ test("a base skill whose uncovered entries are renamed to look like other entrie
     await rm(`${SKILL_PATH}/x`, { recursive: true });
     await rm(`${SKILL_PATH}/y`, { recursive: true });
     await mkdir(`${SKILL_PATH}/x\n${SKILL_PATH}/y`, { recursive: true });
-    await assert.rejects(
-      executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
-      /\.agents\/skills\/calavera changed since/,
-    );
+    await assert.rejects(executeEject(plan.items), /\.agents\/skills\/calavera changed since/);
   });
 });
 
 test("a linked parent folder retargeted to an identical copy after the plan stops the removal", async () => {
-  // `.calavera` holds the state, and `.agents/skills` holds the base skill. Each is a link to a
-  // folder; after the plan, it leads to another folder with the same content, which the plan
-  // never listed.
+  // `.calavera` is an item itself when it is a link (ADR-0033, Decision 3), and `.agents/skills`
+  // holds the base skill. Each is a link to a folder; after the plan, it leads to another folder
+  // with the same content, which the plan never listed.
   for (const [parent, child] of [
-    [".calavera", ".calavera/state.json"],
+    [".calavera", ".calavera"],
     [".agents/skills", SKILL_PATH],
   ]) {
     await inProject(async () => {
@@ -1538,7 +1444,7 @@ test("a linked parent folder retargeted to an identical copy after the plan stop
       await symlink(join(process.cwd(), "shared/b"), parent);
       const before = await snapshotDirectory();
       await assert.rejects(
-        executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
+        executeEject(plan.items),
         new RegExp(`${child.replaceAll(".", "\\.")}.* changed since eject listed`),
       );
       assert.deepEqual(await snapshotDirectory(), before);
@@ -1546,34 +1452,46 @@ test("a linked parent folder retargeted to an identical copy after the plan stop
   }
 });
 
-test("--yes keeps the cache block while it leaves a state it cannot check", async () => {
+test("the cache block goes with a state behind a link, whose target stays", async () => {
   await inProject(async () => {
-    // A symbolic link at the state leads to content no record covers, so --yes leaves it, and the
-    // block that state records stays with it (owner decision of 2026-11-26 on #1334).
     await writeFootprint({ packageFolder: false });
-    await write("records/state.json", await readFile(".calavera/state.json", "utf8"));
+    const state = await readFile(".calavera/state.json", "utf8");
+    await write("records/state.json", state);
     await rm(".calavera/state.json");
     await symlink("../records/state.json", ".calavera/state.json");
-    const plan = await planEject({ guidance, loadFormatter, dryRun: false });
-    const { leave } = selectEjectItems(plan, { assumeYes: true });
-    assert.deepEqual(paths(leave), [".calavera/state.json", ".gitignore", "calavera.config.json"]);
+    const { items } = await planEject({ guidance, loadFormatter, dryRun: false });
+    assert.deepEqual((await executeEject(items)).skipped, []);
+    assert.equal(await readFile(".gitignore", "utf8"), "node_modules/\n");
+    assert.equal(await readFile("records/state.json", "utf8"), state);
   });
 });
 
-test("--yes keeps a file a person has at .calavera/tmp", async () => {
+test("eject keeps a file a person has at .calavera/tmp, and reports it", async () => {
   await inProject(async () => {
     await writeFootprint();
     await rm(".calavera/tmp", { recursive: true, force: true });
     await writeFile(".calavera/tmp", "mine\n");
 
-    const { leave } = selectEjectItems(
-      await planEject({ guidance, loadFormatter, dryRun: false }),
-      {
-        assumeYes: true,
-      },
-    );
+    const plan = await planEject({ guidance, loadFormatter, dryRun: false });
+    assert.equal(paths(plan.items).includes(".calavera/tmp"), false);
+    assert.deepEqual(paths(plan.reported), [".calavera/tmp"]);
+    const outcome = await executeEject(plan.items);
 
-    assert.equal(paths(leave).includes(".calavera/tmp"), true);
+    // eject stages a package folder there, so that folder and the records that name it stay.
+    assert.deepEqual(
+      outcome.failed.map(({ item: { path }, error }) => [path, error.message]),
+      [
+        [
+          PACKAGE_ROOT,
+          ".calavera/tmp is not a folder, and eject moves a package folder there before it deletes it. Move or delete .calavera/tmp, then run eject again.",
+        ],
+      ],
+    );
+    assert.deepEqual(paths(outcome.skipped.map(({ item: skipped }) => skipped)), [
+      ".calavera/artifacts.lock.json",
+      ".calavera/state.json",
+    ]);
+    assert.equal(await readFile(".calavera/tmp", "utf8"), "mine\n");
   });
 });
 
@@ -1587,7 +1505,7 @@ test("eject removes nothing when a file arrives under a listed eject folder", as
     const before = await snapshotDirectory();
 
     await assert.rejects(
-      executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
+      executeEject(plan.items),
       /eject stopped before removing anything, because \.calavera\/tmp changed since eject listed/,
     );
     assert.deepEqual(await snapshotDirectory(), before);
@@ -1605,22 +1523,24 @@ test("eject removes nothing when a file arrives in .calavera/tmp/ after the plan
     const before = await snapshotDirectory();
 
     await assert.rejects(
-      executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
+      executeEject(plan.items),
       /eject stopped before removing anything, because \.calavera\/tmp changed since eject listed/,
     );
     assert.deepEqual(await snapshotDirectory(), before);
   });
 });
 
-test("eject --yes keeps a file that arrives in .calavera/tmp/ while the plan is made", async (t) => {
+test("eject keeps a file that arrives in .calavera/tmp/ while the plan is made", async (t) => {
   await inProject(async () => {
     await writeFootprint();
     await write(".calavera/tmp/.gitignore", "*\n");
-    const original = fsPromises.lstat;
+    const original = fsPromises.readdir;
     let arrived = false;
-    // The planner looks for the apply plan after it has inspected the folder.
-    t.mock.method(fsPromises, "lstat", async (/** @type {any[]} */ ...args) => {
-      if (!arrived && args[0] === ".calavera/tmp/apply-plan.json") {
+    // The planner reads the names in the folder after it has read the value for the check.
+    const folder = resolve(".calavera/tmp");
+    let reads = 0;
+    t.mock.method(fsPromises, "readdir", async (/** @type {any[]} */ ...args) => {
+      if (args[0] === folder && ++reads === 2) {
         arrived = true;
         await writeFile(".calavera/tmp/notes.md", "mine\n");
       }
@@ -1636,7 +1556,7 @@ test("eject --yes keeps a file that arrives in .calavera/tmp/ while the plan is 
     assert.equal(arrived, true);
 
     await assert.rejects(
-      executeEject(selectEjectItems(plan, { assumeYes: true }).remove),
+      executeEject(plan.items),
       /because \.calavera\/tmp changed since eject listed/,
     );
     assert.equal(await readFile(".calavera/tmp/notes.md", "utf8"), "mine\n");
@@ -1644,19 +1564,24 @@ test("eject --yes keeps a file that arrives in .calavera/tmp/ while the plan is 
 });
 
 // `.calavera` as a link to a folder inside the project, whose `tmp/` holds a person's file.
-test("eject keeps what a linked .calavera leads to under tmp/, and lists it for approval", async () => {
+test("eject removes a linked .calavera as a link, and keeps what it leads to", async () => {
   await inProject(async () => {
     await writeFootprint();
     await rename(".calavera", "real");
     await symlink("real", ".calavera");
     await write("real/tmp/notes.md", "mine\n");
+    const before = await snapshotDirectory("real");
 
     const plan = await planEject({ guidance, loadFormatter, dryRun: false });
-    const { remove, leave } = selectEjectItems(plan, { assumeYes: true });
+    assert.deepEqual(
+      paths(plan.items).filter((path) => path.startsWith(".calavera")),
+      [".calavera"],
+    );
+    assert.match(item(plan, ".calavera").reason ?? "", /a symbolic link to real\b/);
+    await executeEject(plan.items);
 
-    assert.equal(paths(leave).includes(".calavera/tmp"), true, paths(plan.items).join(", "));
-    await executeEject(remove);
-    assert.equal(await readFile("real/tmp/notes.md", "utf8"), "mine\n");
+    await assert.rejects(lstat(".calavera"), { code: "ENOENT" });
+    assert.deepEqual(await snapshotDirectory("real"), before);
   });
 });
 
@@ -1670,7 +1595,7 @@ test("eject removes nothing when a plan file arrives in .calavera/tmp/ after the
     const before = await snapshotDirectory();
 
     await assert.rejects(
-      executeEject(selectEjectItems(plan, { assumeYes: false }).remove),
+      executeEject(plan.items),
       /because \.calavera\/tmp changed since eject listed/,
     );
     assert.deepEqual(await snapshotDirectory(), before);

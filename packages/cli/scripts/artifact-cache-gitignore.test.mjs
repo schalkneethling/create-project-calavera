@@ -792,11 +792,10 @@ for (const { name, rerun, options, setup } of commands) {
   });
 }
 
-// #1112, owner decision of 2026-11-26: when `eject --yes` keeps the state, it keeps the cache
-// block that state records, so the project stays a consistent applied project and
-// --check-updates has nothing to write back.
+// ADR-0033: `eject --yes` removes the state and the cache block together, edited or not, so no
+// record is left for `--check-updates` to act on, and it writes nothing back.
 for (const edit of ["the base skill", "the artifact-cache block"]) {
-  test(`when --yes keeps the state because ${edit} was edited, it keeps the cache block, and --check-updates writes nothing`, async () => {
+  test(`--yes removes the state and the cache block although ${edit} was edited, and --check-updates writes nothing back`, async () => {
     await inProject(undefined, async () => {
       // An applied project with a locked artifact, its cache block, and the base skill.
       await agentBootstrap({ mcpHarness: "skip", packageManager: "npm" });
@@ -817,36 +816,76 @@ for (const edit of ["the base skill", "the artifact-cache block"]) {
       }
 
       const yes = await ejectProject(parseArgs(["eject", "--yes"]), { interactive: false });
-      const outcome = (/** @type {string} */ kind) =>
-        yes.items.find((item) => item.kind === kind)?.outcome;
-      assert.equal(outcome("state"), "left");
-      assert.equal(outcome("artifact-cache-block"), "left");
-      assert.match(await readFile(".gitignore", "utf8"), /# calavera:artifact-cache:start/);
-      // The dry run says so before --yes runs (ADR-0017, Decision 5).
-      if (edit === "the base skill") {
-        const block = yes.items.find((item) => item.kind === "artifact-cache-block");
-        assert.equal(block?.keptRecord, true);
-      }
+      const items = yes.folders.flatMap((folder) => folder.items);
+      const find = (/** @type {string} */ kind) => items.find((item) => item.kind === kind);
+      assert.equal(find("state")?.outcome, "removed");
+      assert.equal(find("gitignore")?.outcome, "removed");
+      assert.equal(
+        find(edit === "the base skill" ? "base-skill" : "gitignore")?.edits,
+        "edited",
+        "the list marks the edit",
+      );
 
-      const gitignoreAfter = await readFile(".gitignore", "utf8");
-      const stateAfter = await readFile(".calavera/state.json", "utf8");
-      const checkUpdates = runArtifactCommand(
+      const after = await snapshotDirectory();
+      const status = await runArtifactCommand(
         artifactOptions("status", { checkUpdates: true }),
         registry(),
       );
-      if (edit === "the base skill") {
-        // The kept block already holds the cache's line, so the plan leaves it unchanged.
-        const { ignoreChanges } = await checkUpdates;
-        assert.deepEqual(
-          ignoreChanges.filter(({ type }) => type !== "unchanged"),
-          [],
-        );
-      } else {
-        // The edited block stops --check-updates before it writes anything, as it stops apply.
-        await assert.rejects(checkUpdates, /Calavera stopped before writing anything/);
-      }
-      assert.equal(await readFile(".gitignore", "utf8"), gitignoreAfter);
-      assert.equal(await readFile(".calavera/state.json", "utf8"), stateAfter);
+      assert.equal(status.phase, "unmanaged");
+      assert.deepEqual(await snapshotDirectory(), after);
     });
   });
 }
+
+// ADR-0033, Decision 6: the cache block follows the same rule as an integration's block.
+test("a project whose .gitignore holds every cache line gets no cache block, from apply or from an artifacts command", async () => {
+  const own = `node_modules/\n${cacheLines.join("\n")}\n!/.calavera/cache\n`;
+  const skipped = {
+    path: ".gitignore",
+    integration: "artifact-cache",
+    type: "unchanged",
+    lines: [],
+    skippedLines: [
+      { line: ".calavera/cache/", negatedBy: "!/.calavera/cache" },
+      ...cacheLines.slice(1).map((line) => ({ line })),
+    ],
+  };
+  await inProject(own, async (directory) => {
+    const recipe = recipeWith(["skill-project-goal"]);
+    await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
+    const applied = await applyRecipeObject(recipe, applyOptions, registry());
+    assert.deepEqual(applied.ignoreChanges, [skipped]);
+    assert.deepEqual(cachePointers(applied), []);
+    assert.equal(await readFile(".gitignore", "utf8"), own);
+
+    const state = await readFile(".calavera/state.json", "utf8");
+    assert.deepEqual(JSON.parse(state).gitignoreBlocks, []);
+    const checked = await runArtifactCommand(
+      artifactOptions("status", { checkUpdates: true }),
+      cachingRegistry(),
+    );
+    assert.deepEqual(checked.ignoreChanges, [skipped]);
+    assert.equal(await readFile(".gitignore", "utf8"), own);
+    assert.equal(await readFile(".calavera/state.json", "utf8"), state);
+
+    await writeFile("calavera.config.json", `${JSON.stringify(recipeWith([]), null, 2)}\n`);
+    const ran = spawnSync(process.execPath, [cli, "artifacts", "install", "--dry-run"], {
+      cwd: directory,
+      encoding: "utf8",
+    });
+    assert.equal(ran.status, 0, `${ran.stdout}${ran.stderr}`);
+    assert.match(
+      ran.stdout,
+      /Already in \.gitignore, so it needs no artifact-cache block, but the later line "!\/\.calavera\/cache" negates it: "\.calavera\/cache\/"/,
+    );
+  });
+});
+
+test("the cache pointer is left out when the person's own line ignores the cache", async () => {
+  await inProject(".calavera/cache/\n", async () => {
+    const recipe = recipeWith(["skill-project-goal"]);
+    const dryRun = await applyRecipeObject(recipe, { ...applyOptions, dryRun: true }, registry());
+    assert.deepEqual(dryRun.ignoreChanges[0]?.lines, cacheLines.slice(1));
+    assert.deepEqual(cachePointers(dryRun), []);
+  });
+});

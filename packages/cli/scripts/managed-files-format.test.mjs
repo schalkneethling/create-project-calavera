@@ -197,7 +197,7 @@ test("Given a project Vite+ does not manage, when Calavera applies, then it writ
   assert.match(htmlValidate, /"extends": \[\n/);
 });
 
-test("Given a repository-controls doc that vp fmt reshaped under an earlier release, when apply runs, then it stops, and --reown-managed-files replaces the doc", async () => {
+test("Given a repository-controls doc that vp fmt reshaped under an earlier release, when apply runs, then it stops, and --force replaces the doc", async () => {
   await using project = await copyReleaseFixture("library");
   await applyAndBootstrap(project.root);
   const docs = join(project.root, "docs/repository-controls.md");
@@ -215,7 +215,7 @@ test("Given a repository-controls doc that vp fmt reshaped under an earlier rele
     );
     await applyRecipeObject(recipe, {
       ...applyOptions,
-      reownManagedFiles: ["docs/repository-controls.md"],
+      force: true,
     });
   });
 

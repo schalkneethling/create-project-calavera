@@ -146,7 +146,10 @@ test("clean refuses a linked .calavera that holds no state file", async () => {
   });
 });
 
+// Only apply_recipe declares noInstall, and a tool refuses an input it does not declare.
 for (const tool of ["dry_run_apply", "apply_recipe"]) {
+  const input = tool === "apply_recipe" ? { recipe: RECIPE, noInstall: true } : { recipe: RECIPE };
+
   test(`MCP ${tool} refuses a linked .calavera for a recipe without AI items and changes nothing`, async () => {
     await withLinkedCalavera({ withState: false }, async ({ project, outside }) => {
       const projectBefore = await snapshotDirectory(project);
@@ -154,7 +157,7 @@ for (const tool of ["dry_run_apply", "apply_recipe"]) {
       const originalDirectory = process.cwd();
       process.chdir(project);
       try {
-        await assert.rejects(callMcpTool(tool, { recipe: RECIPE, noInstall: true }), {
+        await assert.rejects(callMcpTool(tool, input), {
           message: REFUSAL,
         });
       } finally {
