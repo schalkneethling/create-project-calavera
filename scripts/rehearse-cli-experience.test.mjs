@@ -3155,7 +3155,8 @@ test("eject-yes-footprint allows an empty removed folder only in Calavera's own 
   );
   const inside = await ejectFixture({
     extraDirectories: [".calavera/.staging"],
-    yesDeletes: [".calavera/.staging"],
+    // eject removes `.calavera` too once it is empty.
+    yesDeletes: [".calavera"],
   });
   await ejectCheck("eject-yes-footprint").run(inside.context);
   // eject also removes an empty .agents/calavera folder.
