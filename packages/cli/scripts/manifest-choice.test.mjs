@@ -644,6 +644,9 @@ test("create-here formats the created package.json on the next apply when the in
     /To finish the install, run apply again, which installs and formats package\.json, or run the install command in /,
   );
   assert.notEqual((await checkFromRoot(workspace.root)).code, 0);
+  // The failed run leaves this state on disk, so it says that Calavera manages the project (#1604).
+  const left = await readFile(join(workspace.project, ".calavera/state.json"), "utf8");
+  assert.equal(JSON.parse(left).managed, true);
 
   const applied = await runCli(workspace, ["apply", "--yes"]);
   assert.equal(applied.code, 0, applied.stderr);

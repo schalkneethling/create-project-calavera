@@ -3634,6 +3634,17 @@ function takeoverClaimPath(lockPath, text) {
   return `${lockPath}.${createHash("sha256").update(text).digest("hex")}.takeover`;
 }
 
+/**
+ * Whether `name`, an entry of `.calavera/`, is the temporary file that `writeAtomicText` leaves when the
+ * process is killed while it replaces the state.
+ *
+ * @param {string} name
+ */
+export function isTemporaryStateFile(name) {
+  const prefix = `${basename(STATE_PATH)}.`;
+  return name.startsWith(prefix) && /^\d+\.[0-9a-f-]{36}\.tmp$/.test(name.slice(prefix.length));
+}
+
 /** The names that `createFileExclusively` and `takeoverClaimPath` give the files beside the lock. */
 const LOCK_COMPANION = /^(?:\d+\.[0-9a-f-]{36}\.tmp|[0-9a-f]{64}\.takeover)$/;
 

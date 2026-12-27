@@ -64,6 +64,14 @@ const artifacts = (options) =>
 
 const bootstrap = () => agentBootstrap({ json: true, mcpHarness: "skip" });
 
+function clean() {
+  const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
+  const { status, stderr } = spawnSync(process.execPath, [cli, "clean", "--yes"], {
+    encoding: "utf8",
+  });
+  assert.equal(status, 0, stderr);
+}
+
 /** @type {[name: string, run: () => Promise<unknown>][]} */
 const WRITERS = [
   ["apply", () => apply(minimal)],
@@ -94,6 +102,20 @@ for (const [name, run] of WRITERS) {
     });
   });
 }
+
+// Without this block on disk, the install records it first, and the mode with it.
+test("artifacts install records the mode in its own write too", async () => {
+  await inProject({ [RECIPE]: withSkill, [STATE]: EARLIER }, async () => {
+    await artifacts({ artifactAction: "install" });
+    const { managed: _managed, ...earlier } = await readState();
+    await writeFile(STATE, JSON.stringify(earlier));
+    await rm(".calavera/packages", { recursive: true });
+    assert.match(await readFile(".gitignore", "utf8"), /# calavera:artifact-cache:start/);
+
+    await artifacts({ artifactAction: "install" });
+    assert.equal((await readState()).managed, true);
+  });
+});
 
 const offline = new Error("no registry");
 /** A registry that stops each command when it resolves its first package. */
@@ -136,16 +158,33 @@ test("clean records the mode when an earlier release applied the project", async
       [STATE]: { version: 1, profile: "minimal", managedFiles: [{ path: "gone.txt", hash: "a" }] },
     },
     async () => {
-      const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
-      const { status, stderr } = spawnSync(process.execPath, [cli, "clean", "--yes"], {
-        encoding: "utf8",
-      });
-      assert.equal(status, 0, stderr);
+      clean();
       const state = await readState();
       assert.equal(state.managed, true);
       assert.deepEqual(state.managedFiles, []);
     },
   );
+});
+
+test("clean does not make the project of an unfinished run that is not managed a managed one", async () => {
+  await inProject({ [RECIPE]: minimal }, async () => {
+    const gone = [{ path: "gone.txt", hash: "a" }];
+    await writeFile(STATE, JSON.stringify({ version: 1, managed: false, managedFiles: gone }));
+    clean();
+    const state = await readState();
+    assert.deepEqual(state.managedFiles, [], "clean wrote no state");
+    assert.equal(state.managed, false);
+  });
+});
+
+test("a bootstrap in a folder without a package.json records the mode of the workspace that lists it", async () => {
+  const root = { "package.json": { workspaces: ["packages/*"] }, [STATE]: { managed: true } };
+  await inProject(root, async () => {
+    await mkdir("packages/new", { recursive: true });
+    process.chdir("packages/new");
+    await bootstrap();
+    assert.equal((await readState()).managed, true);
+  });
 });
 
 test("a bootstrap alone records no mode", async () => {

@@ -2,7 +2,7 @@
 import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
-import { writeAtomicTextThroughLink } from "./fs.js";
+import { replaceText } from "./fs.js";
 
 /**
  * How a command writes into the project. Each method creates the folders the write needs. The agent
@@ -26,7 +26,7 @@ export const directProjectWriter = {
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, data);
   },
-  replaceFile: writeAtomicTextThroughLink,
+  replaceFile: replaceText,
   async copyFile(source, path) {
     await mkdir(dirname(path), { recursive: true });
     await copyFile(source, path);

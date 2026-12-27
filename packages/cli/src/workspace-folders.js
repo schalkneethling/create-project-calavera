@@ -2,7 +2,7 @@
 // Which folders form one project (ADR-0033, Decision 2): the folders connected by "a workspace root
 // lists this folder as a member". The search follows that relation up and down, so it gives the same
 // folders whichever of them it starts in.
-import { glob, readFile, realpath } from "node:fs/promises";
+import { access, constants, glob, readFile, realpath } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
 import { parse as parseYAML } from "yaml";
@@ -97,6 +97,34 @@ async function workspaceMembers(directory, patterns, created) {
     }
   }
   return members;
+}
+
+/**
+ * An error for each folder that the patterns match, or that lies on the way to a match, and that this
+ * process may not read. `glob` skips such a folder without an error, so a member in it goes unseen.
+ *
+ * @param {string} directory
+ * @param {string[]} patterns
+ * @returns {Promise<Error[]>}
+ */
+async function unreadableFolderErrors(directory, patterns) {
+  const { included, excluded } = folderGlobs(patterns);
+  const steps = included.flatMap((pattern) => {
+    const segments = pattern.split("/");
+    return segments.map((_, index) => segments.slice(0, index + 1).join("/"));
+  });
+  /** @type {Map<string, Error>} */
+  const errors = new Map();
+  const options = { cwd: directory, exclude: excluded, withFileTypes: /** @type {const} */ (true) };
+  for await (const entry of glob([...new Set(steps)], options)) {
+    if (!entry.isDirectory()) continue;
+    const path = join(entry.parentPath, entry.name);
+    await access(path, constants.R_OK | constants.X_OK).catch((cause) => {
+      const message = `Calavera cannot tell which folders belong to this workspace, because ${path} cannot be read: ${cause.message}`;
+      errors.set(path, new Error(message, { cause }));
+    });
+  }
+  return [...errors.values()];
 }
 
 /**
@@ -202,6 +230,8 @@ async function outsideReason(root, member) {
  * @property {Error[]} unreadable The workspace files that exist and cannot be read or parsed, each with
  *   its path in the message. The folders they list are missing here, so the caller decides whether it
  *   can go on.
+ * @property {Error[]} unreadableFolders The folders that a workspace root lists, or that lie on the way
+ *   to one, and that cannot be read, each with its path in the message. They can hide members too.
  */
 
 /**
@@ -218,6 +248,8 @@ export async function findProjectFolders(directory, { createsManifest = false } 
   const start = await realpath(directory);
   /** @type {Error[]} */
   const unreadable = [];
+  /** @type {Error[]} */
+  const unreadableFolders = [];
   /** @type {Map<string, Promise<Set<string>>>} The members of each folder read so far. */
   const read = new Map();
   /** @type {Map<string, Map<string, string>>} For each root, the folders it lists that are outside. */
@@ -234,6 +266,7 @@ export async function findProjectFolders(directory, { createsManifest = false } 
         unreadable.push(error);
       });
       if (!patterns) return found;
+      unreadableFolders.push(...(await unreadableFolderErrors(root, patterns)));
       /** @type {Map<string, string>} */
       const outside = new Map();
       rejected.set(root, outside);
@@ -274,5 +307,6 @@ export async function findProjectFolders(directory, { createsManifest = false } 
       .sort(([a], [b]) => byPath(a, b))
       .map(([folder, reason]) => ({ directory: folder, reason })),
     unreadable,
+    unreadableFolders,
   };
 }

@@ -242,6 +242,17 @@ test("after an apply, an edit to every generated name is kept and named once, an
     const expected = keptList(everyScript, (script) => `edited ${script}`);
     assert.deepEqual(dryRun.keptScripts, expected);
     assert.equal(dryRun.changes.find(({ path }) => path === "package.json").type, "unchanged");
+    // Exactly one finding for each edited script, and none that says apply replaces it.
+    assert.deepEqual(
+      dryRun.projectInspection.findings
+        .filter(({ kind }) => kind.includes("package-script"))
+        .map(({ kind, script, message }) => [kind, script, message]),
+      expected.map(({ script, value, calaveraValue }) => [
+        "project-owned-package-script",
+        script,
+        keptMessage(script, value, calaveraValue),
+      ]),
+    );
 
     const applied = await applyJSON();
     assert.deepEqual(applied.keptScripts, expected);

@@ -38,7 +38,7 @@ ADR-0030 makes it the default. A run then has to know the mode before it writes 
 
 - **A value that is not a boolean is an error.** `normalizeState` in `packages/cli/src/state.js` stops and names the file, as it does for other invalid fields. Reading `"managed": "yes"` as absent could turn a managed project into one whose records are deleted.
 - **Every write takes the mode from the run, not from an earlier copy of the state.** `normalizeState` drops fields it does not know, so the field is added there. That is not enough. `applyRecipeHere` reads the state once near its start and builds every later state from that copy, and `stageArtifactInstall` reads it again and formats its text before its last check. A `managed: false` written in between would be lost, and the folder would then hold a `profile` and lock entries, which read as managed. Each function that builds a state therefore gets the mode as a parameter.
-- **The state is replaced with a rename,** through `writeAtomicText`, because a run that is killed during a plain write leaves half a file, and the mode with it.
+- **The state is replaced with a rename,** through `replaceText` in `utils/fs.js`, because a run that is killed during a plain write leaves half a file, and the mode with it. Everything else stays as with a plain write: a link inside the project is followed, the file keeps its permissions, and a read-only state stops the run. The exception is a dangling link, which still gets a plain write, because there is no file to damage. A run that is killed before the rename leaves `.calavera/state.json.<pid>.<uuid>.tmp`. No later run fails on it, and `eject` removes it as an item of the kind `state-leftover`.
 - **Every state write in a managed project records `true`,** not only `apply`. `artifacts install`, `artifacts update`, `artifacts status` and `artifacts doctor` with `--check-updates`, `clean`, and `--init` write the state too. A project from an earlier release therefore gets the field from whichever of them runs first, and no longer depends on its `profile` or on a lock entry.
 - **`false` never outlives the run that wrote it, unless that run failed.** The state is the last file the cleanup removes.
 
@@ -77,6 +77,8 @@ A link at `.calavera` itself counts as a state that cannot be read, because Cala
 A folder that says `managed: false` beside a managed one is thus managed, and its next state write records `true` (ADR-0030, Decision 4).
 
 **A workspace manifest that cannot be read is unknown too.** `workspacePackagePatterns` returns nothing when `pnpm-workspace.yaml` does not parse, so a monorepo with a merge conflict in that file would read as a single project without a managed member. The mode is therefore unknown when a `pnpm-workspace.yaml` or a `package.json` exists and cannot be read or parsed, on the way up and among the members. As in ADR-0033, Decision 2, a broken `package.json` does not count where a `pnpm-workspace.yaml` already names the members. Rule 1 still comes first: when a folder that can be read is managed, the workspace is managed.
+
+**A folder that cannot be read is unknown too,** when a pattern names it or it lies on the way to a match. The search skips such a folder without an error, so a managed member in it would go unseen, for example when a container created it as another user. `findProjectFolders` returns these folders in `unreadableFolders`, apart from the workspace files, because `eject` does not stop on them.
 
 **An unknown mode stops every command that would act on it,** before it writes. Calavera never guesses, because a wrong guess deletes records. The run's own folder is the exception for a pending transaction: `apply` recovers it first, as today, and then reads the mode. A transaction in another folder is not this run's to roll back, so the stop names that folder and its remedy.
 
@@ -380,7 +382,7 @@ After each of the four, the whole test suite, the type check, and the linter pas
 
 **1. The mode and the workspace.** Review question: does every state write in a managed project record the mode, and does nothing else change?
 
-- **Files.** New: `project-mode.js`. Changed: `state.js` (`normalizeState`), `index.js` (`formatStateText` and its callers, `applyRecipeHere`, `recordCreatedPackageJSON`, the bootstrap, and `clean`), and `artifact-lifecycle.js` (`commitArtifactCacheBlock`, `stageArtifactInstall`).
+- **Files.** New: `project-mode.js`. Changed: `state.js` (`normalizeState`), `index.js` (`formatStateText` and its callers, `applyRecipeHere`, `recordCreatedPackageJSON`, the bootstrap, and `clean`), `artifact-lifecycle.js` (`commitArtifactCacheBlock`, `stageArtifactInstall`), `utils/fs.js`, `utils/project-writer.js`, and `contained-project-writer.js` (the replacement in one step), `workspace-folders.js` (folders that cannot be read), and `eject.js` (`state-leftover`).
 - **Behavior.** Each state that `apply` or an `artifacts` command writes has `managed: true`, and so has one that `--init` or `clean` writes where the project already reads as managed. `project-mode.js` answers for a folder and a workspace, but no command stops on its answer yet.
 - **Tests.** New: `project-mode.test.mjs`, with a row for each line of Decision 2 and each earlier shape of Decision 9, and the test that lists the callers that read `managed`. The helper that starts a managed project goes into `project-snapshot.mjs`. In a commit of its own, each test that the new default breaks is deleted, runs not managed, or starts managed with that helper, by [the owner's rule](#the-owners-rule-for-the-tests). Groups B and C take their new assertion.
 - **Stays green.** The simulation shows both halves. With `managed: true` in every such state, no existing test fails. With the changed tests, the suite passes both on the code of this pull request and in the simulation, except for the tests listed under [the owner's rule](#the-owners-rule-for-the-tests) as waiting for a later pull request.
@@ -441,8 +443,8 @@ The first pull request applied the rule to every test that the simulation breaks
 | Outcome                             | Tests | Of them C8 |
 | ----------------------------------- | ----- | ---------- |
 | Deleted                             | 157   | 66         |
-| Runs not managed                    | 13    | 0          |
-| Starts managed                      | 610   | 237        |
+| Runs not managed                    | 17    | 0          |
+| Starts managed                      | 604   | 231        |
 | Unchanged, for a later pull request | 32    | 15         |
 
 Most deleted tests were rows of a matrix in which several commands or folders call one function. The counts in the tables below are from before this step. The groups lost these tests: B 15 of 26, C 1 of 2, E 2 of 7, and M 10 of 29.

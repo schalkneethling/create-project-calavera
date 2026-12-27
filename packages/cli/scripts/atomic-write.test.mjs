@@ -4,6 +4,7 @@
 // to a file inside the project is followed.
 import assert from "node:assert/strict";
 import {
+  chmod,
   link,
   lstat,
   mkdir,
@@ -18,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { writeAtomicTextThroughLink } from "../src/utils/fs.js";
+import { replaceText } from "../src/utils/fs.js";
 
 /** @param {(folder: string) => Promise<void>} callback */
 async function inFolder(callback) {
@@ -32,16 +33,27 @@ test("the old file keeps its text while the new one takes its name", async () =>
     await writeFile(path, "old");
     // A second name for the old file shows whether its own bytes changed.
     await link(path, join(folder, "old-file"));
-    await writeAtomicTextThroughLink(path, "new");
+    await replaceText(path, "new");
     assert.equal(await readFile(path, "utf8"), "new");
     assert.equal(await readFile(join(folder, "old-file"), "utf8"), "old");
     assert.deepEqual((await readdir(folder)).sort(), ["old-file", "state.json"]);
   });
 });
 
+test("the target of a link is replaced in one step too", async () => {
+  await inFolder(async (folder) => {
+    await writeFile(join(folder, "target"), "old");
+    await link(join(folder, "target"), join(folder, "old-file"));
+    await symlink("target", join(folder, "state.json"));
+    await replaceText(join(folder, "state.json"), "new");
+    assert.equal(await readFile(join(folder, "target"), "utf8"), "new");
+    assert.equal(await readFile(join(folder, "old-file"), "utf8"), "old");
+  });
+});
+
 test("a missing file is created, with its folder", async () => {
   await inFolder(async (folder) => {
-    await writeAtomicTextThroughLink(join(folder, ".calavera/state.json"), "new");
+    await replaceText(join(folder, ".calavera/state.json"), "new");
     assert.equal(await readFile(join(folder, ".calavera/state.json"), "utf8"), "new");
   });
 });
@@ -53,7 +65,7 @@ for (const exists of [true, false]) {
       await mkdir(join(folder, "records"));
       if (exists) await writeFile(join(folder, "records/state.json"), "old");
       await symlink("records/state.json", path);
-      await writeAtomicTextThroughLink(path, "new");
+      await replaceText(path, "new");
       assert.equal(await readlink(path), "records/state.json");
       assert.equal(await readFile(join(folder, "records/state.json"), "utf8"), "new");
       assert.deepEqual(await readdir(join(folder, "records")), ["state.json"]);
@@ -65,19 +77,46 @@ test("a write that fails leaves no temporary file", async () => {
   await inFolder(async (folder) => {
     const path = join(folder, "state.json");
     await mkdir(path);
-    await assert.rejects(writeAtomicTextThroughLink(path, "new"));
+    await assert.rejects(replaceText(path, "new"));
     assert.ok((await lstat(path)).isDirectory());
     assert.deepEqual(await readdir(folder), ["state.json"]);
   });
 });
 
-test("a temporary file that was there before is not overwritten or removed", async () => {
+test("a temporary file that a killed run left does not stop a later run with the same process ID", async () => {
+  await inFolder(async (folder) => {
+    const leftovers = [`state.json.${process.pid}.tmp`, `state.json.${process.pid}.x.tmp`];
+    for (const name of leftovers) await writeFile(join(folder, name), "half");
+    await replaceText(join(folder, "state.json"), "new");
+    assert.equal(await readFile(join(folder, "state.json"), "utf8"), "new");
+    for (const name of leftovers) {
+      assert.equal(await readFile(join(folder, name), "utf8"), "half");
+    }
+  });
+});
+
+for (const linked of [false, true]) {
+  test(`a file${linked ? " behind a link" : ""} keeps its permissions`, async () => {
+    await inFolder(async (folder) => {
+      const file = join(folder, "file");
+      await writeFile(file, "old");
+      await chmod(file, 0o600);
+      if (linked) await symlink("file", join(folder, "link"));
+      await replaceText(linked ? join(folder, "link") : file, "new");
+      assert.equal(await readFile(file, "utf8"), "new");
+      assert.equal((await lstat(file)).mode & 0o777, 0o600);
+    });
+  });
+}
+
+test("a file that is read-only stops the write, as a plain write does", async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root writes every file");
   await inFolder(async (folder) => {
     const path = join(folder, "state.json");
-    const temporary = `state.json.${process.pid}.tmp`;
-    await writeFile(join(folder, temporary), "another process");
-    await assert.rejects(writeAtomicTextThroughLink(path, "new"), { code: "EEXIST" });
-    assert.deepEqual(await readdir(folder), [temporary]);
-    assert.equal(await readFile(join(folder, temporary), "utf8"), "another process");
+    await writeFile(path, "old");
+    await chmod(path, 0o444);
+    await assert.rejects(replaceText(path, "new"), { code: "EACCES" });
+    assert.equal(await readFile(path, "utf8"), "old");
+    assert.deepEqual(await readdir(folder), ["state.json"]);
   });
 });

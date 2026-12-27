@@ -330,7 +330,7 @@ import {
   JSONParseError,
   parseJSON,
   readJSON,
-  writeAtomicTextThroughLink,
+  replaceText,
   writeJSON,
 } from "./utils/fs.js";
 import { isNotEmptyString, isPlainObject } from "./utils/guards.js";
@@ -1802,7 +1802,9 @@ async function formatStateText(state, managed, loadFormatter) {
  * @returns {Promise<true | undefined>} Undefined keeps what the state says.
  */
 async function managedModeToRecord() {
-  return (await findProjectMode()).mode === "managed" ? true : undefined;
+  // The state that `--init` writes makes a folder without a `package.json` a member of its workspace.
+  const { mode } = await findProjectMode(".", { createsManifest: true });
+  return mode === "managed" ? true : undefined;
 }
 
 /**
@@ -4689,7 +4691,7 @@ async function applyRecipeHere(
       await writeJSON("package.json", packageJSON, false);
     }
     await mkdir(".calavera", { recursive: true });
-    await writeAtomicTextThroughLink(STATE_FILE, finalStateText);
+    await replaceText(STATE_FILE, finalStateText);
     // Independent of every other write: a folder apply cannot remove is reported, not an error.
     stagingLeftovers = await removeStagingLeftovers(stagingPlan);
     oldPlans = await removeOldPlanFiles(oldPlans.removed);
@@ -4780,7 +4782,7 @@ async function applyRecipeHere(
         );
       }
       await writeFile("package.json", formatted);
-      await writeAtomicTextThroughLink(STATE_FILE, stateText);
+      await replaceText(STATE_FILE, stateText);
     }
   }
 
@@ -5080,7 +5082,7 @@ function withCreatedPackageJSON(state, text) {
  * @param {() => Promise<import("./utils/project-formatter.js").ProjectFormatter>} loadFormatter
  */
 async function recordCreatedPackageJSON(state, managed, text, loadFormatter) {
-  await writeAtomicTextThroughLink(
+  await replaceText(
     STATE_FILE,
     await formatStateText(withCreatedPackageJSON(state, text), managed, loadFormatter),
   );
@@ -8254,7 +8256,7 @@ async function cleanManagedItems(options, outcome, holders) {
       });
     }
 
-    await writeAtomicTextThroughLink(STATE_FILE, stateText);
+    await replaceText(STATE_FILE, stateText);
   }
 
   return {

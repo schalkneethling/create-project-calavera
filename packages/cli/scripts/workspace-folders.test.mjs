@@ -136,6 +136,7 @@ test("a folder in another Git repository is outside, and nothing above a reposit
           { directory: join(top, "repo/z"), reason },
         ],
         unreadable: [],
+        unreadableFolders: [],
       });
       assert.deepEqual((await projectOf(top, "repo/z")).folders, ["repo/z"]);
     },

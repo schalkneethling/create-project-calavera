@@ -80,7 +80,7 @@ async function folderMode(directory) {
 
 /**
  * The mode of the workspace that `directory` belongs to: managed when any of its folders is, otherwise
- * unknown when one of them, or a file that lists them, cannot be read.
+ * unknown when one of them, a file that lists them, or a folder that can hold them cannot be read.
  *
  * @param {string} [directory]
  * @param {{ createsManifest?: boolean }} [options] As in `findProjectFolders`.
@@ -92,11 +92,11 @@ export async function findProjectMode(directory = ".", options) {
   // No other folder can change this answer.
   if (own.mode === "managed") return own;
 
-  const { folders, unreadable } = await findProjectFolders(start, options);
+  const { folders, unreadable, unreadableFolders } = await findProjectFolders(start, options);
   const others = await Promise.all(folders.filter((folder) => folder !== start).map(folderMode));
   const modes = [own, ...others];
   /** @type {ProjectMode[]} */
-  const unread = unreadable.map((cause) => ({
+  const unread = [...unreadable, ...unreadableFolders].map((cause) => ({
     mode: "unknown",
     directory: start,
     reason: "unreadable",

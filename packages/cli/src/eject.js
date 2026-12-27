@@ -67,6 +67,7 @@ import {
   STATE_PATH,
   TRANSACTION_PATH,
   TRANSACTION_ROOT,
+  isTemporaryStateFile,
   isTransactionLockFile,
   readLock,
   readState,
@@ -157,7 +158,7 @@ const CALAVERA_ENTRIES = new Set(
 const CANNOT_DETECT = "edits cannot be detected";
 
 /**
- * @typedef {"state" | "lock" | "recipe" | "cache" | "transient" | "apply-plan" | "transaction-lock" | "calavera-link" | "empty-folder" | "base-skill" | "gitignore" | "hook-script" | "package-folder" | "guidance-file" | "guidance-section" | "calavera-guidance" | "fallback-guidance" | "mcp-notes" | "mcp-entry" | "coderabbit-config"} EjectItemKind
+ * @typedef {"state" | "lock" | "recipe" | "cache" | "transient" | "apply-plan" | "transaction-lock" | "state-leftover" | "calavera-link" | "empty-folder" | "base-skill" | "gitignore" | "hook-script" | "package-folder" | "guidance-file" | "guidance-section" | "calavera-guidance" | "fallback-guidance" | "mcp-notes" | "mcp-entry" | "coderabbit-config"} EjectItemKind
  *   `guidance-file` is `AGENTS.md` written as a whole file by an earlier release,
  *   `guidance-section` the marked section in `AGENTS.md`, or all of an `AGENTS.md` that Calavera
  *   created and that holds nothing else, `calavera-guidance` is `CALAVERA.md`, `fallback-guidance`
@@ -167,6 +168,7 @@ const CANNOT_DETECT = "edits cannot be detected";
  *   plan a dry run wrote, `.calavera/tmp/apply-plan.json`, a temporary file it left (ADR-0024), or
  *   either of them at the path an earlier release used in `.calavera/`. `transaction-lock` is the
  *   artifact transaction lock, or a temporary file beside it, that a stopped command left.
+ *   `state-leftover` is the temporary file of a command that was stopped while it replaced the state.
  *   `calavera-link` is a symbolic link at `.calavera`. `gitignore` and `hook-script` are the marker
  *   lines in `.gitignore`, with the `artifact-cache` block, and in a Git hook script.
  *
@@ -1899,6 +1901,12 @@ async function listCalaveraFolder(root, own, draft, words) {
         "A Calavera command holds it while it runs, and leaves it behind when something stops it.",
     }));
   }
+  const stateFiles = names.filter(isTemporaryStateFile).map((name) => `${CALAVERA_ROOT}/${name}`);
+  for (const path of stateFiles) {
+    await own("state-leftover", path, async () => ({
+      reason: "A Calavera command that was stopped while it replaced the state leaves it behind.",
+    }));
+  }
   await listTransientFolder(root, own, draft, words);
 
   const packagesKind = await entryKind(resolve(root, PACKAGE_PATH));
@@ -1951,7 +1959,7 @@ async function listCalaveraFolder(root, own, draft, words) {
     draft.kept.push(PACKAGE_PATH);
   }
 
-  const named = new Set([...oldPlans, ...lockFiles]);
+  const named = new Set([...oldPlans, ...lockFiles, ...stateFiles]);
   draft.kept.push(
     ...names
       .filter((name) => !CALAVERA_ENTRIES.has(name))
@@ -2322,6 +2330,7 @@ export const STEP_ORDER = {
   "base-skill": 2,
   transient: 2,
   "transaction-lock": 2,
+  "state-leftover": 2,
   "empty-folder": 2,
   "hook-script": 2,
   "guidance-file": 2,
@@ -2716,7 +2725,9 @@ export async function footprintIn(directory) {
         TRANSIENT_ROOT,
         TRANSACTION_ROOT,
         TRANSACTION_PATH,
-        ...(names ?? []).filter(isTransactionLockFile).map((name) => `${CALAVERA_ROOT}/${name}`),
+        ...(names ?? [])
+          .filter((name) => isTransactionLockFile(name) || isTemporaryStateFile(name))
+          .map((name) => `${CALAVERA_ROOT}/${name}`),
       ];
   for (const path of [
     ...inCalavera,

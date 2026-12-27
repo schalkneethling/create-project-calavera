@@ -147,6 +147,18 @@ for (const path of [STATE, LOCK, JOURNAL]) {
   });
 }
 
+test("the cause of an unknown mode names the lock or the link that cannot be read", async () => {
+  await inProject({ [LOCK]: { artifacts: {} } }, async (root) => {
+    const { cause } = await findProjectMode(root);
+    assert.match(String(cause), /artifacts\.lock\.json is not a valid artifact lock/);
+  });
+  await inProject({ "package.json": {}, "elsewhere/state.json": MANAGED }, async (root) => {
+    await symlink("elsewhere", join(root, ".calavera"));
+    const { cause } = await findProjectMode(root);
+    assert.match(String(cause), /\.calavera is a symbolic link/);
+  });
+});
+
 test("a state without read permission leaves the mode unknown, and keeps the cause", async (t) => {
   if (process.getuid?.() === 0) return t.skip("root reads every file");
   await inProject({ [STATE]: MANAGED }, async (root) => {
@@ -317,6 +329,47 @@ test("a linked .calavera in a member leaves the mode of the workspace unknown", 
   await inProject({ ...WORKSPACE, "elsewhere/x": "" }, async (root) => {
     await symlink("../../elsewhere", join(root, "packages/a/.calavera"));
     assert.equal(await modeOf(root), "unknown (unreadable) packages/a");
+  });
+});
+
+for (const [folder, mode] of /** @type {const} */ ([
+  ["packages/b", 0o000],
+  ["packages/b", 0o444],
+  ["packages", 0o000],
+  ["packages", 0o111],
+])) {
+  test(`a workspace with ${folder} at mode ${mode.toString(8).padStart(3, "0")} is unknown, because a managed member can be in it`, async (t) => {
+    if (process.getuid?.() === 0) return t.skip("root reads every folder");
+    await inProject({ ...WORKSPACE, [`packages/b/${STATE}`]: MANAGED }, async (root) => {
+      const path = join(root, folder);
+      await chmod(path, mode);
+      try {
+        assert.equal(await modeOf(root), "unknown (unreadable) .");
+        const { cause } = await findProjectMode(root);
+        assert.ok(cause instanceof Error);
+        assert.ok(cause.message.includes(`${path} cannot be read`), cause.message);
+      } finally {
+        await chmod(path, 0o755);
+      }
+    });
+  });
+}
+
+test("an unreadable folder that the workspace excludes, or that no pattern reaches, changes nothing", async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root reads every folder");
+  const files = {
+    ...WORKSPACE,
+    "package.json": { workspaces: ["packages/*", "!packages/b"] },
+    "data/x": "",
+  };
+  await inProject(files, async (root) => {
+    const paths = [join(root, "packages/b"), join(root, "data")];
+    for (const path of paths) await chmod(path, 0o000);
+    try {
+      assert.equal(await modeOf(root), "not-managed (no-record) .");
+    } finally {
+      for (const path of paths) await chmod(path, 0o755);
+    }
   });
 });
 

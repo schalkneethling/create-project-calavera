@@ -1,7 +1,9 @@
 // @ts-check
+import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import {
   access,
+  chmod,
   constants,
   lstat,
   mkdir,
@@ -9,6 +11,7 @@ import {
   readFile,
   rename,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import nodePath, { dirname, resolve } from "node:path";
@@ -181,38 +184,40 @@ export async function writeJSON(path, value, dryRun) {
  *
  * @param {string} path
  * @param {string | Uint8Array} text
+ * @param {number} [mode] The permissions of the file. Without them, it gets those of a new file.
  */
-export async function writeAtomicText(path, text) {
+export async function writeAtomicText(path, text, mode) {
   const absolute = resolve(path);
   await mkdir(dirname(absolute), { recursive: true });
-  const temporary = `${absolute}.${process.pid}.tmp`;
+  const temporary = `${absolute}.${process.pid}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, text, { flag: "wx" });
+    if (mode !== undefined) await chmod(temporary, mode);
     await rename(temporary, absolute);
   } catch (error) {
-    // Another process with this ID, such as one in a container, may own a file that was there before.
-    if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EEXIST") {
-      await rm(temporary, { force: true }).catch(() => {});
-    }
+    // The first error says why the write failed, also when there is no file to remove.
+    await rm(temporary).catch(() => {});
     throw error;
   }
 }
 
 /**
- * As `writeAtomicText`, but writes to the file that a link at `path` leads to, so the link stays. The
- * caller has checked that the link does not lead outside the project.
+ * Replaces the file at `path` as a plain write would, but through a rename: a link at `path` is followed,
+ * the file keeps its permissions, and a file that this process may not write is an error. The caller has
+ * checked that a link does not lead outside the project.
  *
  * @param {string} path
  * @param {string | Uint8Array} text
  */
-export async function writeAtomicTextThroughLink(path, text) {
-  const destination = await realpath(path).catch((error) => {
-    if (error.code !== "ENOENT") throw error;
-  });
-  if (destination !== undefined) return writeAtomicText(destination, text);
-  const entry = await lstat(path).catch(() => undefined);
-  // Nothing is at the end of a dangling link, so there is no file that a half write could damage.
-  return entry?.isSymbolicLink() ? writeFile(path, text) : writeAtomicText(path, text);
+export async function replaceText(path, text) {
+  const target = await realpath(path).catch(() => undefined);
+  if (target === undefined) {
+    const entry = await lstat(path).catch(() => undefined);
+    // Nothing is at the end of a dangling link, so there is no file that a half write could damage.
+    return entry?.isSymbolicLink() ? writeFile(path, text) : writeAtomicText(path, text);
+  }
+  await access(target, constants.W_OK);
+  return writeAtomicText(target, text, (await stat(target)).mode & 0o777);
 }
 
 /**
