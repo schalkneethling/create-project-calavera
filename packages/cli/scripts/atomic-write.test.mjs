@@ -73,6 +73,30 @@ for (const exists of [true, false]) {
   });
 }
 
+test("a chain of links that dangles creates the file at its end, also from a linked folder", async () => {
+  await inFolder(async (folder) => {
+    await mkdir(join(folder, "real/records"), { recursive: true });
+    await symlink("real/records", join(folder, "linked"));
+    await symlink("../second", join(folder, "real/records/state.json"));
+    await symlink("records/last.json", join(folder, "real/second"));
+    await replaceText(join(folder, "linked/state.json"), "new");
+    assert.equal(await readFile(join(folder, "real/records/last.json"), "utf8"), "new");
+    assert.equal(await readlink(join(folder, "real/second")), "records/last.json");
+    assert.deepEqual((await readdir(join(folder, "real/records"))).sort(), [
+      "last.json",
+      "state.json",
+    ]);
+  });
+});
+
+test("a link that leads to itself is an error", async () => {
+  await inFolder(async (folder) => {
+    await symlink("state.json", join(folder, "state.json"));
+    await assert.rejects(replaceText(join(folder, "state.json"), "new"), { code: "ELOOP" });
+    assert.equal(await readlink(join(folder, "state.json")), "state.json");
+  });
+});
+
 test("a write that fails leaves no temporary file", async () => {
   await inFolder(async (folder) => {
     const path = join(folder, "state.json");

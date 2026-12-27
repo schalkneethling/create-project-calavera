@@ -5,10 +5,10 @@ import {
   access,
   chmod,
   constants,
-  lstat,
   mkdir,
   realpath,
   readFile,
+  readlink,
   rename,
   rm,
   stat,
@@ -210,11 +210,15 @@ export async function writeAtomicText(path, text, mode) {
  * @param {string | Uint8Array} text
  */
 export async function replaceText(path, text) {
-  const target = await realpath(path).catch(() => undefined);
+  const target = await realpath(path).catch((error) => {
+    // A cycle of links is an error here, so the call below always ends.
+    if (error.code !== "ENOENT") throw error;
+  });
   if (target === undefined) {
-    const entry = await lstat(path).catch(() => undefined);
-    // Nothing is at the end of a dangling link, so there is no file that a half write could damage.
-    return entry?.isSymbolicLink() ? writeFile(path, text) : writeAtomicText(path, text);
+    const link = await readlink(path).catch(() => undefined);
+    if (link === undefined) return writeAtomicText(path, text);
+    // A dangling link: the file it leads to is created.
+    return replaceText(resolve(await realpath(dirname(path)), link), text);
   }
   await access(target, constants.W_OK);
   return writeAtomicText(target, text, (await stat(target)).mode & 0o777);
