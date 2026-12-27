@@ -495,7 +495,7 @@ test("Given a dry run that wrote the apply plan, when the formatter's settings c
       packedRegistry(),
     );
     const plan = JSON.parse(await readFile(".calavera/tmp/apply-plan.json", "utf8"));
-    assert.equal(plan.schemaVersion, 3);
+    assert.equal(plan.schemaVersion, 4);
     assert.deepEqual(
       plan.packageCopies,
       preview.packageCopies.map(({ id, version, hash }) => ({ id, version, hash })),

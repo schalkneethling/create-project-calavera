@@ -74,6 +74,8 @@ const recipeWith = (ai = [], integrations = ["editorconfig", "knip"]) => ({
 });
 const FULL = recipeWith([GOAL, HOOK, GUARD]);
 const PLAIN = recipeWith();
+/** One artifact, for a test that needs a transaction and not every kind of file. */
+const SKILL = recipeWith([GOAL]);
 
 /** @param {string} path @param {string} contents */
 async function put(path, contents) {
@@ -340,7 +342,7 @@ for (const [
 ])) {
   test(`an item that is ${name} since the dry run stops apply before it writes anything`, async () => {
     await inProject(BOOTSTRAPPED, async () => {
-      const planned = await dryRun(FULL);
+      const planned = await dryRun(SKILL);
       await change();
       await assertStops(
         () => apply(planned.recipe),
@@ -366,8 +368,8 @@ test("a plan of the other mode stops apply in both directions", async () => {
   await inProject(BOOTSTRAPPED, async () => {
     const managed = await dryRun(PLAIN, { managed: true, force: true });
     assert.equal(managed.planPath, undefined);
-    await dryRun(FULL, { managed: true });
-    await assertStops(() => apply(FULL), [/does not manage it now/, /dry run again/]);
+    await dryRun(SKILL, { managed: true });
+    await assertStops(() => apply(SKILL), [/does not manage it now/, /dry run again/]);
     await dryRun(PLAIN);
     await assertStops(
       () => apply(PLAIN, { managed: true }),
@@ -457,14 +459,14 @@ const BROKEN_GUIDANCE = `# Mine\n\n${guidance.section.split("\n").slice(0, 3).jo
 test("a list that cannot be made stops apply before it writes anything, with apply as the next command", async () => {
   await inProject({ ...BOOTSTRAPPED, "AGENTS.md": BROKEN_GUIDANCE }, async () => {
     for (const run of [apply, dryRun])
-      await assertStops(() => run(FULL), [/stopped before writing anything/, /run apply again/]);
+      await assertStops(() => run(SKILL), [/stopped before writing anything/, /run apply again/]);
   });
 });
 
 test("a list that cannot be made after the install removes nothing and leaves the rest to eject", async (t) => {
   await inProject(BOOTSTRAPPED, async () => {
     beforeCleanup(t, () => writeFile("AGENTS.md", BROKEN_GUIDANCE));
-    const result = await apply(FULL);
+    const result = await apply(SKILL);
     assert.deepEqual(withOutcome(result, "removed"), []);
     assert.deepEqual(
       withOutcome(result, "kept"),
@@ -490,7 +492,7 @@ test("a harness file that is cut off is reported, and apply still finishes", asy
 });
 
 test("a mode that cannot be written stops apply, and the project is as it was", async (t) => {
-  for (const recipe of [PLAIN, FULL]) {
+  for (const recipe of [PLAIN, SKILL]) {
     await inProject(BOOTSTRAPPED, async () => {
       const restore = mockFs(t, "rename", (original, from, to) =>
         isPath(to, STATE) ? failing() : original(from, to),
@@ -515,14 +517,14 @@ test("an artifact transaction that fails and is rolled back leaves only the stat
     const restore = mockFs(t, "rename", (original, from, to) =>
       isPath(to, LOCK) ? failing() : original(from, to),
     );
-    await assert.rejects(apply(FULL), /EIO/);
+    await assert.rejects(apply(SKILL), /EIO/);
     restore();
     const { [STATE]: state, ".calavera/": folder, ...rest } = await snapshotDirectory();
     assert.ok(state && folder);
     assert.deepEqual(rest, before);
     assert.equal(JSON.parse(await readFile(STATE, "utf8")).managed, false);
     assert.equal(await mode(), "not-managed");
-    const planned = await dryRun(FULL);
+    const planned = await dryRun(SKILL);
     assert.deepEqual(withOutcome(await apply(planned.recipe), "kept"), []);
     assert.equal(await exists(".calavera"), false);
   });
@@ -535,12 +537,12 @@ test("a write that fails after the transaction leaves a project that is not mana
         ? failing()
         : original(path, ...rest),
     );
-    await assert.rejects(apply(FULL), /EIO/);
+    await assert.rejects(apply(SKILL), /EIO/);
     restore();
     assert.ok(await exists(LOCK));
     assert.ok(await exists(CONFIG));
     assert.equal(await mode(), "not-managed");
-    const planned = await dryRun(FULL);
+    const planned = await dryRun(SKILL);
     assert.deepEqual(withOutcome(await apply(planned.recipe), "kept"), []);
     assert.equal(await exists(".calavera"), false);
   });
@@ -594,7 +596,7 @@ test("a removal that fails keeps what depends on it and the state, and removes t
         ? failing("EBUSY")
         : original(from, to),
     );
-    const result = await apply(FULL);
+    const result = await apply(SKILL);
     restore();
     const [failed] = withOutcome(result, "failed");
     assert.match(failed ?? "", /packages\/skill-project-goal/);
@@ -627,7 +629,7 @@ test("an approved file that changed during the run, and one that appeared, are k
       await writeFile("CALAVERA.md", "# Mine\n");
       await put(".cursor/mcp.json", MCP);
     });
-    const result = await apply(FULL);
+    const result = await apply(SKILL);
     assert.deepEqual(
       withOutcome(result, "kept"),
       [STATE, ".cursor/mcp.json", "CALAVERA.md"].sort(),
@@ -647,7 +649,7 @@ test("a file the run wrote is kept when it no longer holds that text, with what 
       const [folder] = await fsPromises.readdir(`.calavera/packages/${GOAL}`);
       await put(`.calavera/packages/${GOAL}/${folder}/mine.txt`, "mine\n");
     });
-    const result = await apply(FULL);
+    const result = await apply(SKILL);
     const kept = withOutcome(result, "kept");
     assert.ok(kept.includes(LOCK) && kept.includes(STATE));
     const folder = kept.find((path) => path.includes(`packages/${GOAL}`));
@@ -713,7 +715,7 @@ test("a folder that becomes managed during the run keeps every record", async (t
       const state = JSON.parse(await readFile(STATE, "utf8"));
       await writeFile(STATE, json({ ...state, managed: true }));
     });
-    const result = await apply(FULL);
+    const result = await apply(SKILL);
     assert.deepEqual(withOutcome(result, "removed"), []);
     assert.match(reasonFor(result, STATE) ?? "", /Calavera manages .* now.*then apply/s);
     assert.ok(await exists(LOCK));
@@ -846,10 +848,10 @@ for (const [name, target, left] of /** @type {const} */ ([
   ["cleanup", LOCK, "not-managed"],
 ])) {
   test(`a process that stops during the ${name} leaves a project that eject finishes`, async () => {
-    await inProject({ [RECIPE]: json(FULL) }, async () => {
+    await inProject({ [RECIPE]: json(SKILL) }, async () => {
       const { signal, stderr } = spawnSync(
         process.execPath,
-        [killedApply, name === "cleanup" ? "unlink" : "rename", target, GOAL, HOOK, GUARD],
+        [killedApply, name === "cleanup" ? "unlink" : "rename", target, GOAL],
         { encoding: "utf8" },
       );
       assert.equal(signal, "SIGKILL", stderr);
