@@ -348,6 +348,7 @@ for (const [folder, mode] of /** @type {const} */ ([
         const { cause } = await findProjectMode(root);
         assert.ok(cause instanceof Error);
         assert.ok(cause.message.includes(`${path} cannot be read`), cause.message);
+        assert.equal(/** @type {NodeJS.ErrnoException} */ (cause.cause).code, "EACCES");
       } finally {
         await chmod(path, 0o755);
       }
@@ -355,15 +356,16 @@ for (const [folder, mode] of /** @type {const} */ ([
   });
 }
 
-test("an unreadable folder that the workspace excludes, or that no pattern reaches, changes nothing", async (t) => {
+test("an unreadable file, and an unreadable folder that is excluded or that no pattern reaches, change nothing", async (t) => {
   if (process.getuid?.() === 0) return t.skip("root reads every folder");
   const files = {
     ...WORKSPACE,
     "package.json": { workspaces: ["packages/*", "!packages/b"] },
     "data/x": "",
+    "packages/notes.txt": "",
   };
   await inProject(files, async (root) => {
-    const paths = [join(root, "packages/b"), join(root, "data")];
+    const paths = [join(root, "packages/b"), join(root, "data"), join(root, "packages/notes.txt")];
     for (const path of paths) await chmod(path, 0o000);
     try {
       assert.equal(await modeOf(root), "not-managed (no-record) .");
