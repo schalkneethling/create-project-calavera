@@ -1013,11 +1013,14 @@ test("prepareRelease waits for the gates and stops when they fail", async () => 
 test("the release gates end with the check for pending changesets", async (t) => {
   const directory = await changesetsFixture(t, { "one-change.md": minorChangeset });
   const commands = [];
+  let candidateChecks = 0;
   await assert.rejects(
     runGates("abc123", {
       rootDir: directory,
       run: (command, args) => commands.push([command, args]),
-      assertCandidateUnchanged: () => {},
+      assertCandidateUnchanged: () => {
+        candidateChecks += 1;
+      },
     }),
     /fixture-package/,
   );
@@ -1025,6 +1028,8 @@ test("the release gates end with the check for pending changesets", async (t) =>
     commands,
     releaseGates.map(([command, args]) => [command, args]),
   );
+  // The last candidate check comes after the check that stopped here, so it did not run.
+  assert.equal(candidateChecks, releaseGates.length);
 });
 
 test("release metadata must identify the exact candidate transition", () => {
