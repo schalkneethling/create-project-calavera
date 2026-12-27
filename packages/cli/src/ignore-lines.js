@@ -155,7 +155,7 @@ export function planGitignoreBlocks({ contents, declared, records, command = "ap
 
   for (const record of records) {
     if (declaredIds.has(record.integration) || text === undefined) continue;
-    const found = findBlock(GITIGNORE_PATH, text, record.integration, command);
+    const found = findBlock(GITIGNORE_PATH, text, record.integration, `run ${command} again`);
     if ("reason" in found) {
       conflicts.push(found.reason);
       continue;
@@ -188,7 +188,7 @@ export function planGitignoreBlocks({ contents, declared, records, command = "ap
       continue;
     }
 
-    const found = findBlock(GITIGNORE_PATH, text, integration, command);
+    const found = findBlock(GITIGNORE_PATH, text, integration, `run ${command} again`);
     if ("reason" in found) {
       conflicts.push(found.reason);
       continue;

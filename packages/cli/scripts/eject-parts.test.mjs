@@ -338,6 +338,8 @@ test("a stop and a removal that fails speak for the command that calls them", as
     await write("AGENTS.md", `${guidance.section.split("\n")[0]}\n`);
     await assert.rejects(listOne(root), (/** @type {Error} */ error) => {
       assert.match(error.message, /^apply stopped before writing anything: AGENTS\.md/);
+      assert.match(error.message, /, and run the last step\.$/);
+      assert.doesNotMatch(error.message, /run apply/);
       assert.doesNotMatch(error.message, /\beject/i);
       return true;
     });
@@ -353,6 +355,7 @@ test("a stop and a removal that fails speak for the command that calls them", as
       await assert.rejects(listOne(root), (/** @type {Error} */ error) => {
         assert.match(error.message, /^apply stopped before writing anything: /);
         assert.match(error.message, reason);
+        assert.match(error.message, /, and run the last step\.$/);
         assert.doesNotMatch(error.message, /\beject/i);
         return true;
       });
@@ -379,6 +382,43 @@ test("a stop and a removal that fails speak for the command that calls them", as
     for (const text of texts) {
       assert.doesNotMatch(text, /\beject/i);
       assert.match(text, /run the last step/i);
+      assert.doesNotMatch(text, /the next apply|run apply/);
     }
+  });
+});
+
+test("the list returns the lines of an unedited section also when the whole AGENTS.md goes", async () => {
+  await inProject(async (root) => {
+    await write("AGENTS.md", guidance.section);
+    await write(".calavera/state.json", `${JSON.stringify({ createdAgentsFile: true })}\n`);
+    const section = async () => {
+      const { items } = await listOne(root);
+      const found = items.find(({ kind }) => kind === "guidance-section");
+      assert.ok(found);
+      return found;
+    };
+    const whole = await section();
+    assert.equal(whole.action, "delete");
+    assert.equal(whole.edits, "unedited");
+    assert.deepEqual(whole.removedLines, guidance.section.trimEnd().split("\n").slice(1, -1));
+
+    // A line the person adds changes the action, and not the lines of the section.
+    await write("AGENTS.md", `# Mine\n\n${guidance.section}`);
+    const edit = await section();
+    assert.equal(edit.action, "edit");
+    assert.deepEqual(edit.removedLines, whole.removedLines);
+    // The check of eject itself still compares the whole file.
+    assert.deepEqual(await changedItems({ root, items: [whole] }), ["AGENTS.md"]);
+  });
+});
+
+test("eject shows no lines of an unedited section when the whole AGENTS.md goes", async () => {
+  await inProject(async () => {
+    await write("AGENTS.md", guidance.section);
+    await write(".calavera/state.json", `${JSON.stringify({ createdAgentsFile: true })}\n`);
+    const result = await ejectProject(parseArgs(["eject", "--dry-run"]), { interactive: false });
+    const shown = result.folders[0]?.items.find(({ path }) => path === "AGENTS.md");
+    assert.equal(shown?.action, "delete");
+    assert.equal(Object.hasOwn(shown, "removedLines"), false);
   });
 });

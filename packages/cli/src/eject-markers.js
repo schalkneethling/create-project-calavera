@@ -84,7 +84,7 @@ function planMarkerLines(path, text, { command, stopped, again }) {
   /** @type {string | undefined} */
   let cacheLines;
   for (const id of markerIdsIn(text)) {
-    const found = findBlock(path, text, id, command);
+    const found = findBlock(path, text, id, again);
     const wholeBlock = path === GITIGNORE_PATH && id === ARTIFACT_CACHE_BLOCK;
     if ("reason" in found) {
       if (wholeBlock) throw new Error(`${stopped}: ${found.reason}`);

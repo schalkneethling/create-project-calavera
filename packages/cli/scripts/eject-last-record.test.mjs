@@ -440,7 +440,7 @@ test("the last record says why it stays, and the summary prints it", async (t) =
     await writeFootprint({ records: [STATE, LOCK, RECIPE] });
     const result = await whileRefusing(t, "AGENTS.md", () => ejectApproved());
     const reason =
-      "Kept, because another item could not be removed, and the next eject needs a record of what is left. Run eject again once that is fixed.";
+      "Kept as the record of what is left, because another item could not be removed. Run eject again once that is fixed.";
     assert.equal(onlyFolder(result).items.find(({ kind }) => kind === "state")?.error, reason);
     assert.match(
       result.message,

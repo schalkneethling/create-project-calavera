@@ -5596,7 +5596,7 @@ function planAgentsSection(current, guidanceText, guidanceWritten) {
     AGENT_BOOTSTRAP_GUIDANCE_FILE,
     current,
     AGENT_BOOTSTRAP_SECTION_BLOCK,
-    "--init",
+    "run --init again",
   );
   if ("reason" in found) return { type: "skip", reason: found.reason };
 
@@ -8490,6 +8490,10 @@ export async function ejectProject(options, runtime = {}) {
 function ejectResultItem(item, outcome, error) {
   const { seen: _seen, unreadable: _unreadable, wholeFolder: _wholeFolder, ...visible } = item;
   if (item.kind === "mcp-entry" || item.kind === "hook-script") delete visible.contents;
+  // A file that goes whole with Calavera's own text loses no line of the person's.
+  if (item.kind === "guidance-section" && item.action === "delete" && item.edits === "unedited") {
+    delete visible.removedLines;
+  }
   return { ...visible, outcome, ...(error === undefined ? {} : { error }) };
 }
 

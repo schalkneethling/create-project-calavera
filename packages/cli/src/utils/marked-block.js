@@ -37,11 +37,10 @@ export function markers(owner) {
  * @param {string} path
  * @param {string} contents
  * @param {string} owner
- * @param {string} [command] The command the reason tells the person to run again once the
- *   markers are fixed.
+ * @param {string} [again] The last step of the remedy, such as "run eject again".
  * @returns {FoundBlock | { reason: string, changedMarker?: true }}
  */
-export function findBlock(path, contents, owner, command = "apply") {
+export function findBlock(path, contents, owner, again = "run apply again") {
   return findMarkedBlock(
     path,
     contents,
@@ -50,7 +49,7 @@ export function findBlock(path, contents, owner, command = "apply") {
       names: [`calavera:${owner}:start`, `calavera:${owner}:end`],
       label: `the Calavera block for ${owner}`,
     },
-    command,
+    again,
   );
 }
 
@@ -64,13 +63,12 @@ export function findBlock(path, contents, owner, command = "apply") {
  * @param {{ start: string, end: string, names: string[], label: string }} block `names` are the
  *   parts of the markers that identify them, so a line that holds one but is not exactly a marker
  *   counts as a changed marker. `label` names the block in a reason.
- * @param {string} command The command the reason tells the person to run again once the markers
- *   are fixed.
+ * @param {string} again The last step of the remedy, such as "run eject again".
  * @returns {FoundBlock | { reason: string, changedMarker?: true }} `changedMarker` marks the
  *   reason that quotes a marker line the person changed, so a report that must not print file
  *   text can word that case itself.
  */
-export function findMarkedBlock(path, contents, { start, end, names, label }, command) {
+export function findMarkedBlock(path, contents, { start, end, names, label }, again) {
   // Lines keep their own endings. A file with Windows line endings gets them on the lines
   // Calavera adds too, and every comparison ignores the carriage return.
   const cr = contents.includes("\r\n") ? "\r" : "";
@@ -92,7 +90,7 @@ export function findMarkedBlock(path, contents, { start, end, names, label }, co
   if (changedMarker !== undefined) {
     return {
       changedMarker: true,
-      reason: `${path}: a marker line was changed: "${changedMarker}". Calavera only recognizes "${start}" and "${end}" as whole lines. Restore them, or remove the block, both markers included, and run ${command} again.`,
+      reason: `${path}: a marker line was changed: "${changedMarker}". Calavera only recognizes "${start}" and "${end}" as whole lines. Restore them, or remove the block, both markers included, and ${again}.`,
     };
   }
 
@@ -112,7 +110,7 @@ export function findMarkedBlock(path, contents, { start, end, names, label }, co
             : undefined;
   if (markerProblem !== undefined) {
     return {
-      reason: `${path}: ${label} ${markerProblem}, so Calavera cannot tell where its block ends. Make the file hold exactly one "${start}" line followed later by one "${end}" line, or remove both markers and the lines between them, and run ${command} again.`,
+      reason: `${path}: ${label} ${markerProblem}, so Calavera cannot tell where its block ends. Make the file hold exactly one "${start}" line followed later by one "${end}" line, or remove both markers and the lines between them, and ${again}.`,
     };
   }
 

@@ -184,7 +184,8 @@ const CANNOT_DETECT = "edits cannot be detected";
  *   changes the layout of the rest of the file.
  * @property {{ path: string, edits: "unedited" | "edited" }} [payload] For a package folder that a
  *   lock entry names, the payload checked against the entry's `payloadHash`.
- * @property {string[]} [removedLines] For an edit, the lines it removes. For a
+ * @property {string[]} [removedLines] For an edit, the lines it removes. For a guidance section, the
+ *   lines between its markers, also when the whole file goes. For a
  *   JSON harness file, which eject rewrites whole, each removed member as JSON: the `calavera`
  *   entry, or the `mcpServers` or `mcp` object it empties, and the `$schema` it removes.
  * @property {string} [contents] For an edit, the file's text afterward. For an MCP entry or a hook
@@ -707,7 +708,7 @@ async function planAgentsGuidance(root, guidanceTexts, createdAgentsFile, words)
       ],
     };
   }
-  const found = findMarkedBlock(path, text, AGENT_BOOTSTRAP_SECTION_BLOCK, command);
+  const found = findMarkedBlock(path, text, AGENT_BOOTSTRAP_SECTION_BLOCK, words.again);
   if ("reason" in found) throw new Error(`${words.stopped}: ${found.reason}`);
 
   const guidance = await guidanceTexts();
@@ -749,10 +750,8 @@ async function planAgentsGuidance(root, guidanceTexts, createdAgentsFile, words)
           : {
               reason: `The Calavera guidance section in ${path} differs from every section Calavera wrote, so it was edited or reformatted. ${command} removes every line between its markers, your edits included.`,
             }),
-        // The person approves the loss of their own lines, so they see them.
-        ...(deletesFile && unedited
-          ? {}
-          : { removedLines: found.current === "" ? [] : found.current.split("\n") }),
+        // Also when the whole file goes, so that a caller can compare only the section.
+        removedLines: found.current === "" ? [] : found.current.split("\n"),
         ...(deletesFile ? {} : { contents }),
         seen,
       },
@@ -2570,7 +2569,7 @@ export async function removeItems({ root, items }, words) {
       blocker !== undefined
         ? `Kept, because removing the ${blocker} item it depends on failed. ${runAgain} once that is fixed.`
         : item === lastRecord && failedKinds.size > 0
-          ? `Kept, because another item could not be removed, and the next ${words.command} needs a record of what is left. ${runAgain} once that is fixed.`
+          ? `Kept as the record of what is left, because another item could not be removed. ${runAgain} once that is fixed.`
           : undefined;
     if (reason !== undefined) {
       outcome.skipped.push({ item, reason });
