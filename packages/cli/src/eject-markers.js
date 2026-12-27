@@ -130,9 +130,9 @@ async function planMarkerFile(root, path, kind, { leadsOut, words, cacheEdit }) 
   try {
     entry = await readTextEntry(root, path);
   } catch (error) {
-    // `eject` leaves a file outside the project anyway, so one it cannot read stops nothing. The place
-    // of a file behind a folder it cannot enter is not known.
-    if (!isAccessError(error) || !(await leadsOut().catch(() => true))) throw error;
+    // `eject` leaves a file outside the project anyway, so one it cannot read stops nothing. Behind a
+    // folder it cannot enter, the file could be inside, and Calavera's lines would stay unnoticed.
+    if (!isAccessError(error) || !(await leadsOut().catch(() => false))) throw error;
     const { code } = /** @type {NodeJS.ErrnoException} */ (error);
     return {
       reported: [

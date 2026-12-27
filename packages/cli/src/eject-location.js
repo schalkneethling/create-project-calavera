@@ -52,9 +52,12 @@ export function isAccessError(error) {
   return code === "EACCES" || code === "EPERM";
 }
 
+/** The errors that say that a path leads to nothing: a link can also lead back to itself. */
+const LEADS_NOWHERE = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
+
 /**
- * Whether `path` leads to a regular file, through any symbolic link. Throws when a permission hides
- * the answer.
+ * Whether `path` leads to a regular file, through any symbolic link. Throws when an error, such as a
+ * missing permission, hides the answer.
  *
  * @param {string} path
  */
@@ -62,7 +65,7 @@ async function leadsToFile(path) {
   return stat(path).then(
     (stats) => stats.isFile(),
     (error) => {
-      if (isAccessError(error)) throw error;
+      if (!LEADS_NOWHERE.has(error.code)) throw error;
       return false;
     },
   );

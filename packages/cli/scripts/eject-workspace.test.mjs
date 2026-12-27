@@ -937,10 +937,10 @@ test(
     for (const { path, prepare, locked } of [
       {
         path: ".gitignore",
-        locked: "locked",
+        locked: "ignore",
         prepare: async (/** @type {string} */ outside) => {
-          await write(join(outside, "locked/ignore"), GITIGNORE_TEXT);
-          await symlink(join(outside, "locked/ignore"), ".gitignore");
+          await write(join(outside, "ignore"), GITIGNORE_TEXT);
+          await symlink(join(outside, "ignore"), ".gitignore");
         },
       },
       {
@@ -972,21 +972,55 @@ test(
         }
       });
     }
-    // Inside the project, Calavera's own lines would stay without a word.
-    await inWorkspace(async (root) => {
-      await manifest(".");
-      await write("CALAVERA.md", "# Edited\n");
-      await write("shared/ignore", GITIGNORE_TEXT);
-      await symlink("shared/ignore", ".gitignore");
-      await chmod("shared/ignore", 0o000);
-      try {
-        await assert.rejects(eject(root), /EACCES.*Fix the permission, then run eject again\.$/);
-      } finally {
-        await chmod("shared/ignore", 0o644);
-      }
-    });
   },
 );
+
+test(
+  "a marker file that is inside the project, or could be, stops eject when it cannot be read",
+  needsModes,
+  async () => {
+    // Behind a folder it cannot enter, eject cannot tell where the file is.
+    for (const locked of ["shared/ignore", "shared"]) {
+      await inWorkspace(async (root) => {
+        await manifest(".");
+        await write("CALAVERA.md", "# Edited\n");
+        await write("shared/ignore", GITIGNORE_TEXT);
+        await symlink("shared/ignore", ".gitignore");
+        await chmod(locked, 0o000);
+        try {
+          await assert.rejects(eject(root), /EACCES.*Fix the permission, then run eject again\.$/);
+          assert.equal(await readFile("CALAVERA.md", "utf8"), "# Edited\n");
+        } finally {
+          await chmod(locked, 0o755);
+        }
+      });
+    }
+  },
+);
+
+test("a disk error behind a link stops eject instead of hiding the file", async (t) => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await write("CALAVERA.md", "# Edited\n");
+    await write("shared", GITIGNORE_TEXT);
+    await symlink("shared", ".gitignore");
+    const { stat } = fsPromises;
+    const mock = t.mock.method(fsPromises, "stat", async (/** @type {any[]} */ ...args) => {
+      if (resolve(String(args[0])) === join(root, ".gitignore")) {
+        throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      }
+      return /** @type {Function} */ (stat)(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(eject(root), { code: "EIO" });
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(await readFile("CALAVERA.md", "utf8"), "# Edited\n");
+  });
+});
 
 test("the report of a folder outside the workspace names every kind of leftover", async () => {
   for (const { prepare, paths } of [
