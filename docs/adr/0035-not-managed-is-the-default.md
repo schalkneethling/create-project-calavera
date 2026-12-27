@@ -1,7 +1,7 @@
 # ADR-0035: Not Managed Is the Default, and Only `--managed --new` Creates a Managed Project
 
 - **Status:** Accepted (2026-12-26, Schalk Neethling)
-- **Date:** 2026-12-24, revised 2026-12-26 with the owner's answers and ADR-0033
+- **Date:** 2026-12-24, revised 2026-12-26 with the owner's answers and ADR-0033, and 2026-12-27 against the code of #1600 and #1602
 - **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1604
 - **Code references:** Code is cited by file and symbol, not by line number.
 - **Decides:** the specific change for item 6 of [ADR-0030](./0030-a-project-is-managed-by-calavera-or-not.md), Decision 10, which sets the direction in its Decisions 1 to 4. The state gains one field, `managed`. One function finds the mode of a folder and of its workspace, and every command and tool asks it. An apply in a folder Calavera does not manage installs the tooling and then removes Calavera's own files, under one approval that the apply plan carries. `--managed --new` is the only way to start a managed project. ADR-0030 left seven points open, and [The seven answers](#the-seven-answers) lists how each was settled.
@@ -14,13 +14,13 @@ ADR-0030 makes it the default. A run then has to know the mode before it writes 
 
 **What this ADR builds on.** The numbers are the items of ADR-0030, Decision 10.
 
-| Item      | State on 2026-12-26                              | What this ADR uses                                                          |
-| --------- | ------------------------------------------------ | --------------------------------------------------------------------------- |
-| 1 (#1599) | Merged                                           | The plan in `.calavera/tmp/`                                                |
-| 2 (#1600) | ADR-0031 accepted, code in review                | `--force`, the plan's `overwrites`, the question of an apply without a plan |
-| 3 (#1601) | Merged, ADR-0032                                 | The rule that the last record stays when a removal fails                    |
-| 4 (#1602) | ADR-0033 accepted on its branch, code not merged | The footprint list, the removal code, and the workspace search              |
-| 5 (#1603) | Merged, ADR-0034                                 | `CALAVERA.md` and the marked section in `AGENTS.md`                         |
+| Item      | State on 2026-12-27                                                                                                                            | What this ADR uses                                                                                      |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| 1 (#1599) | Merged                                                                                                                                         | The plan in `.calavera/tmp/`                                                                            |
+| 2 (#1600) | Merged (`d2e750d8`), ADR-0031                                                                                                                  | Schema version 3 of the plan with `force` and `overwrites`, and the question of an apply without a plan |
+| 3 (#1601) | Merged, ADR-0032                                                                                                                               | The rule that the last record stays when a removal fails                                                |
+| 4 (#1602) | ADR-0033 final, code in review in [pull request 1621](https://github.com/schalkneethling/create-project-calavera/pull/1621), read at `7fec438` | `findProjectFolders`, `planEject`, `changedItems`, and `removeItems`                                    |
+| 5 (#1603) | Merged, ADR-0034                                                                                                                               | `CALAVERA.md` and the marked section in `AGENTS.md`                                                     |
 
 **What ADR-0030 already settles, and this ADR does not reopen:** the default; `--managed` only before `--new`; no input for the mode in any MCP tool; recorded mode first, then the state's `profile` or a lock entry, then not managed; one mode per workspace, managed when any folder is; the skipped `skill-calavera`; the recipe outside the project that is read and not copied; the approval by list; the remedies after a failed install and a failed cleanup; the commands that stop in a not-managed folder; and the major version.
 
@@ -78,13 +78,13 @@ A folder that says `managed: false` beside a managed one is thus managed, and it
 
 **An unknown mode stops every command that would act on it,** before it writes. Calavera never guesses, because a wrong guess deletes records. The run's own folder is the exception for a pending transaction: `apply` recovers it first, as today, and then reads the mode. A transaction in another folder is not this run's to roll back, so the stop names that folder and its remedy.
 
-**Which folder counts as the run's folder.** It is the folder apply writes in. Under `--manifest-choice apply-at-ancestor` that is the ancestor, and under `create-here` it is the folder the command ran in. When the run will create the `package.json` of that folder, the search matches the folder's path against the workspace's patterns. `workspaceMemberManifests` finds members by their `package.json`, so it would miss a folder that becomes a member during the run, and a managed workspace would get tooling that no record covers.
+**Which folder counts as the run's folder.** It is the folder apply writes in. Under `--manifest-choice apply-at-ancestor` that is the ancestor, and under `create-here` it is the folder the command ran in. When the run will create the `package.json` of that folder, the search matches the folder's path against the workspace's patterns. A search by `package.json` alone would miss a folder that becomes a member during the run, and a managed workspace would get tooling that no record covers. `findProjectFolders` takes the option `createsManifest` for this case.
 
-**The workspace search** is the one of ADR-0033, Decision 2, and this item adds no second one, so `eject` and the mode never disagree about which folders belong together. That decision also covers a project outside a Git repository, and it leaves out submodules, nested clones, linked members, and patterns that lead out of the root. Such a folder is a project of its own and has its own mode.
+**The workspace search** is `findProjectFolders` in `packages/cli/src/workspace-folders.js` (ADR-0033, Decision 2), and this item adds no second one, so `eject` and the mode never disagree about which folders belong together. That decision also covers a project outside a Git repository, and it leaves out submodules, nested clones, linked members, and patterns that lead out of the root. Such a folder is a project of its own and has its own mode.
 
-**`eject` keeps its own test for which folders to cover.** It covers the whole workspace when any folder holds a state, a lock, or a recipe. That test asks whether there is something to remove, and it is not the mode: after a failed cleanup the state says `managed: false`, and `eject` must still find it.
+**`eject` keeps its own test for which folders to cover.** It covers the whole workspace when any folder holds a state, a lock, a recipe, or a pending transaction (`holdsRecord` in `packages/cli/src/eject.js`). That test asks whether there is something to remove, and it is not the mode: after a failed cleanup the state says `managed: false`, and `eject` must still find it.
 
-This item needs two things from the search that `eject` does not. It must return the workspace files it could not read beside the folders it found, because a managed folder still decides the mode, while `eject` stops. It must also accept the path of a folder that has no `package.json` yet, for `create-here`.
+The search returns the workspace files it could not read in `unreadable`, beside the folders it found. `eject` stops on them. The mode does not, when a folder that was found is managed.
 
 **The mode is read twice in a not-managed run:** before the plan is compared, and again right before the cleanup. A `git pull` during a long install can bring in a managed folder. When the second reading is not "not managed", the run removes nothing, keeps its records, and says why.
 
@@ -205,7 +205,7 @@ A not-managed run is the managed run with a check in front and a cleanup behind 
 - **`--config recipe.json --new` copies the recipe into the new project.** The first apply removes that copy, also when it reads the recipe from outside. Otherwise the run would finish with Calavera's recipe still in the project.
 - **Step 8 under `--no-install`** installs nothing, and the cleanup still runs, because no later Calavera run would do it. The summary ends with the install command, and the result carries it in `laterInstallCommand`, because after the cleanup nothing in the project names those dependencies.
 
-**What step 9 removes.** It calls the functions of ADR-0033 that list and remove the footprint of one folder. They do not look at the transaction lock, so an apply that holds it can call them. They list every lock file in `.calavera/` as a leftover, so the cleanup leaves its own out, and step 10 releases it. The run lists the footprint again, because it has just written to it, and compares each item:
+**What step 9 removes.** It calls the functions of ADR-0033 that list and remove the footprint of one folder. The list is `planEject`, called with this one folder, the formatter that apply already loaded, and the recipe that `--config` names. The removal is `removeItems`. Neither looks at the transaction lock, so an apply that holds it can call them. They list every lock file in `.calavera/` as a leftover, so the cleanup leaves its own out, and step 10 releases it. The run lists the footprint again, because it has just written to it, and compares each item:
 
 | The item                                                        | What happens                           |
 | --------------------------------------------------------------- | -------------------------------------- |
@@ -213,13 +213,17 @@ A not-managed run is the managed run with a check in front and a cleanup behind 
 | Was written by this run, and still holds the text the run wrote | Removed; it never was the person's     |
 | Anything else: it changed or appeared while the run was working | Kept and reported, and the state stays |
 
-`eject` removes nothing when one item changed (ADR-0033, Decision 4). The cleanup keeps that item and removes the others, because the tooling is already installed, and stopping would leave the whole footprint for the sake of one file. The comparison is the cleanup's own, and it passes only the items that may go to the removal. That removal keeps the state after a failure, and the lock after a package folder that failed, but it does not know what the cleanup kept. When an item was kept, the cleanup therefore leaves out the state too, and two more items with it, as `eject` does after a failure: `artifacts.lock.json` when a package folder was kept, and the `.gitignore` edit when the cache was kept.
+`eject` removes nothing when one item changed (ADR-0033, Decision 4). The cleanup keeps that item and removes the others, because the tooling is already installed, and stopping would leave the whole footprint for the sake of one file. The comparison is the cleanup's own, because `changedItems` compares whole files, and it passes only the items that may go to the removal. That removal keeps the state after a failure, and the lock after a package folder that failed, but it does not know what the cleanup kept. When an item was kept, the cleanup therefore leaves out the state too, and two more items with it, as `eject` does after a failure: `artifacts.lock.json` when a package folder was kept, and the `.gitignore` edit when the cache was kept.
 
-**When the list cannot be made.** `eject` stops on a harness file it cannot read or parse, such as a `.mcp.json` that is cut off, even when the file never names Calavera (ADR-0033, Decision 8). Today's apply finishes in such a project, and it still must. The list for apply therefore reports the file, with the remedy to repair it and run `eject`, and goes on. The other stops of that decision, such as a broken marker in `AGENTS.md`, stop the run in step 4 with their own remedy. When one of them first appears in step 9, the tooling is installed, nothing is removed, and the run ends as an unfinished cleanup.
+**When the list cannot be made.** `eject` stops on a harness file it cannot read or parse, such as a `.mcp.json` that is cut off, even when the file never names Calavera (ADR-0033, Decision 8). Today's apply finishes in such a project, and it still must. `planEject` returns such a file in `problems`, and only `eject` turns that into a stop (`refuseProblems`). Apply reports the file, with the remedy to repair it and run `eject`, and goes on. Two causes still make the list itself stop, and they stop the run in step 4 with their own remedy: a broken marker in `AGENTS.md` or `.gitignore`, and a path that Calavera cannot inspect. When one of them first appears in step 9, the tooling is installed, nothing is removed, and the run ends as an unfinished cleanup.
+
+**An item that Calavera cannot read** does not stop the list. `planEject` marks it as `unreadable`, and `removeItems` keeps it and removes the rest. The dry run says that the item stays. The state stays with it, and the run ends as an unfinished cleanup.
+
+**Leftovers in `.calavera/.staging/`.** Today apply removes an old package copy there itself (`removeStagingLeftovers`). In a not-managed run it leaves that folder to the cleanup. Otherwise the run would change an item on the approved list before the cleanup compares it.
 
 **`.calavera/tmp/` goes whole,** as in ADR-0033. It is not compared and not in the plan (ADR-0030, Decision 3), because the dry run writes the plan there itself. When it holds something Calavera did not write, the dry run names that.
 
-For a file Calavera shares with the person, such as `.gitignore`, only the text that would be removed is compared, while `eject` compares the whole file. The run itself can add lines to such files between the approval and the cleanup, and the whole file then differs. The person can also save another line of `.gitignore` during the install without stopping the removal of the markers.
+For a file Calavera shares with the person, such as `.gitignore` or a Git hook script, only the text that would be removed is compared, while `eject` compares the whole file. The run itself can add lines to such files between the approval and the cleanup, and the whole file then differs. The person can also save another line of `.gitignore` during the install without stopping the removal of the markers. The text to compare is the item's `removedLines`. When the run wrote the file, the expected lines are the ones the list gives for the text the run wrote.
 
 **What `eject` keeps, the cleanup keeps.** The rules of ADR-0033, Decision 3, hold here too. What the list only reports, such as Calavera's filter in a `.coderabbit.yaml` of the person's, is reported and is not a removal, so it neither keeps the state nor changes the exit status. A state, lock, or recipe that those rules keep leaves the run unfinished, as it leaves `eject` failed. A `.gitignore` that is blank once Calavera's text is gone is deleted. When it was there before the run, the dry run lists it.
 
@@ -231,7 +235,7 @@ Each removal is independent. One that fails does not stop the others, except tha
 
 ### 6. The plan carries the mode and the removals
 
-`.calavera/tmp/apply-plan.json` gains `managed` and `removals`, and `schemaVersion` goes from 3 (ADR-0031) to 4. Both versions ship in the same release, but a plan can lie in a checkout of `main` between the two merges, and a new number costs nothing.
+`.calavera/tmp/apply-plan.json` gains `managed` and `removals`, and `schemaVersion` (`APPLY_PLAN_SCHEMA_VERSION` in `packages/cli/src/apply-plan.js`) goes from 3, which is on `main` with `force` and `overwrites`, to 4. `isPlanShape` checks the two new fields as exactly as it checks those. Both versions ship in the same release, but a plan can lie in a checkout of `main` between the two merges, and a new number costs nothing.
 
 ```json
 {
@@ -251,17 +255,22 @@ Each removal is independent. One that fails does not stop the others, except tha
 ```
 
 - **`removals`** lists only what is in the project before the run and would be removed: a guarded item, in the words of ADR-0030, Decision 3. What the run itself will write is in the dry run's output, marked as written and then removed, and not in the plan. In a managed run, `removals` is empty.
-- **`kind`** is the one of `eject`'s list. All edits of one `.gitignore` are one item there, so they are one entry here.
-- **`digest`** is a full SHA-256 of what the change check of ADR-0033, Decision 4, reads for the item: the kind of entry, the target of a link, the real path, and the contents. For a shared file, the contents are only the text that would be removed (Decision 5). For the cache, which holds copies that can be fetched again, there are none.
+- **What the plan leaves out.** Four kinds of items change between the dry run and apply without the person, so a recorded digest would stop every apply. The dry run names them, and the cleanup removes them without a comparison:
+  - `.calavera/tmp/`, with the plan in it (`transient`, only at this path);
+  - a plan or a temporary plan file, also at the path of an earlier release, because apply deletes those itself (`apply-plan`);
+  - a leftover transaction lock, because apply replaces it when it takes the lock (`transaction-lock`);
+  - an empty `.calavera/`, because the plan and the lock fill it (`empty-folder`). It goes only when it is empty again.
+- **`kind`** is the one of `eject`'s list. All edits of one `.gitignore` or of one hook script are one item there, so they are one entry here.
+- **`digest`** is a full SHA-256, made with `digest` and `canonicalJSON` in `packages/cli/src/utils/digest.js` as for `overwrites`, of what the change check of ADR-0033, Decision 4, reads for the item: the kind of entry, the target of a link, the real path, and the contents. For a shared file, the contents are only the text that would be removed (Decision 5). For the cache, which holds copies that can be fetched again, there are none.
 - **The dry run's result** carries `removals` with the same entries, and marks an item as edited when a record shows the edit. `approvalBoundary` says that approving the dry run approves the removals.
 
-**When a dry run writes the plan.** The table of ADR-0031, Decision 5, gains `removals` beside `overwrites`: the plan is written when the recipe selects an artifact, `overwrites` is not empty, or `removals` is not empty. Otherwise, an earlier plan is deleted.
+**When a dry run writes the plan.** The table of ADR-0031, Decision 5, gains `removals` beside `overwrites`: the plan is written when the recipe selects an artifact, `overwrites` is not empty, or `removals` is not empty. Otherwise, an earlier plan is deleted. A dry run without `--force` that stops with an error deletes an earlier plan made with `force: true`, as on `main`.
 
-**When apply checks it.** ADR-0031, Decision 6, lists the runs that use the plan. Two are added: every not-managed run, and every run that finds a plan with `managed: false`. The order is: usable, `managed`, `force`, recipe hash, lock digest, artifacts, overwrites, removals. All of them come before step 6 of Decision 5.
+**When apply checks it.** ADR-0031, Decision 6, lists the runs that use the plan. In `applyRecipeHere` these are a run whose recipe selects an artifact, a run with `--force`, and a run that finds a plan with `force: true`. Two are added: every not-managed run, and every run that finds a plan with `managed: false`. The order is: usable, `managed`, `force`, recipe hash, lock digest, artifacts, overwrites, removals. On `main`, `plannedArtifacts` makes the checks up to the artifacts, and `createOverwriteGate` compares the overwrites later, after the packages are staged. The removals are compared with the overwrites. All of them come before step 6 of Decision 5.
 
-**An apply without a plan** follows ADR-0031, Decision 7, with one question for both lists: the overwrites and the removals. `--yes` answers it. `apply_recipe` stops and asks for `dry_run_apply`. When both lists are empty, which is the case for a folder that holds nothing of Calavera's and a recipe given from outside, apply asks nothing.
+**An apply without a plan** follows ADR-0031, Decision 7, with one question for both lists: the overwrites and the removals. `--yes` answers it. `apply_recipe` stops and asks for `dry_run_apply`. The question extends the one that `createOverwriteGate` asks, and a "no" ends the run with nothing changed and exit status 0, as there. When both lists are empty, which is the case for a folder that holds nothing of Calavera's and a recipe given from outside, apply asks nothing.
 
-**The approval outlives the plan file.** Apply deletes the plan when the artifact transaction commits (ADR-0024, Decision 6), which is before the cleanup. It therefore keeps the approved list in memory until step 9. `init --apply` has no plan and keeps its list the same way.
+**The approval outlives the plan file.** Apply deletes the plan when the artifact transaction commits (ADR-0024, Decision 6), which is before the cleanup. It therefore keeps the approved list in memory until step 9. `init --apply` has no plan and passes its list in memory, as it passes `approvedOverwrites` today.
 
 ### 7. Failures, and what is left after each
 
@@ -276,7 +285,7 @@ No failure leaves a project between the modes. Before step 6 the project is what
 | A write after the transaction, before the state records the files | Installed files without a record, the lock, the packages, and the state with `managed: false`             | Not managed                          | A new dry run and apply. It accepts files that equal the planned text. Another one stops it, and `--force` goes past |
 | The dependency install                                            | All files, and the full footprint                                                                         | Not managed                          | A new dry run and apply, or the install command the error names and then `eject`                                     |
 | The list of step 9                                                | The tooling, all files, and the full footprint                                                            | Not managed                          | Repair the file the message names, then `eject`                                                                      |
-| One removal, or an item was kept                                  | The tooling, that item, what depends on it, and the state                                                 | Not managed                          | `eject`                                                                                                              |
+| One removal, or an item was kept or cannot be read                | The tooling, that item, what depends on it, and the state                                                 | Not managed                          | `eject`                                                                                                              |
 | The process stops during the cleanup                              | The tooling, the rest of the footprint, and the state                                                     | Not managed                          | `eject`                                                                                                              |
 | Removing the state                                                | The tooling and the state                                                                                 | Not managed                          | `eject`                                                                                                              |
 | Removing the lock file or the empty `.calavera/`                  | The tooling, and that file or folder                                                                      | Not managed                          | Delete the folder by hand; the summary names it                                                                      |
@@ -304,7 +313,7 @@ In MCP, each remedy names the tool in place of the command.
 | The state holds a `managed` that is not a boolean                                                              | Restore the file from version control, or set the field to `true` or `false`                                                                           |
 | The plan was made for the other mode                                                                           | Run the dry run again. The error names the folder that made the workspace managed                                                                      |
 | The run would remove an item the plan does not list, or a listed item changed or is gone                       | Run the dry run again, and review the item it names                                                                                                    |
-| The list of removals stops in step 4, for example on a broken marker or a path it cannot read                  | The remedy of ADR-0033, Decision 8, and then apply again                                                                                               |
+| The list of removals stops in step 4, on a broken marker or a path it cannot inspect                           | The remedy of ADR-0033, Decision 8, and then apply again                                                                                               |
 | There is no plan, the run would remove something, it cannot ask, and `--yes` is not given                      | Run the dry run and then apply, or add `--yes`                                                                                                         |
 | `apply_recipe` would remove something and there is no plan                                                     | Call `dry_run_apply` and show the result to the user                                                                                                   |
 
@@ -360,7 +369,7 @@ ADR-0030, Decision 10, says one pull request for each item. This item touches th
 - **`--managed` waits for the third.** In the first it would be an option without an effect, because every apply is still managed.
 - **No release between the third and the fourth.** The published skill and README would describe the old default. The release pull request, and with it 8.0.0, therefore waits for the fourth.
 - **What `main` records in between.** An apply from `main` after the first pull request writes `managed: true`. That is correct, because that apply did manage the project.
-- **The split of the second is testable** because its tests call the core with the parameter, as the tests of `eject` call `planEject` and `executeEject`.
+- **The split of the second is testable** because its tests call the core with the parameter, as the tests of `eject` call `planEject` and `removeItems`.
 
 ## How C8 holds
 
@@ -398,6 +407,15 @@ The groups come from a run of the test suite on `main` (`70352c9f`) with the rul
 | G. In `apply-coderabbit-removed-filter.test.mjs`: "artifacts install records the filters it adds, and leaves out one the project removed"                                                                                                                 | 1                                                 | `artifacts install` stops in a not-managed folder                                                                            | Given 2026-12-26 |
 | H. In `artifact-auto-install.test.mjs`: "an untracked file at an artifact destination stops apply and dry run without changes"                                                                                                                            | 1                                                 | It expects the remedy `artifacts install --dry-run`, which a not-managed folder replaces with `apply --dry-run` (Decision 4) | Given 2026-12-26 |
 
+**C8 tests found on 2026-12-27, which need the owner's approval.** They are not in the groups the owner approved.
+
+| Group                                                                                                                                                                                                          | Tests | Why they need the managed start                                                                                                                                                                                                                          | Approval |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| I. In `apply-plan.test.mjs`: "a dry run without artifacts writes no plan, deletes an earlier plan and leftover temporary plan files, and writes nothing else"                                                  | 1     | After the apply, it asserts that a file Calavera did not write stays in `.calavera/tmp/`. A not-managed run removes that folder whole (Decision 5). Every assertion stays as it is                                                                       | **Open** |
+| J. In `artifact-cache-gitignore.test.mjs`: "--yes removes the state and the cache block although … was edited, and --check-updates writes nothing back", for the base skill and for the `artifact-cache` block | 2     | They set the project up with `artifacts install`, which stops in a not-managed folder. ADR-0033 lists both under "Tests that ADR-0030 names", but the rule of ADR-0030 for this item covers only a setup through `apply`. Every assertion stays as it is | **Open** |
+
+The simulation missed the test of group I because it did not remove `.calavera/tmp/`. It counted the two of group J with the other tests that run an `artifacts` command. Their versions on `70352c9f` need the same start, so neither #1600 nor #1602 caused the change.
+
 **C8 tests that the rule of ADR-0030 already covers: 30.** They run `apply` first and then read its records. ADR-0024 lists 21 of them, and a comment or a later ADR marks the other 9.
 
 "apply-at-ancestor inspects the ancestor again and applies there, leaving the inspected directory untouched" in `manifest-choice.test.mjs`, also in Group 2, does not change. It cannot start managed, because a managed ancestor stops that choice, and its assertions hold in a not-managed run.
@@ -423,7 +441,15 @@ The groups come from a run of the test suite on `main` (`70352c9f`) with the rul
 
 A test that starts managed keeps `profile` out of that state, so `applied-before.test.mjs` can still assert that no command but apply writes one.
 
-#1600 and #1602 change some of these files, so the implementer repeats the run after both have merged.
+**What #1600 and #1602 change in these numbers.** This comes from comparing the test files at `d2e750d8` and `7fec438` with `70352c9f`. The simulation was not repeated.
+
+- **Groups A to H keep their tests and their counts.** Every test in them still exists under the same name, and no assertion that a group names has changed. For group A, #1600 already moved the expected plan to version 3 with `force` and `overwrites`, so #1604 adds only `managed`, `removals`, and version 4.
+- **Three more tests outside C8 need the managed start** for the reason of group I, all in `apply-plan-tmp.test.mjs`: "apply keeps .calavera/tmp/ and its .gitignore while the folder holds another file", "apply keeps .calavera/tmp/ and a .gitignore there that Calavera did not write", and "apply keeps .calavera/tmp/ while TMPDIR points into it".
+- **The schema version is in two more places outside C8.** `force-option.test.mjs` expects version 3. The case "another schema version" in `apply-plan.test.mjs` uses 4 as the unknown version, so it needs 5.
+- **The two tests in `package-script-ownership`** that change under `apply-at-ancestor` are now "… MCP dry_run_apply and apply_recipe print the command that runs where apply_recipe wrote the recipe" and "… an apply that recorded a typed answer prints a command that reads the recipe with that answer".
+- **The number of tests that only start managed grows** with the new tests in `force-option`, `ignore-lines`, and `deselected-wiring`. Only a new run can count them.
+
+The implementer therefore repeats the run after #1602 has merged, with the removal of `.calavera/tmp/` in the simulation.
 
 **New tests,** each of which fails when its check is removed:
 
@@ -476,30 +502,37 @@ Vite+ has no equivalent. This is Calavera's own lifecycle (ADR-0030, "Litmus tes
 
 ## What this ADR needs from #1602
 
-ADR-0033 was accepted on 2026-12-26, and its code has not merged. This is what each assumption of the first version of this ADR became:
+ADR-0033 is final, and its code is in review in [pull request 1621](https://github.com/schalkneethling/create-project-calavera/pull/1621). This section compares the needs of this ADR with that code at `7fec438`. The later commit `52bb002` changes only test fixtures.
 
-| What this ADR needs                                         | What ADR-0033 decides                                                                                                                                                              |
-| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The list and the removal of one folder, inside an apply     | Met. Both are separate from the workspace search and take the folder as an argument. `eject` does not check the transaction lock, so nothing in them stops the apply that holds it |
-| Removal of marker lines, and no line added twice            | Met by Decision 6, for managed and not-managed runs                                                                                                                                |
-| Removal of edited items after approval, or with `--yes`     | Met by Decision 1, with the wider change check of Decision 4                                                                                                                       |
-| One search for the workspace, with and without Git          | Met by Decision 2                                                                                                                                                                  |
-| What happens to a `.gitignore` or a harness file left empty | Met by Decision 1. A blank `.gitignore` is deleted, and a JSON harness file left as `{}` stays                                                                                     |
-| Calavera's filter in a `.coderabbit.yaml` of the person's   | No change: it is reported and stays                                                                                                                                                |
-| `.calavera/tmp/`                                            | It goes whole, with anything else in it                                                                                                                                            |
-| A removal that keeps one changed item and removes the rest  | **Not met.** `eject` removes nothing when one item changed. The cleanup decides for each item instead (Decision 5)                                                                 |
+**Two gaps are open.** Each is a small change in #1602 while that pull request is open. Otherwise, #1604 makes it.
 
-Seven things are not in ADR-0033, so this item adds them or needs them changed there:
+| Gap                                                                                                                    | What happens today                                                                                                                                                                                                                                                                 | What is missing                                                                                                      |
+| ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| 1. A remedy that names the wrong command: `removeItems` in `eject.js` and `findMarkedBlock` in `utils/marked-block.js` | Both build a remedy from `words.command`. With `command: "apply"`, a kept record is explained with "the next apply needs a record of what is left", and a broken marker always ends with "run apply again". After the install, the next command is `eject`                         | `findMarkedBlock` ends with `words.again`. The sentence in `removeItems` uses `words.again` too, or names no command |
+| 2. No text to compare for one item: `planAgentsGuidance` in `eject.js`                                                 | When Calavera created `AGENTS.md` and it holds only the unedited section, the item has the action `delete` and no `removedLines`. When the person adds a line during the run, the item becomes an edit with `removedLines`, so the cleanup has nothing to compare those lines with | The function returns `removedLines` for this item too. The output of `eject` can leave them out                      |
 
-1. **The verdict for each item.** The cleanup calls the removal with only the items that may go, and it leaves out the state, the lock, and the `.gitignore` edit when what they protect was kept (Decision 5).
-2. **A value for the text that would be removed from a shared file.** The value the list computes for its own check covers the whole file (Decision 6).
-3. **Unreadable workspace files as a result.** The search stops at the first one today, while the mode still needs the folders it can read (Decision 2).
-4. **A folder without a `package.json`.** The search finds members by that file, so `create-here` needs a match of the path against the patterns (Decision 2).
-5. **Messages for apply.** The list and the removal explain themselves in the words of `eject`, such as "eject stopped before removing anything" and "Run eject again." The caller has to supply them.
-6. **A harness file that cannot be read or parsed.** The list has to report it for apply, while `eject` stops (Decision 5).
-7. **The word "managed" in ADR-0033, Decision 2.** It ties the folders `eject` covers to the mode of ADR-0030, Decision 4. After this item a project with only a recipe, or with a state that says `managed: false`, is not managed, but `eject` must still find it. ADR-0033 should say "a folder that holds a state, a lock, or a recipe" there, and the message that Calavera "still manages the project" after a kept record needs other words.
+If gap 2 stays, the cleanup compares the whole `AGENTS.md` in that case. It would then keep the section because of a line the person added elsewhere in the file, which is safe but leaves the run unfinished.
 
-The implementer checks the merged code of #1602 against this list first.
+**What the code already offers.**
+
+| What this ADR needs                                                                                                                       | Where it is                                                                                                                          |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| The list and the removal of one folder, inside an apply that holds the transaction lock                                                   | `planEject(folders, { sources, words, recipe })` with one folder, and `removeItems({ root, items }, words)`. Neither checks the lock |
+| A removal that takes only some of the items                                                                                               | `removeItems` removes the items it gets, does not throw for a failed one, and returns `removed`, `failed`, and `skipped`             |
+| One search for the workspace, with and without Git                                                                                        | `findProjectFolders`                                                                                                                 |
+| Unreadable workspace files as a result                                                                                                    | `findProjectFolders` returns them in `unreadable`, beside `folders`                                                                  |
+| A folder without a `package.json`, for `create-here`                                                                                      | The option `createsManifest` of `findProjectFolders`. The folder itself must exist                                                   |
+| A harness file that cannot be read or parsed is reported                                                                                  | `planEject` returns it in `problems`                                                                                                 |
+| The words of the calling command                                                                                                          | `CommandWords`, with `command`, `stopped`, and `again`, except for gap 1                                                             |
+| `eject` finds a project that is not managed                                                                                               | `holdsRecord` asks for a record and not for the mode, and the message after a kept record no longer says "managed"                   |
+| Edited items, a blank `.gitignore`, a harness file left as `{}`, the filter in a `.coderabbit.yaml` of the person's, and `.calavera/tmp/` | As ADR-0033, Decisions 1 and 3, say. This ADR adds no rule                                                                           |
+
+**What stays with #1604.**
+
+- **The verdict for each item.** `eject` removes nothing when one item changed. The cleanup compares each item, passes only those that may go, and leaves out the state, the lock, and the `.gitignore` edit when what they protect was kept (Decision 5).
+- **The digest of the text that would be removed from a shared file.** The value `seen` covers the whole file, so the digest comes from `removedLines` (Decision 6).
+
+The implementer checks the merged code of #1602 against this section first.
 
 ## The seven answers
 
