@@ -941,10 +941,60 @@ test("the release stops with the output of Changesets when its status fails", as
   });
 });
 
+for (const [label, script, expected] of [
+  ["writes no plan", "exit 0", /ENOENT/],
+  ["writes a plan that is not JSON", 'printf "{" > "$3"', /JSON/],
+]) {
+  test(`the release stops and names Changesets when its status ${label}`, async (t) => {
+    const directory = await temporaryFolder(t, "calavera-changeset-stub-");
+    const changesetBin = join(directory, "changeset");
+    await writeFile(changesetBin, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    await assert.rejects(assertNothingToVersion({ rootDir: directory, changesetBin }), (error) => {
+      assert.ok(error instanceof ReleaseError);
+      assert.match(error.message, /changeset status did not write a readable release plan/);
+      assert.match(error.message, expected);
+      assert.ok(error.cause instanceof Error);
+      return true;
+    });
+  });
+}
+
+test("the reason for a Changesets failure stays when stderr holds a warning too", async (t) => {
+  const directory = await temporaryFolder(t, "calavera-changeset-stub-");
+  const changesetBin = join(directory, "changeset");
+  await writeFile(
+    changesetBin,
+    '#!/bin/sh\necho "a warning" >&2\necho "Found mixed changeset"\nexit 1\n',
+    { mode: 0o755 },
+  );
+  await assert.rejects(assertNothingToVersion({ rootDir: directory, changesetBin }), (error) => {
+    assert.match(error.message, /a warning/);
+    assert.match(error.message, /Found mixed changeset/);
+    return true;
+  });
+});
+
+test("a release of the type none is not pending", () => {
+  const release = { name: "a", type: "none", oldVersion: "1.0.0", newVersion: "1.0.0" };
+  const patch = { name: "b", type: "patch", oldVersion: "1.0.0", newVersion: "1.0.1" };
+  assert.deepEqual(pendingReleases({ releases: [release, patch] }), [patch]);
+});
+
 test("a release plan of another shape stops the release instead of passing as empty", () => {
   for (const plan of [null, [], {}, { releases: {} }, { releases: [{ name: "x" }] }]) {
     assert.throws(() => pendingReleases(plan), ReleaseError, JSON.stringify(plan));
   }
+});
+
+test("the candidate is checked after every gate and after the check for pending changesets", async (t) => {
+  const directory = await changesetsFixture(t, {});
+  const events = [];
+  await runGates("abc123", {
+    rootDir: directory,
+    run: () => events.push("gate"),
+    assertCandidateUnchanged: (sha) => events.push(sha),
+  });
+  assert.deepEqual(events, [...releaseGates.flatMap(() => ["gate", "abc123"]), "abc123"]);
 });
 
 test("prepareRelease waits for the gates and stops when they fail", async () => {

@@ -48,7 +48,7 @@ function runQuiet(command, args, options = {}) {
   const result = run(command, args, { ...options, capture: true, allowFailure: true });
   if (result.status !== 0) {
     throw new ReleaseError(
-      `${commandText(command, args)} failed with exit code ${result.status}.\n${result.stderr || result.stdout}`,
+      `${commandText(command, args)} failed with exit code ${result.status}.\n${[result.stderr, result.stdout].filter(Boolean).join("\n")}`,
     );
   }
   return result;
@@ -103,18 +103,30 @@ export function pendingReleases(plan) {
   return releases.filter(({ type }) => type !== "none");
 }
 
+async function readReleasePlan(planPath) {
+  try {
+    return JSON.parse(await readFile(planPath, "utf8"));
+  } catch (error) {
+    throw new ReleaseError(
+      `changeset status did not write a readable release plan: ${error.message}`,
+      { cause: error },
+    );
+  }
+}
+
 /**
  * Throws when a changeset has not been turned into a version yet. It reads the plan that Changesets
  * writes as JSON, not the messages it prints, because their wording is not an interface (#1617).
  */
-export async function assertNothingToVersion({ rootDir = root } = {}) {
+export async function assertNothingToVersion({
+  rootDir = root,
+  changesetBin = join(root, "node_modules", ".bin", "changeset"),
+} = {}) {
   const directory = await mkdtemp(join(tmpdir(), "calavera-release-plan-"));
   try {
     const planPath = join(directory, "plan.json");
-    runQuiet(join(root, "node_modules", ".bin", "changeset"), ["status", "--output", planPath], {
-      cwd: rootDir,
-    });
-    const pending = pendingReleases(JSON.parse(await readFile(planPath, "utf8")));
+    runQuiet(changesetBin, ["status", "--output", planPath], { cwd: rootDir });
+    const pending = pendingReleases(await readReleasePlan(planPath));
     if (pending.length > 0) {
       throw new ReleaseError(
         [
