@@ -867,6 +867,7 @@ test(
           await assert.rejects(eject(root), (/** @type {Error} */ error) => {
             const start = `${name}eject stopped before removing anything, because it cannot read everything it would remove: EACCES`;
             assert.ok(error.message.startsWith(start), error.message);
+            assert.ok(error.cause instanceof Error);
             assert.match(
               error.message,
               /\.calavera\/.*'\. Fix the permission, then run eject again\.$/,
@@ -1008,6 +1009,59 @@ test("the report of a folder outside the workspace names every kind of leftover"
   }
 });
 
+test(
+  "a .calavera outside the workspace that cannot be entered hides only itself",
+  needsModes,
+  async () => {
+    await inWorkspace(async (root) => {
+      await manifest(".", ["vendor"]);
+      await manifest("vendor");
+      assert.equal(git("vendor", ["init", "-q"]).status, 0);
+      await smallFootprint(".");
+      await smallFootprint("vendor");
+      await chmod("vendor/.calavera", 0o000);
+      try {
+        const { elsewhere } = await eject(root);
+        assert.deepEqual(
+          elsewhere.map(({ paths }) => paths.toSorted()),
+          [SMALL_PATHS.filter((path) => path !== ".calavera/state.json")],
+        );
+      } finally {
+        await chmod("vendor/.calavera", 0o755);
+      }
+    });
+  },
+);
+
+test(
+  "a .coderabbit.yaml stops eject when it cannot be read, but not as a link",
+  needsModes,
+  async () => {
+    await inWorkspace(async (root, outside) => {
+      await manifest(".");
+      await write("CALAVERA.md", "# Edited\n");
+      await write(".coderabbit.yaml", `${CODE_RABBIT_CONFIG_FIRST_LINE}\n`);
+      await chmod(".coderabbit.yaml", 0o000);
+      await assert.rejects(eject(root), /EACCES.*Fix the permission, then run eject again\.$/);
+      await rm(".coderabbit.yaml");
+
+      await write(join(outside, "locked/config"), `${CODE_RABBIT_CONFIG_FIRST_LINE}\n`);
+      await symlink(join(outside, "locked/config"), ".coderabbit.yaml");
+      await chmod(join(outside, "locked"), 0o000);
+      try {
+        const result = await eject(root);
+        assert.equal(result.status, "ejected");
+        assert.deepEqual(
+          result.folders[0]?.reported.map(({ path }) => path),
+          [".coderabbit.yaml"],
+        );
+      } finally {
+        await chmod(join(outside, "locked"), 0o755);
+      }
+    });
+  },
+);
+
 test("a link at .calavera that leads nowhere readable goes as a link", async () => {
   await inWorkspace(async (root) => {
     await manifest(".");
@@ -1070,6 +1124,7 @@ test("a formatter that fails stops eject with a remedy that names eject", async 
         assert.ok(text.startsWith("eject stopped before removing anything. "), text);
         assert.ok(error.message.endsWith(`${remedy}, then run eject again.`), text);
         assert.doesNotMatch(text, /run Calavera again/);
+        assert.equal(text.includes("Caused by: Cannot find module"), !installed);
         return true;
       });
       assert.deepEqual(await snapshotDirectory("."), before);
@@ -1104,7 +1159,10 @@ test("an error other than a missing permission stops the run", async (t) => {
         const original = /** @type {Function} */ (fsPromises[name]);
         return t.mock.method(fsPromises, name, async (/** @type {any[]} */ ...args) => {
           if (resolve(String(args[0])) === join(root, path)) {
-            throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+            throw Object.assign(new Error("EIO: i/o error"), {
+              code: "EIO",
+              message: "EIO: i/o error",
+            });
           }
           return original(...args);
         });

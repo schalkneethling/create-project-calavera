@@ -544,7 +544,6 @@ test("a project with no footprint has nothing to do", async () => {
   await inProject(async () => {
     const plan = await planEject({ guidance, loadFormatter, dryRun: true });
     assert.deepEqual(plan.items, []);
-    assert.deepEqual(plan.items, []);
     assert.deepEqual(plan.kept, []);
   });
 });
