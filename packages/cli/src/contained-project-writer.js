@@ -61,6 +61,11 @@ export function containedProjectWriter() {
       await directProjectWriter.writeFile(path, data);
       record(path);
     },
+    async replaceFile(path, data) {
+      await checkFile(path);
+      await directProjectWriter.replaceFile(path, data);
+      record(path);
+    },
     async copyFile(source, path) {
       await checkFile(path);
       await directProjectWriter.copyFile(source, path);

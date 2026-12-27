@@ -359,7 +359,7 @@ test("the install removes its staging folder when a step after its commit fails"
         false,
         stubRegistry(new Map([["skill-code-review", "0.3.0"]])),
         undefined,
-        { afterCommit },
+        { managed: true, afterCommit },
       ),
       /The step after the commit failed\./,
     );

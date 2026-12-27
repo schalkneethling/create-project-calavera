@@ -23,6 +23,9 @@ const VITE_HOOK_NAMES = new Set(
  *
  * @typedef {object} CalaveraState
  * @property {number} version
+ * @property {boolean} [managed] Whether Calavera manages the project (ADR-0035, Decision 1). Only
+ *   `findProjectMode` reads it. Absent in a state from an earlier release, and in one the bootstrap wrote
+ *   in a project that is not managed.
  * @property {string} [profile]
  * @property {string[]} integrations
  * @property {string[]} files
@@ -77,8 +80,9 @@ export function stateShowsEarlierApply(state) {
 export function createEmptyState() {
   return {
     version: 1,
-    // Present though unset, in the place normalizeState gives it, so a state file keeps one key
-    // order whether apply records the profile on the first run or a later one.
+    // Present though unset, in the place normalizeState gives them, so a state file keeps one key
+    // order whether apply records them on the first run or a later one.
+    managed: undefined,
     profile: undefined,
     integrations: [],
     files: [],
@@ -249,6 +253,7 @@ export function normalizeState(rawState) {
 
   return {
     version: typeof rawState.version === "number" ? rawState.version : 1,
+    managed: normalizeManaged(rawState.managed),
     profile: typeof rawState.profile === "string" ? rawState.profile : undefined,
     integrations: optionalStringArray(rawState.integrations, "Calavera state integrations"),
     files: managedFiles.map((file) => file.path),
@@ -278,6 +283,34 @@ export function normalizeState(rawState) {
       ? {}
       : { codeRabbitFilters: normalizeCodeRabbitFilters(rawState.codeRabbitFilters) }),
   };
+}
+
+/**
+ * An invalid value is an error, because reading it as absent could turn a managed project into one
+ * whose records apply deletes (ADR-0035, Decision 1).
+ *
+ * @param {unknown} value
+ * @returns {boolean | undefined}
+ */
+function normalizeManaged(value) {
+  if (value !== undefined && typeof value !== "boolean") {
+    throw new Error(
+      "managed in .calavera/state.json must be true or false. Restore the file from version control, or set managed to true or false, then run the command again.",
+    );
+  }
+  return value;
+}
+
+/**
+ * `state` with the mode of the run that writes it, so no write takes the mode from an earlier copy of
+ * the state (ADR-0035, Decision 1).
+ *
+ * @param {CalaveraState} state
+ * @param {boolean | undefined} managed Undefined keeps what the state says.
+ * @returns {CalaveraState}
+ */
+export function withManaged(state, managed) {
+  return managed === undefined ? state : { ...state, managed };
 }
 
 /**

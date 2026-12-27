@@ -180,6 +180,8 @@ for (const link of [".agents", ".calavera", ".calavera/.transactions"]) {
           { ...buildRecipe("minimal", [], "npm"), ai: [item] },
           false,
           registry,
+          undefined,
+          { managed: true },
         ),
         (error) => {
           assert.ok(error instanceof Error);
@@ -228,6 +230,8 @@ for (const link of [".agents", ".calavera"]) {
           { ...buildRecipe("minimal", [], "npm"), ai: [item] },
           false,
           stubRegistry(new Map([[item.id, "1.0.0"]])),
+          undefined,
+          { managed: true },
         ),
         (error) => {
           assert.ok(error instanceof Error);

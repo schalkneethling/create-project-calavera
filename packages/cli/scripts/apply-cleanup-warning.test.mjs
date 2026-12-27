@@ -199,7 +199,8 @@ test("a write that fails after a cleanup failure names the folder with its own e
     const write = fsPromises.writeFile;
     const denied = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
     t.mock.method(fsPromises, "writeFile", (/** @type {string} */ path, ...rest) =>
-      path === STATE ? Promise.reject(denied) : write(path, ...rest),
+      // The state goes through a temporary file beside it (ADR-0035, Decision 1).
+      String(path).includes(STATE) ? Promise.reject(denied) : write(path, ...rest),
     );
     syncBuiltinESMExports();
 

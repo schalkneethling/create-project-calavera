@@ -2,6 +2,8 @@
 import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
+import { writeAtomicTextThroughLink } from "./fs.js";
+
 /**
  * How a command writes into the project. Each method creates the folders the write needs. The agent
  * bootstrap passes `containedProjectWriter` (contained-project-writer.js), which checks each target
@@ -11,6 +13,8 @@ import { dirname } from "node:path";
  *
  * @typedef {object} ProjectWriter
  * @property {(path: string, data: string | Uint8Array) => Promise<void>} writeFile
+ * @property {(path: string, data: string) => Promise<void>} replaceFile As `writeFile`, through a
+ *   rename, for a file that must never be left half written.
  * @property {(source: string, path: string) => Promise<void>} copyFile
  * @property {(path: string) => Promise<void>} replaceFolder Removes the folder at `path`, with
  *   everything in it, and creates it again, empty.
@@ -22,6 +26,7 @@ export const directProjectWriter = {
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, data);
   },
+  replaceFile: writeAtomicTextThroughLink,
   async copyFile(source, path) {
     await mkdir(dirname(path), { recursive: true });
     await copyFile(source, path);

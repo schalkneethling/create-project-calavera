@@ -1,0 +1,351 @@
+// @ts-check
+// Issue #1604, ADR-0035, Decisions 1, 2, and 9: whether Calavera manages a project. A wrong "not
+// managed" makes a later apply delete a project's records, so each rule has a row of its own.
+import assert from "node:assert/strict";
+import { chmod, mkdir, mkdtempDisposable, realpath, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
+import test from "node:test";
+
+import { findProjectMode } from "../src/project-mode.js";
+import { normalizeState } from "../src/state.js";
+
+const STATE = ".calavera/state.json";
+const LOCK = ".calavera/artifacts.lock.json";
+const JOURNAL = ".calavera/artifact-transaction.json";
+
+const MANAGED = { managed: true };
+const NOT_MANAGED = { managed: false };
+/** What `--init` records in a project that no apply ran in. */
+const BASE_SKILL = {
+  type: "skill",
+  name: "calavera",
+  source: "skills/calavera",
+  path: ".agents/skills/calavera",
+  hash: "a",
+};
+const CODE_REVIEW = {
+  type: "skill",
+  name: "code-review",
+  source: "skills/code-review",
+  path: ".agents/skills/code-review",
+  hash: "debe05a",
+};
+const LOCK_WITH_ENTRY = { schemaVersion: 1, artifacts: [{ id: "skill-code-review" }] };
+const EMPTY_LOCK = { schemaVersion: 1, artifacts: [] };
+const HALF_FILE = '{ "version": 1,';
+
+/**
+ * Creates `files` in a new folder, a string as it is and anything else as JSON, and calls `callback`
+ * with the folder's real path.
+ *
+ * @param {Record<string, unknown>} files
+ * @param {(root: string) => Promise<void>} callback
+ */
+async function inProject(files, callback) {
+  await using holder = await mkdtempDisposable(join(tmpdir(), "calavera-project-mode-"));
+  const root = await realpath(holder.path);
+  for (const [path, contents] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(
+      join(root, path),
+      typeof contents === "string" ? contents : JSON.stringify(contents),
+    );
+  }
+  await callback(root);
+}
+
+/**
+ * The mode as one line, `mode (reason) folder`, with the folder relative to `root`.
+ *
+ * @param {string} root
+ * @param {string} [start]
+ * @param {{ createsManifest?: boolean }} [options]
+ */
+async function modeOf(root, start = ".", options) {
+  const { mode, reason, directory } = await findProjectMode(join(root, start), options);
+  return `${mode} (${reason}) ${relative(root, directory) || "."}`;
+}
+
+/** @type {[name: string, files: Record<string, unknown>, expected: string][]} */
+const FOLDERS = [
+  ["nothing of Calavera's", { "package.json": {} }, "not-managed (no-record)"],
+  ["a recipe alone", { "calavera.config.json": {} }, "not-managed (no-record)"],
+  [
+    "a pending transaction beside a recorded mode",
+    { [JOURNAL]: {}, [STATE]: MANAGED },
+    "unknown (pending-transaction)",
+  ],
+  ["a state that is half a file", { [STATE]: HALF_FILE }, "unknown (unreadable)"],
+  ["an empty state file", { [STATE]: "" }, "unknown (unreadable)"],
+  ["a state that is not an object", { [STATE]: "null" }, "unknown (unreadable)"],
+  ["a mode that is not a boolean", { [STATE]: { managed: "yes" } }, "unknown (unreadable)"],
+  ["a recorded true", { [STATE]: MANAGED }, "managed (recorded)"],
+  [
+    "a recorded true with a lock that holds a merge conflict",
+    { [STATE]: MANAGED, [LOCK]: "<<<<<<< HEAD" },
+    "managed (recorded)",
+  ],
+  [
+    "a recorded false, although a failed run left a profile, tooling, and a lock entry",
+    {
+      [STATE]: { ...NOT_MANAGED, profile: "minimal", integrations: ["editorconfig"] },
+      [LOCK]: LOCK_WITH_ENTRY,
+    },
+    "not-managed (recorded)",
+  ],
+  ["a profile", { [STATE]: { profile: "minimal" } }, "managed (profile)"],
+  ["an integration", { [STATE]: { integrations: ["varlock"] } }, "managed (tooling)"],
+  [
+    "a managed file",
+    { [STATE]: { managedFiles: [{ path: ".editorconfig" }] } },
+    "managed (tooling)",
+  ],
+  [
+    "a managed file in the list of an early release",
+    { [STATE]: { files: ["a"] } },
+    "managed (tooling)",
+  ],
+  [
+    "an artifact beside the base skill",
+    { [STATE]: { aiArtifacts: [BASE_SKILL, CODE_REVIEW] } },
+    "managed (tooling)",
+  ],
+  [
+    "a bootstrap alone",
+    { [STATE]: { aiArtifacts: [BASE_SKILL] }, "calavera.config.json": {} },
+    "not-managed (no-record)",
+  ],
+  ["a lock that cannot be parsed", { [LOCK]: HALF_FILE }, "unknown (unreadable)"],
+  ["a lock without a list", { [LOCK]: { artifacts: {} } }, "unknown (unreadable)"],
+  ["a lock that is not an object", { [LOCK]: "null" }, "unknown (unreadable)"],
+  ["a lock with an entry", { [LOCK]: LOCK_WITH_ENTRY }, "managed (lock-entry)"],
+  [
+    "a bootstrap and a lock with an entry",
+    { [STATE]: { aiArtifacts: [BASE_SKILL] }, [LOCK]: LOCK_WITH_ENTRY },
+    "managed (lock-entry)",
+  ],
+  ["an empty lock", { [LOCK]: EMPTY_LOCK }, "not-managed (no-record)"],
+];
+
+for (const [name, files, expected] of FOLDERS) {
+  test(`a folder with ${name} is ${expected}`, async () => {
+    await inProject(files, async (root) => {
+      assert.equal(await modeOf(root), `${expected} .`);
+    });
+  });
+}
+
+for (const path of [STATE, LOCK, JOURNAL]) {
+  test(`a dangling link at ${path} is not a missing file`, async () => {
+    await inProject({ "package.json": {} }, async (root) => {
+      await mkdir(join(root, ".calavera"));
+      await symlink("nowhere.json", join(root, path));
+      const reason = path === JOURNAL ? "pending-transaction" : "unreadable";
+      assert.equal(await modeOf(root), `unknown (${reason}) .`);
+    });
+  });
+}
+
+test("a state without read permission leaves the mode unknown, and keeps the cause", async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root reads every file");
+  await inProject({ [STATE]: MANAGED }, async (root) => {
+    await chmod(join(root, STATE), 0o000);
+    const { cause } = await findProjectMode(root);
+    assert.equal(/** @type {NodeJS.ErrnoException} */ (cause).code, "EACCES");
+    assert.equal(await modeOf(root), "unknown (unreadable) .");
+  });
+});
+
+test("Calavera reads no mode through a link at .calavera", async () => {
+  await inProject({ "elsewhere/state.json": MANAGED }, async (root) => {
+    await symlink("elsewhere", join(root, ".calavera"));
+    assert.equal(await modeOf(root), "unknown (unreadable) .");
+  });
+});
+
+// ADR-0035, Decision 9. The first two states are what the releases wrote, copied from a run of each.
+/** @type {[name: string, files: Record<string, unknown>, expected: string][]} */
+const EARLIER_RELEASES = [
+  [
+    "2.0.6 with a recipe that names no profile",
+    {
+      [STATE]: {
+        version: 1,
+        integrations: ["editorconfig"],
+        files: [".editorconfig"],
+        managedFiles: [{ path: ".editorconfig", hash: "3a15156" }],
+        aiArtifacts: [],
+      },
+    },
+    "managed (tooling)",
+  ],
+  [
+    "2.4.0 with a recipe that selects only an artifact in the src form",
+    {
+      [STATE]: {
+        version: 1,
+        integrations: [],
+        files: [],
+        managedFiles: [],
+        aiArtifacts: [CODE_REVIEW],
+      },
+    },
+    "managed (tooling)",
+  ],
+  [
+    "2.4.0 with a recipe that selects only the base skill",
+    {
+      [STATE]: {
+        version: 1,
+        integrations: [],
+        files: [],
+        managedFiles: [],
+        aiArtifacts: [BASE_SKILL],
+      },
+    },
+    "not-managed (no-record)",
+  ],
+  [
+    "7.2.0 whose artifact was installed, deselected, and dropped from the lock",
+    { [STATE]: { version: 1, aiArtifacts: [CODE_REVIEW] }, [LOCK]: EMPTY_LOCK },
+    "managed (tooling)",
+  ],
+  [
+    "7.2.0, which eject --yes left with its lock",
+    { [LOCK]: LOCK_WITH_ENTRY },
+    "managed (lock-entry)",
+  ],
+  [
+    "7.2.0 in a clone without the state and the lock",
+    { "calavera.config.json": {} },
+    "not-managed (no-record)",
+  ],
+];
+
+for (const [name, files, expected] of EARLIER_RELEASES) {
+  test(`a project from ${name} is ${expected}`, async () => {
+    await inProject(files, async (root) => {
+      assert.equal(await modeOf(root), `${expected} .`);
+    });
+  });
+}
+
+/** A workspace with the members `packages/a` and `packages/b`. */
+const WORKSPACE = {
+  "package.json": { workspaces: ["packages/*"] },
+  "packages/a/package.json": {},
+  "packages/b/package.json": {},
+};
+
+/** @type {[name: string, files: Record<string, unknown>, start: string, expected: string][]} */
+const WORKSPACES = [
+  ["no record", {}, ".", "not-managed (no-record) ."],
+  ["a managed member", { [`packages/b/${STATE}`]: MANAGED }, ".", "managed (recorded) packages/b"],
+  [
+    "a managed member, from the other member",
+    { [`packages/b/${STATE}`]: MANAGED },
+    "packages/a",
+    "managed (recorded) packages/b",
+  ],
+  ["a managed root", { [STATE]: MANAGED }, "packages/a", "managed (recorded) ."],
+  [
+    "a managed member beside a recorded false in the run's folder",
+    { [STATE]: NOT_MANAGED, [`packages/a/${STATE}`]: MANAGED },
+    ".",
+    "managed (recorded) packages/a",
+  ],
+  [
+    "a managed member beside one that cannot be read",
+    { [`packages/a/${LOCK}`]: HALF_FILE, [`packages/b/${STATE}`]: MANAGED },
+    ".",
+    "managed (recorded) packages/b",
+  ],
+  [
+    "a managed member beside a pending transaction in the run's folder",
+    { [JOURNAL]: {}, [`packages/b/${STATE}`]: MANAGED },
+    ".",
+    "managed (recorded) packages/b",
+  ],
+  [
+    "a member whose lock cannot be read",
+    { [`packages/a/${LOCK}`]: HALF_FILE },
+    ".",
+    "unknown (unreadable) packages/a",
+  ],
+  [
+    "a member with a pending transaction",
+    { [`packages/a/${JOURNAL}`]: {} },
+    "packages/b",
+    "unknown (pending-transaction) packages/a",
+  ],
+  [
+    "a managed folder that no pattern names",
+    { [`examples/demo/${STATE}`]: MANAGED, "examples/demo/package.json": {} },
+    ".",
+    "not-managed (no-record) .",
+  ],
+  [
+    "a managed submodule",
+    { "packages/a/.git": "gitdir: ../../.git/modules/a", [`packages/a/${STATE}`]: MANAGED },
+    ".",
+    "not-managed (no-record) .",
+  ],
+  [
+    "a pnpm-workspace.yaml that does not parse",
+    { "pnpm-workspace.yaml": "packages: [" },
+    ".",
+    "unknown (unreadable) .",
+  ],
+  [
+    "a pnpm-workspace.yaml that does not parse, above a managed folder",
+    { "pnpm-workspace.yaml": "packages: [", [`packages/a/${STATE}`]: MANAGED },
+    "packages/a",
+    "managed (recorded) packages/a",
+  ],
+];
+
+for (const [name, files, start, expected] of WORKSPACES) {
+  test(`a workspace with ${name} is ${expected}`, async () => {
+    await inProject({ ...WORKSPACE, ".git/HEAD": "", ...files }, async (root) => {
+      assert.equal(await modeOf(root, start), expected);
+    });
+  });
+}
+
+test("a linked .calavera in a member leaves the mode of the workspace unknown", async () => {
+  await inProject({ ...WORKSPACE, "elsewhere/x": "" }, async (root) => {
+    await symlink("../../elsewhere", join(root, "packages/a/.calavera"));
+    assert.equal(await modeOf(root), "unknown (unreadable) packages/a");
+  });
+});
+
+test("a workspace file that cannot be parsed is the cause of an unknown mode", async () => {
+  await inProject({ "pnpm-workspace.yaml": "packages: [" }, async (root) => {
+    const { cause } = await findProjectMode(root);
+    assert.match(String(cause), /pnpm-workspace\.yaml cannot be read or parsed/);
+  });
+});
+
+test("a folder that gets its package.json from the run belongs to the workspace that matches it", async () => {
+  await inProject({ ...WORKSPACE, [STATE]: MANAGED }, async (root) => {
+    await mkdir(join(root, "packages/new"));
+    assert.equal(await modeOf(root, "packages/new"), "not-managed (no-record) packages/new");
+    assert.equal(
+      await modeOf(root, "packages/new", { createsManifest: true }),
+      "managed (recorded) .",
+    );
+  });
+});
+
+test("the state keeps a recorded mode, and refuses one that is not a boolean", () => {
+  for (const managed of [true, false, undefined]) {
+    assert.equal(normalizeState({ managed }).managed, managed);
+  }
+  for (const managed of ["yes", null, 1, {}]) {
+    assert.throws(
+      () => normalizeState({ managed }),
+      /managed in \.calavera\/state\.json must be true or false\. Restore the file/,
+    );
+  }
+});

@@ -249,6 +249,7 @@ import {
 } from "./ai/artifacts.js";
 import { BOOTSTRAP_SKILL_ID } from "./ai/catalog.js";
 import { runnerCommand } from "./project-local-commands.js";
+import { findProjectMode } from "./project-mode.js";
 import {
   createEmptyState,
   managedFileStateForPath,
@@ -259,6 +260,7 @@ import {
   stateShowsEarlierApply,
   withCodeRabbitFilters,
   withCreatedAgentsFile,
+  withManaged,
   withPackageCopies,
 } from "./state.js";
 import { findMarkedBlock } from "./utils/marked-block.js";
@@ -328,6 +330,7 @@ import {
   JSONParseError,
   parseJSON,
   readJSON,
+  writeAtomicTextThroughLink,
   writeJSON,
 } from "./utils/fs.js";
 import { isNotEmptyString, isPlainObject } from "./utils/guards.js";
@@ -1779,11 +1782,27 @@ async function readStateIfPresent() {
  * formats the same text and stops where apply would.
  *
  * @param {CalaveraState} state
+ * @param {boolean | undefined} managed The mode of this run, or undefined to keep what `state` says
+ *   (ADR-0035, Decision 1).
  * @param {() => Promise<import("./utils/project-formatter.js").ProjectFormatter>} loadFormatter
  * @returns {Promise<string>}
  */
-async function formatStateText(state, loadFormatter) {
-  return formatGeneratedText(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`, loadFormatter);
+async function formatStateText(state, managed, loadFormatter) {
+  return formatGeneratedText(
+    STATE_FILE,
+    `${JSON.stringify(withManaged(state, managed), null, 2)}\n`,
+    loadFormatter,
+  );
+}
+
+/**
+ * The mode `--init` and `clean` record: they keep a managed project managed and never make one managed
+ * (ADR-0035, Decision 1).
+ *
+ * @returns {Promise<true | undefined>} Undefined keeps what the state says.
+ */
+async function managedModeToRecord() {
+  return (await findProjectMode()).mode === "managed" ? true : undefined;
 }
 
 /**
@@ -3863,6 +3882,8 @@ async function applyRecipeHere(
   // write the state file too, so its profile, not its existence, shows an
   // earlier apply.
   const previouslyApplied = stateShowsEarlierApply(previousState);
+  // ADR-0035, Decision 11: every apply manages the project it runs in, until the default changes.
+  const managed = true;
   const force = applyOptions.force === true;
   const commands = applyOptions.overwriteCommands ?? DEFAULT_OVERWRITE_COMMANDS;
   const dependencyList = unique(
@@ -4103,6 +4124,7 @@ async function applyRecipeHere(
         { ...artifactServices, loadFormatter },
         undefined,
         {
+          managed,
           entries: plan?.approved ?? applyOptions.approvedArtifacts,
           copies: approvedCopyHashes(plan?.approvedCopies ?? applyOptions.approvedPackageCopies),
           dryRunCommand: applyOptions.approvalDryRun,
@@ -4146,6 +4168,7 @@ async function applyRecipeHere(
     await mkdir(".calavera", { recursive: true });
     await recordCreatedPackageJSON(
       previousState,
+      managed,
       await readFile("package.json", "utf8"),
       loadFormatter,
     );
@@ -4155,7 +4178,7 @@ async function applyRecipeHere(
       loadFormatter,
     );
     await writeFile("package.json", formatted);
-    await recordCreatedPackageJSON(previousState, formatted, loadFormatter);
+    await recordCreatedPackageJSON(previousState, managed, formatted, loadFormatter);
     packageJSONTextOnDisk = formatted;
     // The package manager's init command can write other files too, such as a .gitignore.
     for (const path of checkedTexts.keys()) checkedTexts.set(path, await textIfPresent(path));
@@ -4249,6 +4272,7 @@ async function applyRecipeHere(
       await planWiring(sources);
     },
     {
+      managed,
       entries: plan?.approved ?? applyOptions.approvedArtifacts,
       // ADR-0029, Decision 6: the copies the approving dry run computed, from the plan or, for
       // init --apply, from its dry run in memory.
@@ -4472,7 +4496,11 @@ async function applyRecipeHere(
         ? undefined
         : { formatterInputs, copies: artifactPlan.copies.records },
     );
-    stateText = await formatStateText(withCreatedPackageJSON(nextState, undefined), loadFormatter);
+    stateText = await formatStateText(
+      withCreatedPackageJSON(nextState, undefined),
+      managed,
+      loadFormatter,
+    );
     // #1085: the install that follows can change package.json, so the record that Calavera
     // created it stays, with the hash of the text apply writes, until the install has finished
     // and apply has formatted the file again. An apply that skips the install keeps it for the
@@ -4482,6 +4510,7 @@ async function applyRecipeHere(
       createdPackageJSONText !== undefined && installPlan?.spawn !== undefined
         ? await formatStateText(
             withCreatedPackageJSON(nextState, createdPackageJSONText),
+            managed,
             loadFormatter,
           )
         : stateText;
@@ -4660,7 +4689,7 @@ async function applyRecipeHere(
       await writeJSON("package.json", packageJSON, false);
     }
     await mkdir(".calavera", { recursive: true });
-    await writeFile(STATE_FILE, finalStateText);
+    await writeAtomicTextThroughLink(STATE_FILE, finalStateText);
     // Independent of every other write: a folder apply cannot remove is reported, not an error.
     stagingLeftovers = await removeStagingLeftovers(stagingPlan);
     oldPlans = await removeOldPlanFiles(oldPlans.removed);
@@ -4688,7 +4717,7 @@ async function applyRecipeHere(
         createdPackageJSONText === undefined
           ? undefined
           : await readFile("package.json", "utf8")
-              .then((text) => recordCreatedPackageJSON(nextState, text, loadFormatter))
+              .then((text) => recordCreatedPackageJSON(nextState, managed, text, loadFormatter))
               .then(
                 () => undefined,
                 (/** @type {unknown} */ recordError) => recordError,
@@ -4738,7 +4767,7 @@ async function applyRecipeHere(
     // the next apply formats.
     if (createdPackageJSONText !== undefined) {
       const installed = await readFile("package.json", "utf8");
-      await recordCreatedPackageJSON(nextState, installed, loadFormatter);
+      await recordCreatedPackageJSON(nextState, managed, installed, loadFormatter);
       let formatted;
       try {
         // Parsed first, because a parser's own error quotes the file's text (#1157).
@@ -4751,7 +4780,7 @@ async function applyRecipeHere(
         );
       }
       await writeFile("package.json", formatted);
-      await writeFile(STATE_FILE, stateText);
+      await writeAtomicTextThroughLink(STATE_FILE, stateText);
     }
   }
 
@@ -5046,13 +5075,14 @@ function withCreatedPackageJSON(state, text) {
  * Writes the state file with the record that Calavera created package.json with `text` (#1085).
  *
  * @param {CalaveraState} state
+ * @param {boolean} managed The mode of this run (ADR-0035, Decision 1).
  * @param {string} text
  * @param {() => Promise<import("./utils/project-formatter.js").ProjectFormatter>} loadFormatter
  */
-async function recordCreatedPackageJSON(state, text, loadFormatter) {
-  await writeFile(
+async function recordCreatedPackageJSON(state, managed, text, loadFormatter) {
+  await writeAtomicTextThroughLink(
     STATE_FILE,
-    await formatStateText(withCreatedPackageJSON(state, text), loadFormatter),
+    await formatStateText(withCreatedPackageJSON(state, text), managed, loadFormatter),
   );
 }
 
@@ -5960,6 +5990,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
           ),
           aiResult.codeRabbitFilters,
         ),
+        await managedModeToRecord(),
         loadFormatter,
       )
     : undefined;
@@ -5982,7 +6013,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // Written right after the guidance, so a later step that fails does not lose the record of
   // whether this run created AGENTS.md (ADR-0034, Decision 3).
   if (!bootstrapOptions.dryRun && stateText !== undefined) {
-    await writer.writeFile(STATE_FILE, stateText);
+    await writer.replaceFile(STATE_FILE, stateText);
   }
   const mcp = await writeAgentBootstrapMcpConfig(
     mcpHarness,
@@ -8168,6 +8199,7 @@ async function cleanManagedItems(options, outcome, holders) {
       // The records of removed wiring describe text the files no longer hold.
       aiWiring: state.aiWiring.filter(({ artifact }) => selectedAiIds.has(artifact)),
     },
+    await managedModeToRecord(),
     loadFormatter,
   );
 
@@ -8222,7 +8254,7 @@ async function cleanManagedItems(options, outcome, holders) {
       });
     }
 
-    await writeFile(STATE_FILE, stateText);
+    await writeAtomicTextThroughLink(STATE_FILE, stateText);
   }
 
   return {

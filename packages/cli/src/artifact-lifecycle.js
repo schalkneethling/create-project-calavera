@@ -58,6 +58,7 @@ import {
   mergeInstalledAiArtifacts,
   normalizeState,
   withCodeRabbitFilters,
+  withManaged,
 } from "./state.js";
 import {
   cleanupFailures,
@@ -69,7 +70,14 @@ import {
   runCleanups,
   temporaryFolderLeftovers,
 } from "./utils/cleanup.js";
-import { fileExists, isPathBelow, isPathInside, parseJSON, readJSON } from "./utils/fs.js";
+import {
+  fileExists,
+  isPathBelow,
+  isPathInside,
+  parseJSON,
+  readJSON,
+  writeAtomicText,
+} from "./utils/fs.js";
 import { FormatterFailure } from "./utils/formatter-failure.js";
 import { formatGeneratedText, generatedJSONFormatter } from "./utils/generated-text.js";
 import { rewriteLossProblem } from "./utils/json-rewrite.js";
@@ -85,6 +93,8 @@ import {
 
 export const LOCK_PATH = ".calavera/artifacts.lock.json";
 export const STATE_PATH = ".calavera/state.json";
+/** The mode every `artifacts` command that writes the state records (ADR-0035, Decision 1). */
+const MANAGED = true;
 export const CACHE_ROOT = ".calavera/cache";
 export const CACHE_PATH = `${CACHE_ROOT}/npm`;
 export const PACKAGE_PATH = ".calavera/packages";
@@ -525,9 +535,10 @@ export async function pendingRollbackFiles() {
  *
  * @param {{ ai?: unknown }} recipe
  * @param {boolean} dryRun
- * @param {ArtifactServices} [services]
- * @param {(sources: Map<string, string>) => Promise<unknown>} [preflight] Checks the complete set of sources before the install commits.
- * @param {{ entries?: ArtifactLockEntry[], copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy }} [approval]
+ * @param {ArtifactServices | undefined} services
+ * @param {((sources: Map<string, string>) => Promise<unknown>) | undefined} preflight Checks the complete set of sources before the install commits.
+ * @param {{ managed: boolean, entries?: ArtifactLockEntry[], copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy }} approval
+ *   `managed` is the mode the state records (ADR-0035, Decision 1).
  *   `entries` are the artifacts a dry run reported; an unlocked selection listed there installs at
  *   exactly that version and tag, with that integrity, instead of resolving its tag again.
  *   `copies` maps `<id>@<version>` to the hash of each package copy the dry run computed; a copy
@@ -541,13 +552,7 @@ export async function pendingRollbackFiles() {
  * @returns {Promise<{ sources: Map<string, string>, installed: ArtifactLockEntry[], changes: AiChange[], copies: PackageCopyPlan, restore: () => Promise<unknown[]>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
  *   `restore` returns the failures to remove its staging folders, which apply reports.
  */
-export async function prepareArtifactSources(
-  recipe,
-  dryRun,
-  services = {},
-  preflight,
-  approval = {},
-) {
+export async function prepareArtifactSources(recipe, dryRun, services = {}, preflight, approval) {
   await recoverArtifactTransaction({ readOnly: dryRun });
   const selections = normalizePackageSelections(recipe.ai);
   // #1209: apply rebuilds a missing locked package into `.calavera/packages` (`restore`) and writes
@@ -601,6 +606,7 @@ export async function prepareArtifactSources(
       artifactRegistry(services),
       preflight && ((stagedSources) => preflight(new Map([...locked.sources, ...stagedSources]))),
       {
+        managed: approval.managed,
         byId: new Map((approval.entries ?? []).map((entry) => [entry.id, entry])),
         copies: approval.copies,
         dryRunCommand: approval.dryRunCommand,
@@ -662,7 +668,7 @@ export async function prepareArtifactSources(
  * @param {boolean} dryRun
  * @param {ArtifactRegistry} registry
  * @param {((sources: Map<string, string>) => Promise<unknown>) | undefined} preflight
- * @param {{ byId: Map<string, ArtifactLockEntry>, copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy }} approval
+ * @param {{ managed: boolean, byId: Map<string, ArtifactLockEntry>, copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy }} approval
  *   Selections to install at an approved version, the hashes of the copies the approving dry run
  *   computed, the dry run a refusal of one of them names, and what runs right after the install
  *   commits.
@@ -719,6 +725,7 @@ async function installUnlockedArtifacts(
         overwrites: approval.overwrites,
         advanceIds: new Set(),
         dryRun,
+        managed: approval.managed,
         keptEntries: lock.artifacts,
         loadFormatter,
         preflight:
@@ -1497,6 +1504,7 @@ async function artifactStatus(
         state,
         loadFormatter,
         options.dryRun,
+        MANAGED,
         { reportsFormatFailure: true },
       );
     } catch (error) {
@@ -2065,6 +2073,7 @@ function refusedRedirect(error, packageName, retryCommand) {
  * @param {ReturnType<typeof createEmptyState>} state
  * @param {() => Promise<ProjectFormatter>} loadFormatter
  * @param {boolean} dryRun
+ * @param {boolean} managed The mode the state records (ADR-0035, Decision 1).
  * @param {{ reportsFormatFailure?: boolean, keepsTransactionRoot?: boolean }} [options] With
  *   `reportsFormatFailure`, as the status report passes it, a formatter that cannot format the
  *   state stops with a `CacheBlockFormatFailure`, so the report can name it and go on (owner
@@ -2080,6 +2089,7 @@ async function commitArtifactCacheBlock(
   state,
   loadFormatter,
   dryRun,
+  managed,
   { reportsFormatFailure = false, keepsTransactionRoot = false } = {},
 ) {
   if (!cacheBlock.writesState) return [];
@@ -2087,7 +2097,7 @@ async function commitArtifactCacheBlock(
   try {
     stateText = await formatRecordText(
       STATE_PATH,
-      { ...state, gitignoreBlocks: cacheBlock.gitignoreBlocks },
+      withManaged({ ...state, gitignoreBlocks: cacheBlock.gitignoreBlocks }, managed),
       loadFormatter,
     );
   } catch (error) {
@@ -2201,6 +2211,7 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
     state,
     loadFormatter,
     options.dryRun,
+    MANAGED,
     { keepsTransactionRoot: true },
   );
   const result = await stageArtifactInstall(
@@ -2216,6 +2227,7 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
       advanceIds: updating ? requestedIds : new Set(),
       artifactTag: options.artifactTag,
       dryRun: options.dryRun,
+      managed: MANAGED,
       keptEntries: [],
       loadFormatter,
     },
@@ -2261,12 +2273,13 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
  *
  * @param {{ ai?: unknown }} recipe
  * @param {ArtifactSelection[]} selections
- * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, approvedCopies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
+ * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, approvedCopies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, managed: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
  *   `loadFormatter` formats the state and the lock the transaction commits (#838), and, in a Vite+
  *   project, the package copies, whose payload hash the lock records as formatted (ADR-0029).
  *   `approvedCopies` holds the hash of each copy the approving dry run computed, which each staged
  *   copy must match before anything is committed (Decision 6). `afterCommit` runs right after the
- *   commit, before anything else, and only apply's install passes it.
+ *   commit, before anything else, and only apply's install passes it. `managed` is the mode the state
+ *   records (ADR-0035, Decision 1).
  * @param {ArtifactRegistry} registry
  * @returns {Promise<{ entries: ArtifactLockEntry[], changes: AiChange[], sourcePaths: Map<string, string>, copies: PackageCopyPlan, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
  */
@@ -2407,7 +2420,7 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
       STATE_PATH,
       withCodeRabbitFilters(
         {
-          ...state,
+          ...withManaged(state, plan.managed),
           // #1139: the order apply writes, so a run that changes nothing leaves the state unchanged.
           aiArtifacts: mergeInstalledAiArtifacts(state.aiArtifacts, applied.artifacts),
         },
@@ -2601,15 +2614,6 @@ export async function readState(root = ".") {
 /** @param {string} path @returns {Promise<Record<string, unknown>>} */
 async function readJson(path) {
   return /** @type {Record<string, unknown>} */ (await readJSON(path));
-}
-
-/** @param {string} path @param {string} text */
-async function writeAtomicText(path, text) {
-  const absolute = resolve(path);
-  await mkdir(dirname(absolute), { recursive: true });
-  const temporary = `${absolute}.${process.pid}.tmp`;
-  await writeFile(temporary, text, { flag: "wx" });
-  await rename(temporary, absolute);
 }
 
 /**

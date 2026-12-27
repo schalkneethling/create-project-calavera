@@ -1,6 +1,16 @@
 // @ts-check
 import { lstatSync, readFileSync } from "node:fs";
-import { access, constants, realpath, readFile, writeFile } from "node:fs/promises";
+import {
+  access,
+  constants,
+  lstat,
+  mkdir,
+  realpath,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import nodePath, { dirname, resolve } from "node:path";
 
 import { jsonSyntaxProblem } from "./parse-position.js";
@@ -163,6 +173,46 @@ export async function writeJSON(path, value, dryRun) {
   }
 
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/**
+ * Writes `text` to `path` through a rename, so a run that is killed never leaves half a file. A link at
+ * `path` is replaced.
+ *
+ * @param {string} path
+ * @param {string | Uint8Array} text
+ */
+export async function writeAtomicText(path, text) {
+  const absolute = resolve(path);
+  await mkdir(dirname(absolute), { recursive: true });
+  const temporary = `${absolute}.${process.pid}.tmp`;
+  try {
+    await writeFile(temporary, text, { flag: "wx" });
+    await rename(temporary, absolute);
+  } catch (error) {
+    // Another process with this ID, such as one in a container, may own a file that was there before.
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EEXIST") {
+      await rm(temporary, { force: true }).catch(() => {});
+    }
+    throw error;
+  }
+}
+
+/**
+ * As `writeAtomicText`, but writes to the file that a link at `path` leads to, so the link stays. The
+ * caller has checked that the link does not lead outside the project.
+ *
+ * @param {string} path
+ * @param {string | Uint8Array} text
+ */
+export async function writeAtomicTextThroughLink(path, text) {
+  const destination = await realpath(path).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (destination !== undefined) return writeAtomicText(destination, text);
+  const entry = await lstat(path).catch(() => undefined);
+  // Nothing is at the end of a dangling link, so there is no file that a half write could damage.
+  return entry?.isSymbolicLink() ? writeFile(path, text) : writeAtomicText(path, text);
 }
 
 /**
