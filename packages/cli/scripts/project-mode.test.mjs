@@ -33,6 +33,9 @@ const CODE_REVIEW = {
 };
 const LOCK_WITH_ENTRY = { schemaVersion: 1, artifacts: [{ id: "skill-code-review" }] };
 const EMPTY_LOCK = { schemaVersion: 1, artifacts: [] };
+/** Why this system has no file that a test can make unreadable, or an empty string. */
+const NO_PERMISSIONS =
+  process.platform === "win32" || process.getuid?.() === 0 ? "needs POSIX permissions" : "";
 const HALF_FILE = '{ "version": 1,';
 
 /**
@@ -116,6 +119,11 @@ const FOLDERS = [
     { [STATE]: { aiArtifacts: [BASE_SKILL] }, "calavera.config.json": {} },
     "not-managed (no-record)",
   ],
+  [
+    "a bootstrap alone on Windows",
+    { [STATE]: { aiArtifacts: [{ ...BASE_SKILL, path: ".agents\\skills\\calavera" }] } },
+    "not-managed (no-record)",
+  ],
   ["a lock that cannot be parsed", { [LOCK]: HALF_FILE }, "unknown (unreadable)"],
   ["a lock without a list", { [LOCK]: { artifacts: {} } }, "unknown (unreadable)"],
   ["a lock that is not an object", { [LOCK]: "null" }, "unknown (unreadable)"],
@@ -123,6 +131,11 @@ const FOLDERS = [
   [
     "a bootstrap and a lock with an entry",
     { [STATE]: { aiArtifacts: [BASE_SKILL] }, [LOCK]: LOCK_WITH_ENTRY },
+    "managed (lock-entry)",
+  ],
+  [
+    "a lock with an entry that apply would refuse",
+    { [LOCK]: { schemaVersion: 1, artifacts: [{}] } },
     "managed (lock-entry)",
   ],
   ["an empty lock", { [LOCK]: EMPTY_LOCK }, "not-managed (no-record)"],
@@ -160,7 +173,7 @@ test("the cause of an unknown mode names the lock or the link that cannot be rea
 });
 
 test("a state without read permission leaves the mode unknown, and keeps the cause", async (t) => {
-  if (process.getuid?.() === 0) return t.skip("root reads every file");
+  if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
   await inProject({ [STATE]: MANAGED }, async (root) => {
     await chmod(join(root, STATE), 0o000);
     const { cause } = await findProjectMode(root);
@@ -339,7 +352,7 @@ for (const [folder, mode] of /** @type {const} */ ([
   ["packages", 0o111],
 ])) {
   test(`a workspace with ${folder} at mode ${mode.toString(8).padStart(3, "0")} is unknown, because a managed member can be in it`, async (t) => {
-    if (process.getuid?.() === 0) return t.skip("root reads every folder");
+    if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
     await inProject({ ...WORKSPACE, [`packages/b/${STATE}`]: MANAGED }, async (root) => {
       const path = join(root, folder);
       await chmod(path, mode);
@@ -356,8 +369,45 @@ for (const [folder, mode] of /** @type {const} */ ([
   });
 }
 
+test("an unreadable folder counts too when the pattern names it in braces", async (t) => {
+  if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
+  const files = {
+    ...WORKSPACE,
+    "package.json": { workspaces: ["{apps/{x,y},packages/b}"] },
+    [`packages/b/${STATE}`]: MANAGED,
+  };
+  await inProject(files, async (root) => {
+    assert.equal(await modeOf(root), "managed (recorded) packages/b");
+    await chmod(join(root, "packages"), 0o000);
+    try {
+      assert.equal(await modeOf(root), "unknown (unreadable) .");
+    } finally {
+      await chmod(join(root, "packages"), 0o755);
+    }
+  });
+});
+
+test("an unreadable folder outside the workspace root changes nothing, although a pattern names it", async (t) => {
+  if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
+  const files = {
+    "root/package.json": { workspaces: ["../beside", "linked/*"] },
+    "beside/package.json": {},
+    "elsewhere/x/package.json": {},
+  };
+  await inProject(files, async (top) => {
+    await symlink("../elsewhere", join(top, "root/linked"));
+    const paths = [join(top, "beside"), join(top, "elsewhere/x")];
+    for (const path of paths) await chmod(path, 0o000);
+    try {
+      assert.equal(await modeOf(top, "root"), "not-managed (no-record) root");
+    } finally {
+      for (const path of paths) await chmod(path, 0o755);
+    }
+  });
+});
+
 test("an unreadable file, and an unreadable folder that is excluded or that no pattern reaches, change nothing", async (t) => {
-  if (process.getuid?.() === 0) return t.skip("root reads every folder");
+  if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
   const files = {
     ...WORKSPACE,
     "package.json": { workspaces: ["packages/*", "!packages/b"] },

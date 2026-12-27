@@ -29,8 +29,8 @@ function recordsInstalledTooling(state) {
   return (
     state.integrations.length > 0 ||
     state.managedFiles.length > 0 ||
-    // `--init` records the base skill in a project it does not make managed.
-    state.aiArtifacts.some(({ path }) => path !== BASE_SKILL_PATH)
+    // `--init` records the base skill in a project it does not make managed, on Windows with backslashes.
+    state.aiArtifacts.some(({ path }) => path.replaceAll("\\", "/") !== BASE_SKILL_PATH)
   );
 }
 

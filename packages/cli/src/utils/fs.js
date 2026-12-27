@@ -191,7 +191,8 @@ export async function writeAtomicText(path, text, mode) {
   await mkdir(dirname(absolute), { recursive: true });
   const temporary = `${absolute}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, text, { flag: "wx" });
+    // The mode here keeps the text private from the start. The umask can clear bits, so chmod sets all.
+    await writeFile(temporary, text, { flag: "wx", mode });
     if (mode !== undefined) await chmod(temporary, mode);
     await rename(temporary, absolute);
   } catch (error) {

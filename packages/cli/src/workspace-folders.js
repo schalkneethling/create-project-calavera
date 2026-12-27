@@ -100,8 +100,22 @@ async function workspaceMembers(directory, patterns, created) {
 }
 
 /**
+ * The patterns that a pattern with alternatives in braces stands for, so that each one can be split at
+ * its slashes.
+ *
+ * @param {string} pattern
+ * @returns {string[]}
+ */
+function expandBraces(pattern) {
+  const [braces, list] = pattern.match(/\{([^{}]*,[^{}]*)\}/) ?? [];
+  if (braces === undefined || list === undefined) return [pattern];
+  return list.split(",").flatMap((option) => expandBraces(pattern.replace(braces, () => option)));
+}
+
+/**
  * An error for each folder that the patterns match, or that lies on the way to a match, and that this
- * process may not read. `glob` skips such a folder without an error, so a member in it goes unseen.
+ * process may not read. `glob` skips such a folder without an error, so a member in it goes unseen. A
+ * folder that cannot belong to the project of the workspace root `directory` is left out.
  *
  * @param {string} directory
  * @param {string[]} patterns
@@ -109,7 +123,7 @@ async function workspaceMembers(directory, patterns, created) {
  */
 async function unreadableFolderErrors(directory, patterns) {
   const { included, excluded } = folderGlobs(patterns);
-  const steps = included.flatMap((pattern) => {
+  const steps = included.flatMap(expandBraces).flatMap((pattern) => {
     const segments = pattern.split("/");
     return segments.map((_, index) => segments.slice(0, index + 1).join("/"));
   });
@@ -119,7 +133,8 @@ async function unreadableFolderErrors(directory, patterns) {
   for await (const entry of glob([...new Set(steps)], options)) {
     if (!entry.isDirectory()) continue;
     const path = join(entry.parentPath, entry.name);
-    await access(path, constants.R_OK | constants.X_OK).catch((cause) => {
+    await access(path, constants.R_OK | constants.X_OK).catch(async (cause) => {
+      if ((await outsidePathReason(directory, path)) !== undefined) return;
       const message = `Calavera cannot tell which folders belong to this workspace, because ${path} cannot be read: ${cause.message}`;
       errors.set(path, new Error(message, { cause }));
     });
@@ -203,6 +218,22 @@ async function memberPatterns(directory) {
 }
 
 /**
+ * Why the path of `member`, which the workspace root `root` lists, leads out of its project, or
+ * undefined when it does not. This needs no permission for `member` itself.
+ *
+ * @param {string} root
+ * @param {string} member
+ * @returns {Promise<string | undefined>}
+ */
+async function outsidePathReason(root, member) {
+  if (!isPathBelow(root, member)) return "it is not below the workspace root that lists it";
+  const link = await firstLinkedFolder([relative(root, member)], root);
+  if (link !== null) {
+    return `the symbolic link ${relative(root, link).split(sep).join("/")} leads to it`;
+  }
+}
+
+/**
  * Why `member`, which the workspace root `root` lists, is not part of its project, or undefined when
  * it is.
  *
@@ -211,11 +242,8 @@ async function memberPatterns(directory) {
  * @returns {Promise<string | undefined>}
  */
 async function outsideReason(root, member) {
-  if (!isPathBelow(root, member)) return "it is not below the workspace root that lists it";
-  const link = await firstLinkedFolder([relative(root, member)], root);
-  if (link !== null) {
-    return `the symbolic link ${relative(root, link).split(sep).join("/")} leads to it`;
-  }
+  const reason = await outsidePathReason(root, member);
+  if (reason !== undefined) return reason;
   return findRepositoryRoot(member) === findRepositoryRoot(root)
     ? undefined
     : "it belongs to another Git repository, such as a submodule";

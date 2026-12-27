@@ -120,21 +120,25 @@ test("a temporary file that a killed run left does not stop a later run with the
 });
 
 for (const linked of [false, true]) {
-  test(`a file${linked ? " behind a link" : ""} keeps its permissions`, async () => {
+  test(`a file${linked ? " behind a link" : ""} keeps its permissions`, async (t) => {
+    if (process.platform === "win32") return t.skip("Windows has no such permissions");
     await inFolder(async (folder) => {
       const file = join(folder, "file");
       await writeFile(file, "old");
-      await chmod(file, 0o600);
+      // Private, and with a bit that the usual umask would clear.
+      await chmod(file, 0o620);
       if (linked) await symlink("file", join(folder, "link"));
       await replaceText(linked ? join(folder, "link") : file, "new");
       assert.equal(await readFile(file, "utf8"), "new");
-      assert.equal((await lstat(file)).mode & 0o777, 0o600);
+      assert.equal((await lstat(file)).mode & 0o777, 0o620);
     });
   });
 }
 
 test("a file that is read-only stops the write, as a plain write does", async (t) => {
-  if (process.getuid?.() === 0) return t.skip("root writes every file");
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    return t.skip("needs POSIX permissions");
+  }
   await inFolder(async (folder) => {
     const path = join(folder, "state.json");
     await writeFile(path, "old");
