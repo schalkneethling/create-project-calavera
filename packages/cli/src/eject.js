@@ -2081,7 +2081,14 @@ export async function checkedRecipePath(root, config, { folders, readRecipe }) {
   const entry = await readTextEntry(root, absolute).catch((error) => {
     throw refuse(`cannot be read (${codeOf(error)})`, error);
   });
-  if (entry === undefined) throw refuse("does not name a file");
+  if (entry === undefined) {
+    // For a link that leads nowhere or back to itself, the error of the system says which.
+    const cause = await stat(absolute).then(
+      () => undefined,
+      (error) => error,
+    );
+    throw refuse("does not name a file", cause);
+  }
   let recipe;
   try {
     recipe = await readRecipe(absolute);

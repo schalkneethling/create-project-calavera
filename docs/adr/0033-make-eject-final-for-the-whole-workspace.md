@@ -25,7 +25,7 @@ The code has gaps that are harmless or rare today and become dangerous with this
 | `.gitignore` is read as UTF-8 without a check, so a byte in another encoding is replaced when the block is removed | The person's own line changes; this happens today too                      |
 | A workspace pattern such as `../shared`, or one that names a linked folder, finds a folder outside the workspace   | Files outside the repository are deleted                                   |
 
-The rows about `--config`, the folder at the state's path, the encoding, and the patterns were confirmed by running the code on 2026-12-24. The first is a defect in the current code, not only a later danger: approving the list of `eject --config .` interactively deletes the project folder. The published 7.2.0 has it too. [#1612](https://github.com/schalkneethling/create-project-calavera/issues/1612) fixes it for 7.2.1 on the branch `release/7.2`, and Decision 3 brings the wider check to `main` in the same commit that lets `--yes` remove everything.
+The rows about `--config`, the folder at the state's path, the encoding, and the patterns were confirmed by running the code on 2026-12-24. The first is a defect in the current code, not only a later danger: approving the list of `eject --config .` interactively deletes the project folder. The published versions 7.0.0 to 7.2.0 have it too ([#1612](https://github.com/schalkneethling/create-project-calavera/issues/1612)). Decision 3 fixes it in 8.0.0, in the same change that lets `--yes` remove everything. There is no separate 7.2.x release for it (owner decision, 2026-12-27).
 
 ## Decision
 

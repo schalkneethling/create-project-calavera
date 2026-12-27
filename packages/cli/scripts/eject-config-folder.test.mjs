@@ -177,6 +177,24 @@ for (const [label, target] of /** @type {[string, string][]} */ ([
   });
 }
 
+test("the refusal keeps the file system's error as its cause", async () => {
+  await inProject(async () => {
+    await symlink("linked", "linked");
+    await symlink("missing", "broken");
+    for (const [config, code] of [
+      ["linked", "ELOOP"],
+      ["broken", "ENOENT"],
+    ]) {
+      const { error } = await eject(["--dry-run", "--config", /** @type {string} */ (config)]);
+      assert.equal(/** @type {NodeJS.ErrnoException} */ (error?.cause)?.code, code);
+    }
+    // A folder is no error of the file system.
+    const { error } = await eject(["--dry-run", "--config", "src"]);
+    assert.ok(error);
+    assert.equal(error.cause, undefined);
+  });
+});
+
 // `resolve` drops a trailing slash as text, but the system finds no file there.
 for (const path of ["calavera.config.json", "recipes/tooling.json"]) {
   for (const ending of ["/", "/."]) {

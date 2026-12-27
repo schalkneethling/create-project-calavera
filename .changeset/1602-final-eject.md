@@ -12,7 +12,7 @@ The skills, subagents, and hooks you installed stay, edited or not, with their w
 
 When `eject` cannot read all of an item, it leaves that item, removes the rest, and exits with status 1. Make the item readable and run `eject` again.
 
-`eject --config` accepts only a Calavera recipe in the current folder. Before, a mistyped path could put another file, or the whole project folder, on the list.
+`eject --config` no longer deletes a folder. In 7.0.0 to 7.2.0, approving the list of `eject --config .` in a terminal deleted the whole project folder, `.git` included. Now `--config` accepts only a Calavera recipe in the current folder. For any other path, `eject` stops before it changes anything, and names the path and the fix (#1612).
 
 If a script reads `eject --json`, change it as follows:
 
