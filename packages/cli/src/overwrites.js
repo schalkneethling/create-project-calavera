@@ -284,12 +284,6 @@ export function scriptOverwrite({ script, value, calaveraValue }) {
 const isOverwrite = (item) => OVERWRITE_KINDS.includes(item.kind);
 
 /**
- * @param {Overwrite | PlannedRemoval} item
- * @returns {item is PlannedRemoval}
- */
-const isRemoval = (item) => !isOverwrite(item);
-
-/**
  * What apply would do to `items`, for a stop that names them.
  *
  * @param {{ kind: string }[]} items
@@ -469,7 +463,7 @@ export function overwriteRefusal(refusal, commands) {
  * @param {boolean} input.assumeYes
  * @param {boolean} input.needsDryRun Whether only a dry run can approve, as in MCP, where
  *   `assumeYes` does not come from the person.
- * @param {((overwrites: Overwrite[], removals: PlannedRemoval[]) => Promise<boolean>) | undefined} input.ask
+ * @param {((overwrites: Overwrite[]) => Promise<boolean>) | undefined} input.ask
  * @param {() => string[]} input.written What this run has written so far, for a stop part way.
  */
 export function createOverwriteGate({
@@ -541,7 +535,7 @@ export function createOverwriteGate({
             `Calavera stopped before writing anything, because this run cannot ask whether to ${verb}: ${names}. Run ${dryRun}, review what it lists, and then run ${force ? commands.forceApply : commands.plainApply}, or add --yes to ${verb} them without a review.`,
           );
         }
-        if (!(await ask(found.filter(isOverwrite), found.filter(isRemoval)))) {
+        if (!(await ask(found.filter(isOverwrite)))) {
           throw new OverwritesDeclined(
             `You chose not to ${verb} ${verb === "replace" ? "your versions" : "the listed items"}, so Calavera stopped before writing anything. Nothing was changed.`,
           );

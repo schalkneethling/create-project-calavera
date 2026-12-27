@@ -1,6 +1,7 @@
 // The parts of the cleanup of ADR-0035 (#1604) that need no apply: what the person approves, what a dry
 // run shows, and what the cleanup does with a list that one real run does not produce.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtempDisposable, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,8 +12,10 @@ import {
   AFTER_INSTALL,
   cleanUpFootprint,
   footprintNotes,
+  isUnfinished,
   listedRemovals,
   plannedRemovals,
+  recordWrite,
   removeCalaveraFolder,
 } from "../src/footprint-cleanup.js";
 
@@ -99,25 +102,26 @@ test("the notes name what stays and what cannot be parsed, but no record, which 
   );
 });
 
+/** @param {string} root */
+async function realPlan(root) {
+  const [plan] = await planEject([root], {
+    words: AFTER_INSTALL,
+    sources: {
+      mcpLaunchCommands: [],
+      guidanceTexts: () => assert.fail("no file here has guidance"),
+      loadFormatter: () => assert.fail("no file here is formatted"),
+    },
+  });
+  return plan;
+}
+
 /** @param {string} root @param {{ approved?: any[], cache?: boolean, list?: () => Promise<any> }} [input] */
 const cleanUp = (root, { approved = [], cache = false, list } = {}) =>
   cleanUpFootprint(root, {
     approved,
     writes: { texts: new Map(), packages: new Map(), cache },
     dryRunCommand: "the dry run",
-    list:
-      list ??
-      (async () => {
-        const [plan] = await planEject([root], {
-          words: AFTER_INSTALL,
-          sources: {
-            mcpLaunchCommands: [],
-            guidanceTexts: () => assert.fail("no file here has guidance"),
-            loadFormatter: () => assert.fail("no file here is formatted"),
-          },
-        });
-        return plan;
-      }),
+    list: list ?? (() => realPlan(root)),
   });
 
 for (const [cache, expected] of /** @type {const} */ ([
@@ -182,5 +186,101 @@ test(".calavera/ goes when it is empty, and stays without a word while another c
     assert.match(own?.reason ?? "", /Delete \.calavera yourself\./);
     await writeFile(".calavera/mine.txt", "mine\n");
     assert.equal(await removeCalaveraFolder(), undefined);
+  });
+});
+
+test("one item that stayed is enough for an unfinished cleanup", () => {
+  assert.equal(isUnfinished([{ outcome: "removed" }, { outcome: "kept" }]), true);
+  assert.equal(isUnfinished([{ outcome: "failed" }]), true);
+  assert.equal(isUnfinished([{ outcome: "removed" }]), false);
+  assert.equal(isUnfinished([]), false);
+});
+
+test("a write counts as over unseen text until the run writes the file without that text", () => {
+  const path = ".coderabbit.yaml";
+  /** @param {string} text */
+  const seen = (text) =>
+    JSON.stringify([["file"], createHash("sha256").update(text).digest("hex")]);
+  const listed = [
+    item({ kind: "recipe", path: "calavera.config.json", seen: seen("mine") }),
+    item({ kind: "coderabbit-config", path, seen: seen("approved") }),
+  ];
+  /** @param {{ text: string, original?: string }[]} writes @param {EjectItem[]} [items] */
+  const afterWrites = (writes, items = listed) => {
+    const texts = new Map();
+    for (const write of writes) recordWrite(texts, items, { path, ...write });
+    return texts.get(path);
+  };
+  const second = { text: "two", original: "one" };
+  assert.deepEqual(afterWrites([{ text: "one" }, second]), {
+    text: "two",
+    original: undefined,
+    overUnseenText: false,
+  });
+  assert.deepEqual(afterWrites([{ text: "one", original: "approved" }, second]), {
+    text: "two",
+    original: "approved",
+    overUnseenText: false,
+  });
+  assert.equal(afterWrites([{ text: "one", original: "mine" }, second]).overUnseenText, true);
+  assert.equal(afterWrites([{ text: "one" }, { ...second, original: "x" }]).overUnseenText, true);
+  assert.equal(
+    afterWrites([{ text: "one", original: "mine" }, { text: "two" }]).overUnseenText,
+    false,
+  );
+  const unreadable = [{ ...listed[1], unreadable: "Calavera cannot read it." }];
+  assert.equal(
+    afterWrites([{ text: "one", original: "approved" }], /** @type {EjectItem[]} */ (unreadable))
+      .overUnseenText,
+    true,
+  );
+});
+
+test("a record that the list keeps is kept with its own reason, and a file that cannot be read too", async () => {
+  await inFolder(async (root) => {
+    await writeFile(STATE, '{ "managed": false }\n');
+    await writeFile("calavera.config.json", "{}\n");
+    const records = [".calavera/artifacts.lock.json", "calavera.config.json", STATE];
+    const { removals } = await cleanUp(root, {
+      list: async () => ({
+        root,
+        items: [item({ kind: "cache", path: CACHE, unreadable: "Calavera cannot read it." })],
+        reported: [
+          { path: "AGENTS.md", reason: "Another reason." },
+          ...records.slice(0, 2).map((path) => ({ path, reason: `Kept: ${path}` })),
+        ],
+        keptRecords: records,
+        kept: [],
+        problems: [],
+      }),
+    });
+    assert.deepEqual(
+      removals.map(({ kind, path, outcome, reason }) => [kind, path, outcome, reason]),
+      [
+        ["lock", records[0], "kept", `Kept: ${records[0]}`],
+        ["recipe", records[1], "kept", `Kept: ${records[1]}`],
+        ["state", STATE, "kept", "It changed while apply was working, so apply kept it."],
+        ["cache", CACHE, "kept", "Calavera cannot read it."],
+      ],
+    );
+  });
+});
+
+test("a file that a command writes to .calavera/tmp/ during the cleanup does not keep it", async () => {
+  await inFolder(async (root) => {
+    await writeFile(STATE, '{ "managed": false }\n');
+    await mkdir(".calavera/tmp");
+    await writeFile(".calavera/tmp/one", "one\n");
+    const { removals } = await cleanUp(root, {
+      list: async () => {
+        const plan = await realPlan(root);
+        await writeFile(".calavera/tmp/two", "two\n");
+        return { ...plan, items: plan?.items.filter(({ kind }) => kind !== "state") };
+      },
+    });
+    assert.deepEqual(
+      removals.map(({ path, outcome }) => [path, outcome]),
+      [[".calavera/tmp", "removed"]],
+    );
   });
 });

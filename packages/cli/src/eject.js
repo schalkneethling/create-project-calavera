@@ -2550,9 +2550,8 @@ async function removeItem(root, item, words) {
   }
   const target = resolve(root, item.path);
   if (item.action === "edit") {
-    // The text to write was made with the list, and the steps before this one can take a while. A line
-    // saved in the meantime would be lost, and a file deleted in the meantime would come back.
-    if ((await entryKind(target)) === undefined) return;
+    // The text to write was made with the list, and the steps before this one can take a while, so a
+    // line saved in the meantime would be lost.
     if ((await changedItems({ root, items: [item] })).length > 0) {
       throw new Error(`${item.path} changed after ${words.command} listed it.`);
     }

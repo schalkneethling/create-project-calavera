@@ -979,13 +979,43 @@ for (const [name, files, path, edited, reason, options] of UNLISTED) {
   });
 }
 
+test("a .gitignore with nothing but Calavera's lines is listed as going whole, and goes", async () => {
+  let ignored = "";
+  await inProject({}, async () => {
+    await apply(SKILL, { managed: true });
+    ignored = await readFile(".gitignore", "utf8");
+  });
+  await inProject({ ".gitignore": ignored.replace("cache/", "old-cache/") }, async () => {
+    await assertStops(() => dryRun(SKILL), [/./]);
+  });
+  await inProject({ ".gitignore": ignored }, async () => {
+    const planned = await dryRun(SKILL);
+    const item = planned.removals?.find(({ path }) => path === ".gitignore");
+    assert.match(item?.note ?? "", /so apply deletes it/);
+    assert.deepEqual(withOutcome(await apply(planned.recipe), "kept"), []);
+    assert.equal(await exists(".gitignore"), false);
+  });
+});
+
 test("a shared file that has lost Calavera's text before the cleanup counts as removed", async (t) => {
-  await inProject(BOOTSTRAPPED, async () => {
-    beforeCleanup(t, () => writeFile("AGENTS.md", "# Mine\n"));
+  const mine = {
+    "AGENTS.md": "# Mine\n",
+    ".mcp.json": json({ mcpServers: { other: { command: "other" } } }),
+    ".gitignore": "mine\n",
+    ".vite-hooks/pre-push": "mine\n",
+  };
+  const markers = "# calavera:old:start\nmine\n# calavera:old:end\n";
+  const files = { ...BOOTSTRAPPED, ".gitignore": markers, ".vite-hooks/pre-push": markers };
+  await inProject(files, async () => {
+    beforeCleanup(t, async () => {
+      for (const [path, contents] of Object.entries(mine)) await writeFile(path, contents);
+    });
     const result = await apply(PLAIN);
-    assert.ok(withOutcome(result, "removed").includes("AGENTS.md"));
     assert.deepEqual(withOutcome(result, "kept"), []);
-    assert.equal(await readFile("AGENTS.md", "utf8"), "# Mine\n");
+    for (const [path, contents] of Object.entries(mine)) {
+      assert.ok(withOutcome(result, "removed").includes(path), path);
+      assert.equal(await readFile(path, "utf8"), contents);
+    }
   });
 });
 
@@ -1081,6 +1111,7 @@ test("a line saved to .gitignore while the cleanup removes other files is not lo
     });
     const result = await apply(SKILL);
     assert.deepEqual(withOutcome(result, "failed"), [".gitignore"]);
+    assert.equal(reasonFor(result, ".gitignore"), ".gitignore changed after apply listed it.");
     assert.match(await readFile(".gitignore", "utf8"), /^mine\n[^]*late\n$/);
     assert.ok(withOutcome(result, "kept").includes(STATE));
   });

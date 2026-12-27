@@ -4115,7 +4115,7 @@ async function applyRecipeHere(
     assumeYes: applyOptions.assumeYes,
     needsDryRun: applyOptions.overwritesNeedDryRun === true,
     ask: interactive
-      ? (found) => askAboutLosses(found, listedRemovals(footprint?.items() ?? []))
+      ? (overwrites) => askAboutLosses(overwrites, listedRemovals(footprint?.items() ?? []))
       : undefined,
     written: () => [
       ...(footprint?.isModeRecorded() ? [STATE_FILE] : []),
