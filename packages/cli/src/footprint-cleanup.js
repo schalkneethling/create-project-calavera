@@ -8,9 +8,9 @@ import { basename, dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import { REMOVAL_KINDS } from "./apply-plan.js";
-import { LOCK_PATH, STATE_PATH, TRANSACTION_LOCK_PATH } from "./artifact-lifecycle.js";
+import { CACHE_ROOT, LOCK_PATH, STATE_PATH, TRANSACTION_LOCK_PATH } from "./artifact-lifecycle.js";
 import { changedItems, removeItems, visibleItem } from "./eject.js";
-import { holdsText, identityIn } from "./eject-location.js";
+import { entryKind, holdsText, identityIn } from "./eject-location.js";
 import { removedMarkerLines } from "./eject-markers.js";
 import { packageCopyHash } from "./package-copies.js";
 import { findProjectMode } from "./project-mode.js";
@@ -31,9 +31,15 @@ import { canonicalJSON, digest } from "./utils/digest.js";
  *   What the cleanup did with an item. `kept` and `failed` have a reason, and leave the cleanup
  *   unfinished.
  *
+ * @typedef {object} RunText
+ * @property {string} text The whole text the run wrote, also for a file that is the person's as well.
+ * @property {string} [original] The text the file had before the run first wrote it, when it was there
+ *   and the run merged its own text into it.
+ * @property {boolean} overUnseenText Whether that text, or the one before a later write, was neither the
+ *   run's own nor what the list showed. Then the file holds something the person did not approve.
+ *
  * @typedef {object} RunWrites What this run wrote into the footprint.
- * @property {Map<string, string>} texts The text of each file, by its path in the project. For a file
- *   that is also the person's, it is the whole text.
+ * @property {Map<string, RunText>} texts Each file, by its path in the project.
  * @property {Map<string, string>} packages The hash of each package folder, by its path.
  * @property {boolean} cache Whether the run could write the package cache.
  */
@@ -53,6 +59,8 @@ export const AFTER_INSTALL = {
 };
 
 const CALAVERA_ROOT = dirname(STATE_PATH);
+/** The kinds whose file is also the person's. @type {ReadonlySet<import("./eject.js").EjectItemKind>} */
+const SHARED_KINDS = new Set(["gitignore", "hook-script", "guidance-section", "mcp-entry"]);
 const CHANGED = "It changed while apply was working, so apply kept it.";
 const APPEARED = "It appeared while apply was working, so apply kept it.";
 
@@ -167,11 +175,69 @@ async function holdsWhatRunWrote(root, item, writes) {
       (await packageCopyHash(resolve(root, item.path))) === hash
     );
   }
-  const text = writes.texts.get(item.path);
-  if (text === undefined) return false;
+  const written = writes.texts.get(item.path);
+  if (written === undefined) return false;
+  const { text, overUnseenText } = written;
+  // Only Calavera's lines go from these two, so what else the run found in them does not matter.
   return item.kind === "gitignore" || item.kind === "hook-script"
     ? isDeepStrictEqual(item.removedLines, removedMarkerLines(item.path, text, AFTER_INSTALL))
-    : holdsText(item.seen, text);
+    : !overUnseenText && holdsText(item.seen, text);
+}
+
+/**
+ * Records a file that the run wrote.
+ *
+ * @param {Map<string, RunText>} texts
+ * @param {EjectItem[]} listed The items of the list from before the first write.
+ * @param {{ path: string, text: string, original?: string }} write
+ */
+export function recordWrite(texts, listed, { path, text, original }) {
+  const before = texts.get(path);
+  const item = listed.find((candidate) => candidate.path === path);
+  const isKnown =
+    original === undefined ||
+    original === before?.text ||
+    (item !== undefined && item.unreadable === undefined && holdsText(item.seen, original));
+  texts.set(path, {
+    text,
+    original: before === undefined ? original : before.original,
+    overUnseenText: !isKnown || (before?.overUnseenText === true && original !== undefined),
+  });
+}
+
+/**
+ * The item as the cleanup removes it. A blank `.gitignore` that was there before the run was not on the
+ * list, because it held nothing of Calavera's, so it gets its text back and is not deleted.
+ *
+ * @param {EjectItem} item
+ * @param {boolean} isApproved
+ * @param {RunWrites} writes
+ * @returns {EjectItem}
+ */
+function withoutUnlistedDeletion(item, isApproved, writes) {
+  const original = writes.texts.get(item.path)?.original;
+  return item.kind === "gitignore" &&
+    item.action === "delete" &&
+    !isApproved &&
+    original !== undefined
+    ? { ...item, action: "edit", contents: original }
+    : item;
+}
+
+/**
+ * Why an approved item that the last list does not name is still there, or undefined when it is gone.
+ * From a file the person shares with Calavera, Calavera's text can go while the file stays.
+ *
+ * @param {string} root
+ * @param {PlannedRemoval} item
+ * @param {EjectPlan} plan
+ */
+async function reasonStillThere(root, { kind, path }, plan) {
+  const noted = footprintNotes(plan).find((note) => note.path === path);
+  if (noted !== undefined) return noted.reason;
+  if (SHARED_KINDS.has(kind)) return undefined;
+  const found = await entryKind(resolve(root, path)).catch(() => "other");
+  return found === undefined ? undefined : CHANGED;
 }
 
 /**
@@ -206,18 +272,37 @@ function keptRecords({ keptRecords: paths, reported }) {
  */
 export async function cleanUpFootprint(root, { list, approved, writes, dryRunCommand }) {
   /**
-   * Nothing is removed, and the state stands for what the run wrote.
+   * Nothing is removed. Without a list there is no kind for what the run wrote, so the state, which is
+   * always there, names it.
    *
    * @param {string} reason
    * @returns {{ removals: FootprintRemoval[], notes: FootprintNote[] }}
    */
-  const keepAll = (reason) => ({
-    removals: [
-      ...approved.filter(({ kind }) => kind !== "state"),
-      { kind: /** @type {const} */ ("state"), path: STATE_PATH },
-    ].map(({ kind, path }) => ({ kind, path, outcome: "kept", reason })),
-    notes: [],
-  });
+  const keepAll = (reason) => {
+    const others = approved.filter(({ kind }) => kind !== "state");
+    const named = new Set([STATE_PATH, ...others.map(({ path }) => path)]);
+    const written = [
+      ...writes.texts.keys(),
+      ...writes.packages.keys(),
+      ...(writes.cache ? [CACHE_ROOT] : []),
+    ].filter((path) => !named.has(path));
+    const also =
+      written.length > 0
+        ? ` What Calavera wrote in this run stays too: ${written.join(", ")}.`
+        : "";
+    return {
+      removals: [
+        ...others.map(({ kind, path }) => ({
+          kind,
+          path,
+          outcome: /** @type {const} */ ("kept"),
+          reason,
+        })),
+        { kind: "state", path: STATE_PATH, outcome: "kept", reason: `${reason}${also}` },
+      ],
+      notes: [],
+    };
+  };
 
   try {
     // ADR-0035, Decision 2: a `git pull` during a long install can bring in a managed folder.
@@ -255,7 +340,7 @@ async function removeApproved(root, plan, { approved, writes }) {
       approvedDigest === removalDigest(item) ||
       (await holdsWhatRunWrote(root, item, writes))
     ) {
-      going.push(item);
+      going.push(withoutUnlistedDeletion(item, approvedDigest !== undefined, writes));
     } else {
       const known =
         approvedDigest !== undefined ||
@@ -267,9 +352,9 @@ async function removeApproved(root, plan, { approved, writes }) {
 
   const listed = new Set([...plan.items, ...kept].map(({ path }) => path));
   const gone = approved.filter(({ path }) => !listed.has(path));
-  for (const { kind, path } of gone) {
-    const report = plan.reported.find((candidate) => candidate.path === path);
-    if (report !== undefined) kept.push({ kind, path, reason: report.reason });
+  for (const item of gone) {
+    const reason = await reasonStillThere(root, item, plan);
+    if (reason !== undefined) kept.push({ kind: item.kind, path: item.path, reason });
   }
 
   // The list ran the project's formatter, which takes time, and the removal compares nothing itself.

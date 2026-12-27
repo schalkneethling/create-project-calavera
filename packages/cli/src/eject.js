@@ -2036,9 +2036,7 @@ async function listTransientFolder(root, own, { items, reported }, { command }) 
 export function assertEjectConfig(config) {
   // A file system that ignores case finds the file under any of these names.
   if (basename(config).toLowerCase() === "package.json") {
-    throw new Error(
-      `eject stopped before removing anything, because the recipe path ${config} names a package.json, which eject never changes. Pass the path of the Calavera recipe, or leave --config out to use ${CONFIG_FILE}.`,
-    );
+    throw new RecipePathRefusal(config, "names a package.json, which eject never changes");
   }
 }
 
@@ -2552,6 +2550,12 @@ async function removeItem(root, item, words) {
   }
   const target = resolve(root, item.path);
   if (item.action === "edit") {
+    // The text to write was made with the list, and the steps before this one can take a while. A line
+    // saved in the meantime would be lost, and a file deleted in the meantime would come back.
+    if ((await entryKind(target)) === undefined) return;
+    if ((await changedItems({ root, items: [item] })).length > 0) {
+      throw new Error(`${item.path} changed after ${words.command} listed it.`);
+    }
     await writeFile(target, /** @type {string} */ (item.contents));
   } else if (item.kind === "empty-folder") {
     await rmdir(target);

@@ -856,7 +856,10 @@ async function holdsMoreThanTransactionLock(folder) {
   return (await readdir(folder)).some((name) => name !== lockName);
 }
 
-/** @typedef {(path: string, text: string) => void} WroteText Receives a file a command wrote. */
+/**
+ * @typedef {(path: string, text: string, original?: string) => void} WroteText Receives a file a
+ *   command wrote. `original` is the text it merged its own into, when the file was there.
+ */
 
 /**
  * A package copy a command writes (ADR-0029). `hash` covers the whole copy as written (Decision 6),
@@ -2493,8 +2496,9 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
       await commitArtifactTransaction(stagingRoot, operations);
       commitStarted = false;
       plan.wrote?.(LOCK_PATH, lockText);
-      if (applied.codeRabbitText !== undefined) {
-        plan.wrote?.(CODE_RABBIT_CONFIG_PATH, applied.codeRabbitText);
+      if (applied.codeRabbitWrite !== undefined) {
+        const { text, original } = applied.codeRabbitWrite;
+        plan.wrote?.(CODE_RABBIT_CONFIG_PATH, text, original);
       }
       // ADR-0024, Decision 4: apply deletes its plan here, so no later step can fail between the
       // commit and the deletion. It reports a plan it cannot delete instead of throwing.

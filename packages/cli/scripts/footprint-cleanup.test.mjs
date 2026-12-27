@@ -50,13 +50,18 @@ const CONFIG = ".editorconfig";
 const guidance = await agentBootstrapTexts(projectFormatterLoader(tmpdir()));
 const MCP = json({ mcpServers: { calavera: guidance.mcpLaunchCommands[0] } });
 
-/** The registry fills its cache, as the real one does, so an install has a cache to clean up. */
-const registry = () => {
+/**
+ * The registry fills its cache, as the real one does, so an install has a cache to clean up.
+ *
+ * @param {() => Promise<unknown>} [duringDownload]
+ */
+const registry = (duringDownload) => {
   const stub = stubRegistry(new Map([GOAL, HOOK, GUARD, BASE].map((id) => [id, "0.1.0"])));
   return {
     ...stub,
     resolve: async (/** @type {Parameters<typeof stub.resolve>[0]} */ request) => {
       await put(join(request.cache, "index"), request.id);
+      await duringDownload?.();
       return stub.resolve(request);
     },
   };
@@ -125,8 +130,8 @@ const BOOTSTRAPPED_REMOVALS = [
   ["recipe", RECIPE],
 ];
 
-/** @param {any} recipe @param {Record<string, unknown>} [options] */
-const apply = (recipe, options = {}) =>
+/** @param {any} recipe @param {Record<string, unknown>} [options] @param {() => Promise<unknown>} [duringDownload] */
+const apply = (recipe, options = {}, duringDownload = undefined) =>
   applyRecipeObject(
     recipe,
     {
@@ -138,7 +143,7 @@ const apply = (recipe, options = {}) =>
       config: RECIPE,
       ...options,
     },
-    registry(),
+    registry(duringDownload),
   );
 /** @param {any} recipe @param {Record<string, unknown>} [options] */
 const dryRun = (recipe, options = {}) => apply(recipe, { dryRun: true, ...options });
@@ -222,6 +227,20 @@ function beforeCleanup(t, edit) {
     await edit();
   });
 }
+
+const CODE_RABBIT = ".coderabbit.yaml";
+/** Calavera's own `.coderabbit.yaml`, as a run writes it. */
+const codeRabbitConfig = await (async () => {
+  let config = "";
+  await inProject({}, async () => {
+    await apply(SKILL, { managed: true });
+    config = await readFile(CODE_RABBIT, "utf8");
+  });
+  return config;
+})();
+/** The same file without one filter, so a run adds that filter to it. */
+const EARLIER_CODE_RABBIT = codeRabbitConfig.replace(/^ *- .*\n/m, "");
+assert.notEqual(EARLIER_CODE_RABBIT, codeRabbitConfig);
 
 test("a run that is not managed leaves the project that a managed run and eject leave, and nothing of Calavera's", async () => {
   /** @type {Record<string, string>[]} */
@@ -861,3 +880,292 @@ for (const [name, target, left] of /** @type {const} */ ([
     });
   });
 }
+
+test("an edit made while apply downloads stays, although the run then writes to the same file", async () => {
+  await inProject({ [CODE_RABBIT]: EARLIER_CODE_RABBIT }, async () => {
+    const result = await apply(SKILL);
+    assert.ok(withOutcome(result, "removed").includes(CODE_RABBIT));
+  });
+  for (const [before, during] of /** @type {const} */ ([
+    [EARLIER_CODE_RABBIT, `${EARLIER_CODE_RABBIT}tone_instructions: mine\n`],
+    [undefined, `${EARLIER_CODE_RABBIT}tone_instructions: mine\n`],
+  ])) {
+    await inProject(before === undefined ? {} : { [CODE_RABBIT]: before }, async () => {
+      const result = await apply(SKILL, {}, () => writeFile(CODE_RABBIT, during));
+      assert.match(reasonFor(result, CODE_RABBIT) ?? "", /changed while apply was working/);
+      assert.match(await readFile(CODE_RABBIT, "utf8"), /tone_instructions: mine/);
+      assert.ok(withOutcome(result, "kept").includes(STATE));
+    });
+  }
+});
+
+/** @param {string} path @param {string} from @param {string} to */
+const replaceIn = async (path, from, to) => {
+  const before = await readFile(path, "utf8");
+  assert.ok(before.includes(from), `${path} holds ${from}`);
+  await writeFile(path, before.replace(from, to));
+};
+
+for (const [path, edit] of /** @type {[string, () => Promise<unknown>][]} */ ([
+  [CODE_RABBIT, () => fsPromises.appendFile(CODE_RABBIT, "tone_instructions: mine\n")],
+  [LOCK, () => fsPromises.appendFile(LOCK, "\n")],
+  [".gitignore", () => replaceIn(".gitignore", ".calavera/cache/", ".calavera/cache/\nmine")],
+])) {
+  test(`${path}, which the run wrote, is kept when it changed before the cleanup`, async (t) => {
+    await inProject({}, async () => {
+      /** @type {string | undefined} */
+      let edited;
+      beforeCleanup(t, async () => {
+        await edit();
+        edited = await readFile(path, "utf8");
+      });
+      const result = await apply(SKILL);
+      assert.match(reasonFor(result, path) ?? "", /changed while apply was working/);
+      assert.equal(await readFile(path, "utf8"), edited);
+      assert.ok(withOutcome(result, "kept").includes(STATE));
+    });
+  });
+}
+
+/** @type {[string, Record<string, string>, string, string, RegExp, Record<string, unknown>?][]} */
+const UNLISTED = [
+  [
+    "is cut off",
+    { ".mcp.json": MCP },
+    ".mcp.json",
+    MCP.slice(0, -5),
+    /cannot be parsed.*run eject/s,
+  ],
+  [
+    "is no recipe anymore",
+    { "recipes/team.json": json(PLAIN) },
+    "recipes/team.json",
+    '{ "name": "mine" }\n',
+    /does not name a Calavera recipe/,
+    { config: "./recipes/team.json" },
+  ],
+  [
+    "is a file now",
+    { ".calavera/packages/old/1.0.0/package.json": "{}\n" },
+    ".calavera/packages/old/1.0.0",
+    "mine\n",
+    /Calavera does not name it, so apply keeps it/,
+  ],
+  [
+    "has lost Calavera's header",
+    { [CODE_RABBIT]: codeRabbitConfig },
+    CODE_RABBIT,
+    "tone_instructions: mine\n",
+    /./,
+  ],
+];
+for (const [name, files, path, edited, reason, options] of UNLISTED) {
+  test(`an approved item that ${name} (${path}) is kept with the state, and not called removed`, async (t) => {
+    await inProject(files, async () => {
+      beforeCleanup(t, async () => {
+        await rm(path, { recursive: true });
+        await writeFile(path, edited);
+      });
+      const result = await apply(PLAIN, options);
+      assert.match(reasonFor(result, path) ?? "", reason);
+      assert.deepEqual(withOutcome(result, "kept"), [STATE, path].sort());
+      assert.equal(await readFile(path, "utf8"), edited);
+      assert.equal(
+        result.footprintNotes?.some((note) => note.path === path),
+        false,
+        "named once",
+      );
+    });
+  });
+}
+
+test("a shared file that has lost Calavera's text before the cleanup counts as removed", async (t) => {
+  await inProject(BOOTSTRAPPED, async () => {
+    beforeCleanup(t, () => writeFile("AGENTS.md", "# Mine\n"));
+    const result = await apply(PLAIN);
+    assert.ok(withOutcome(result, "removed").includes("AGENTS.md"));
+    assert.deepEqual(withOutcome(result, "kept"), []);
+    assert.equal(await readFile("AGENTS.md", "utf8"), "# Mine\n");
+  });
+});
+
+test("a blank .gitignore that was there before the run stays as it was", async () => {
+  await inProject({ ".gitignore": "\n" }, async () => {
+    const planned = await dryRun(SKILL);
+    assert.deepEqual(planned.removals, []);
+    assert.deepEqual(withOutcome(await apply(planned.recipe), "kept"), []);
+    assert.equal(await readFile(".gitignore", "utf8"), "\n");
+  });
+  await inProject({}, async () => {
+    await apply(SKILL);
+    assert.equal(await exists(".gitignore"), false);
+  });
+});
+
+test("a recipe is found through a link to the project, and a package.json never is one", async () => {
+  await inProject({ "recipes/team.json": json(PLAIN) }, async (root) => {
+    await symlink(root, "../link");
+    const result = await apply(PLAIN, { config: resolve("../link/recipes/team.json") });
+    assert.ok(withOutcome(result, "removed").includes("recipes/team.json"));
+    assert.equal(await exists("recipes/team.json"), false);
+  });
+  const manifest = json({ name: "mine", integrations: [], ai: [] });
+  await inProject({ "package.json": manifest }, async () => {
+    const planned = await dryRun(PLAIN, { config: "package.json" });
+    assert.deepEqual(planned.removals, []);
+    assert.match(
+      planned.footprintNotes?.[0]?.reason ?? "",
+      /package\.json, which eject never changes/,
+    );
+  });
+});
+
+test("a recipe that the run writes goes, also through a link", async () => {
+  const recipe = recipeWith([], ["knip"]);
+  await inProject({ "cfg/x.json": json(PLAIN) }, async () => {
+    await symlink("cfg/x.json", RECIPE);
+    const before = await exists("cfg/x.json");
+    assert.ok(before);
+    const result = await apply(recipe, { recipeEdit: undefined, writeConfig: false });
+    assert.deepEqual(withOutcome(result, "kept"), []);
+  });
+  await inProject({ [RECIPE]: json(PLAIN) }, async () => {
+    const result = await apply(recipe, { writeConfig: true });
+    assert.deepEqual(withOutcome(result, "kept"), []);
+    assert.equal(await exists(RECIPE), false);
+  });
+  await inProject({ "recipes/team.json": json(PLAIN) }, async () => {
+    const path = resolve("recipes/team.json");
+    const result = await apply(recipe, {
+      config: path,
+      recipeEdit: { path, text: json(recipe), added: ["knip"] },
+    });
+    assert.deepEqual(withOutcome(result, "kept"), []);
+    assert.equal(await exists(path), false);
+  });
+  await inProject({ "../team.json": json(recipe) }, async () => {
+    const source = resolve("../team.json");
+    const result = await apply(recipe, {
+      config: source,
+      recipeCopy: { source, bytes: Buffer.from(json(recipe)), unchanged: false },
+    });
+    assert.deepEqual(withOutcome(result, "kept"), []);
+    assert.equal(await exists(RECIPE), false);
+    assert.ok(await exists(source));
+  });
+});
+
+test("when the last list cannot be made, the state's reason names what the run wrote", async (t) => {
+  await inProject({ "AGENTS.md": "# Mine\n" }, async () => {
+    beforeCleanup(t, () => writeFile("AGENTS.md", BROKEN_GUIDANCE));
+    const result = await apply(SKILL);
+    assert.deepEqual(withOutcome(result, "kept"), [STATE]);
+    const reason = reasonFor(result, STATE) ?? "";
+    for (const path of [
+      LOCK,
+      ".gitignore",
+      CODE_RABBIT,
+      `.calavera/packages/${GOAL}/0.1.0`,
+      ".calavera/cache",
+    ])
+      assert.ok(reason.includes(path), path);
+    assert.equal(reason.includes(`${STATE},`), false);
+  });
+});
+
+test("a line saved to .gitignore while the cleanup removes other files is not lost", async (t) => {
+  await inProject({ ".gitignore": "mine\n" }, async () => {
+    mockFs(t, "rm", async (original, path, ...rest) => {
+      await original(path, ...rest);
+      if (isPath(path, ".calavera/cache")) await fsPromises.appendFile(".gitignore", "late\n");
+    });
+    const result = await apply(SKILL);
+    assert.deepEqual(withOutcome(result, "failed"), [".gitignore"]);
+    assert.match(await readFile(".gitignore", "utf8"), /^mine\n[^]*late\n$/);
+    assert.ok(withOutcome(result, "kept").includes(STATE));
+  });
+});
+
+test("a .gitignore deleted while the cleanup removes other files does not come back", async (t) => {
+  await inProject({ ".gitignore": "mine\n" }, async () => {
+    mockFs(t, "rm", async (original, path, ...rest) => {
+      await original(path, ...rest);
+      if (isPath(path, ".calavera/cache")) await original(".gitignore");
+    });
+    const result = await apply(SKILL);
+    assert.deepEqual(withOutcome(result, "failed"), []);
+    assert.equal(await exists(".gitignore"), false);
+  });
+});
+
+test("an approved file that changes while the last list is made is kept", async (t) => {
+  await inProject(BOOTSTRAPPED, async () => {
+    let armed = false;
+    let done = false;
+    mockFs(t, "readFile", async (original, path, ...rest) => {
+      const contents = await original(path, ...rest);
+      if (armed && !done && typeof path === "string" && isPath(path, "CALAVERA.md")) {
+        done = true;
+        await writeFile("CALAVERA.md", "# Mine\n");
+      }
+      return contents;
+    });
+    beforeCleanup(t, async () => {
+      armed = true;
+    });
+    const result = await apply(PLAIN);
+    assert.ok(done);
+    assert.deepEqual(withOutcome(result, "kept"), [STATE, "CALAVERA.md"]);
+    assert.equal(await readFile("CALAVERA.md", "utf8"), "# Mine\n");
+  });
+});
+
+test("a folder in place of the lock is kept, with the state", async (t) => {
+  await inProject({}, async () => {
+    beforeCleanup(t, async () => {
+      await rm(LOCK);
+      await put(`${LOCK}/mine.txt`, "mine\n");
+    });
+    const result = await apply(SKILL);
+    assert.deepEqual(withOutcome(result, "kept"), [LOCK, STATE]);
+    assert.equal(await readFile(`${LOCK}/mine.txt`, "utf8"), "mine\n");
+  });
+});
+
+test("a shared file that became a link since the dry run stops apply", async () => {
+  await inProject(BOOTSTRAPPED, async () => {
+    const planned = await dryRun(PLAIN);
+    await mkdir("docs");
+    await rename("AGENTS.md", "docs/agents.md");
+    await symlink("docs/agents.md", "AGENTS.md");
+    await assertStops(() => apply(planned.recipe), [/Changed or gone since then: AGENTS\.md/]);
+  });
+});
+
+test("an old package copy in .calavera/.staging/ is left to the cleanup, after the dry run listed it", async () => {
+  await inProject({}, async () => {
+    await apply(SKILL, { managed: true });
+    await fsPromises.cp(`.calavera/packages/${GOAL}/0.1.0`, `.calavera/.staging/${GOAL}`, {
+      recursive: true,
+    });
+    await writeFile(STATE, json({ ...JSON.parse(await readFile(STATE, "utf8")), managed: false }));
+    const planned = await dryRun(SKILL);
+    assert.deepEqual(planned.stagingLeftovers, []);
+    assert.ok(planned.removals?.some(({ path }) => path.startsWith(".calavera/.staging")));
+    const result = await apply(planned.recipe);
+    assert.deepEqual(result.stagingLeftovers, []);
+    assert.deepEqual(withOutcome(result, "kept"), []);
+    assert.equal(await exists(".calavera"), false);
+  });
+});
+
+test("the Varlock lines in .gitignore stay, and Calavera's own lines go", async () => {
+  await inProject({ ".gitignore": "mine\n" }, async () => {
+    const result = await apply(recipeWith([GOAL], ["varlock"]));
+    assert.deepEqual(withOutcome(result, "kept"), []);
+    const ignored = await readFile(".gitignore", "utf8");
+    assert.match(ignored, /^mine\n/);
+    assert.match(ignored, /\.env/);
+    assert.doesNotMatch(ignored, /calavera/i);
+  });
+});

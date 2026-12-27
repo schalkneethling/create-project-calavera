@@ -100,6 +100,7 @@ import {
   footprintNotes,
   listedRemovals,
   plannedRemovals,
+  recordWrite,
   removeCalaveraFolder,
 } from "./footprint-cleanup.js";
 import {
@@ -4040,10 +4041,9 @@ async function applyRecipeHere(
   // ADR-0016: the integrations' .gitignore blocks, and the block that keeps the artifact cache out
   // of Git (#841), are planned before anything is written, so an edited block stops the dry run and
   // apply alike. The person's lines are never rewritten.
+  const originalGitignore = await textIfPresent(GITIGNORE_PATH);
   const gitignorePlan = planGitignoreBlocks({
-    contents: (await fileExists(GITIGNORE_PATH))
-      ? await readFile(GITIGNORE_PATH, "utf8")
-      : undefined,
+    contents: originalGitignore,
     declared: [
       ...declaredIgnoreLines(integrations, "gitignore"),
       ...(await artifactCacheIgnoreLines(aiRecipe)),
@@ -4611,7 +4611,7 @@ async function applyRecipeHere(
       await footprint?.recordMode();
       leftoverFailures.push(...(await artifactPlan.restore(footprint?.wrote)));
       for (const { path } of artifactPlan.copies.writes) writtenArtifacts.add(path);
-      const { codeRabbitText } = await buildAiApplyResult(
+      const { codeRabbitWrite } = await buildAiApplyResult(
         aiRecipe,
         {
           dryRun: false,
@@ -4624,7 +4624,10 @@ async function applyRecipeHere(
         aiPreviousState,
         artifactPlan.sources,
       );
-      if (codeRabbitText !== undefined) footprint?.wrote(CODE_RABBIT_CONFIG_PATH, codeRabbitText);
+      if (codeRabbitWrite !== undefined) {
+        const { text, original } = codeRabbitWrite;
+        footprint?.wrote(CODE_RABBIT_CONFIG_PATH, text, original);
+      }
     }
   } catch (error) {
     // #988: a failed cleanup is reported with the failure that stopped apply, not in its place.
@@ -4758,12 +4761,18 @@ async function applyRecipeHere(
     });
     if (writesGitignore) {
       await writeFile(GITIGNORE_PATH, /** @type {string} */ (gitignorePlan.contents));
-      footprint?.wrote(GITIGNORE_PATH, /** @type {string} */ (gitignorePlan.contents));
+      footprint?.wrote(
+        GITIGNORE_PATH,
+        /** @type {string} */ (gitignorePlan.contents),
+        originalGitignore,
+      );
     }
   }
 
   await applyVarlockProjectFiles(varlockFilePlans, applyOptions.dryRun, changes, assertUnchanged);
-  for (const { path, contents } of varlockFilePlans) footprint?.wrote(path, contents);
+  for (const { path, contents } of varlockFilePlans) {
+    if (path === GITIGNORE_PATH) footprint?.wrote(path, contents, originalGitignore);
+  }
 
   if (!applyOptions.dryRun) {
     // The wiring is written before the state record. If a write fails part way, the next apply
@@ -5002,16 +5011,16 @@ const SKIPPED_BASE_SKILL_NOTE = `Skipped ${BOOTSTRAP_SKILL_ID}: it explains how 
  */
 async function projectFootprint({ applyOptions, previousState, loadFormatter }) {
   const root = await realpath(process.cwd());
-  /** @type {import("./footprint-cleanup.js").FootprintNote[]} What is not in the list of this folder. */
-  let otherNotes = [];
+  /** @type {import("./footprint-cleanup.js").FootprintNote[]} */
+  let elsewhere = [];
   let modeRecorded = false;
-  /** @type {Map<string, string>} */
+  /** @type {Map<string, import("./footprint-cleanup.js").RunText>} */
   const texts = new Map();
 
   /** @param {import("./eject.js").CommandWords} words */
   const list = async (words) => {
-    const { recipePath, notes } = await footprintRecipe(root, applyOptions);
-    otherNotes = [...notes, ...(await footprintElsewhere(root))];
+    const { recipePath, note } = await footprintRecipe(root, applyOptions);
+    elsewhere = await footprintElsewhere(root);
     const [plan] = await planEject([root], {
       words,
       sources: {
@@ -5022,15 +5031,16 @@ async function projectFootprint({ applyOptions, previousState, loadFormatter }) 
       ...(recipePath === undefined ? {} : { recipe: { root, path: recipePath } }),
     });
     if (plan === undefined) throw new Error("planEject returns one plan for each folder");
-    // This run holds the lock, and releases it after the cleanup. A dry run shows one that is left over.
-    return applyOptions.dryRun
-      ? plan
-      : { ...plan, items: plan.items.filter(({ path }) => path !== TRANSACTION_LOCK_PATH) };
+    return {
+      ...plan,
+      // This run holds the lock, and releases it after the cleanup. A dry run shows a leftover one.
+      items: plan.items.filter(({ path }) => applyOptions.dryRun || path !== TRANSACTION_LOCK_PATH),
+      reported: [...plan.reported, ...(note === undefined ? [] : [note])],
+    };
   };
-  /** @param {string} path @param {string} text */
-  const wrote = (path, text) => {
-    texts.set(path, text);
-  };
+  /** @type {import("./artifact-lifecycle.js").WroteText} */
+  const wrote = (path, text, original) =>
+    recordWrite(texts, listed?.items ?? [], { path, text, original });
 
   // Made once, before the install stages anything in `.calavera/`. What the person changes afterward
   // is found by the comparison in the cleanup. A stop waits for `listRemovals`, so a run that stops
@@ -5047,14 +5057,15 @@ async function projectFootprint({ applyOptions, previousState, loadFormatter }) 
 
   return {
     wrote,
-    /** @param {string} path @param {string} text */
-    wroteRecipe: async (path, text) =>
-      wrote(
-        relative(root, await realpath(path))
-          .split(sep)
-          .join("/"),
-        text,
-      ),
+    /**
+     * The list names the default recipe by its own path, and another one by its real path.
+     *
+     * @param {string} path @param {string} text
+     */
+    wroteRecipe: async (path, text) => {
+      for (const written of [resolve(root, path), await realpath(path)])
+        wrote(relative(root, written).split(sep).join("/"), text);
+    },
     items: () => listed?.items ?? [],
     isModeRecorded: () => modeRecorded,
     /** The removals the person has to approve. Throws when the list could not be made. */
@@ -5083,7 +5094,7 @@ async function projectFootprint({ applyOptions, previousState, loadFormatter }) 
     },
     dryRunReport: () => ({
       removals: listedRemovals(listed?.items ?? []),
-      footprintNotes: [...(listed === undefined ? [] : footprintNotes(listed)), ...otherNotes],
+      footprintNotes: [...(listed === undefined ? [] : footprintNotes(listed)), ...elsewhere],
     }),
     /** @param {{ packageCopies: PackageCopyWrite[], usesCache: boolean, dryRunCommand: string }} run */
     cleanUp: async ({ packageCopies, usesCache, dryRunCommand }) => {
@@ -5097,7 +5108,7 @@ async function projectFootprint({ applyOptions, previousState, loadFormatter }) 
         },
         dryRunCommand,
       });
-      return { removals, footprintNotes: [...notes, ...otherNotes] };
+      return { removals, footprintNotes: [...notes, ...elsewhere] };
     },
   };
 }
@@ -5109,26 +5120,28 @@ async function projectFootprint({ applyOptions, previousState, loadFormatter }) 
  *
  * @param {string} root
  * @param {Partial<CliOptions>} applyOptions
- * @returns {Promise<{ recipePath?: string, notes: import("./footprint-cleanup.js").FootprintNote[] }>}
+ * @returns {Promise<{ recipePath?: string, note?: import("./footprint-cleanup.js").FootprintNote }>}
  */
 async function footprintRecipe(root, { config, commandOrigin }) {
   if (
     config === undefined ||
     commandOrigin?.manifestChoice === "apply-at-ancestor" ||
-    !isPathInside(root, resolve(root, config))
+    !(await isInWorkingDirectory(resolve(root, config)))
   ) {
-    return { notes: [] };
+    return {};
   }
   const { folders } = await findProjectFolders(root);
   try {
-    return {
-      recipePath: await checkedRecipePath(root, config, { folders, readRecipe }),
-      notes: [],
-    };
+    // `eject` checks the name first, before it does anything else.
+    assertEjectConfig(config);
+    return { recipePath: await checkedRecipePath(root, config, { folders, readRecipe }) };
   } catch (error) {
     if (!(error instanceof RecipePathRefusal)) throw error;
     const reason = `apply does not remove this recipe, because its path ${error.why}. Remove it yourself if nothing else uses it.`;
-    return { notes: [{ path: config, reason }] };
+    const path = resolve(root, config);
+    // As the list names it, so that a recipe the person approved is found again.
+    const real = join(await realpath(dirname(path)).catch(() => dirname(path)), basename(path));
+    return { note: { path: relative(root, real).split(sep).join("/"), reason } };
   }
 }
 
