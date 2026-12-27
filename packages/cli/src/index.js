@@ -8281,7 +8281,8 @@ export async function ejectProject(options, runtime = {}) {
       readRecipe,
     });
     // ADR-0033, Decision 2: a workspace without a record of Calavera's is ignored.
-    const hasFootprint = recipePath !== undefined || (await holdsRecord(workspace.folders));
+    const hasFootprint =
+      recipePath !== undefined || (await holdsRecord(workspace.folders, EJECT_WORDS));
     const covered = hasFootprint
       ? workspace
       : { ...workspace, root: start, folders: [start], outside: [] };
@@ -8341,7 +8342,8 @@ export async function ejectProject(options, runtime = {}) {
       `${ejectRefusal(options)} ${pending.join(" and ")} also ${pending.length === 1 ? "records" : "each record"} a pending artifact transaction, which eject recovers before it lists anything; a run in a terminal or with --yes recovers it first.`,
     );
   }
-  recovered = await recoverPendingTransactions(folders);
+  // Not even for a journal that arrived since the search above.
+  if (!options.dryRun && !refuse) recovered = await recoverPendingTransactions(folders);
   const prefix = recoveredPrefix(folders, recovered);
   const list = () =>
     planEject(folders, {
@@ -8447,6 +8449,9 @@ export async function ejectProject(options, runtime = {}) {
     const again = await list();
     refuseProblems(again);
     assertSameList(plans, again);
+    // Once more, because the second list runs the project's formatter, which takes time. An edit made
+    // meanwhile must stop the run too.
+    await assertUnchanged(plans);
   });
   /** @type {Map<import("./eject.js").EjectPlan, EjectResultItem[]>} */
   const done = new Map();

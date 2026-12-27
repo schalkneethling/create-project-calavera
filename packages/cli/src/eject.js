@@ -77,6 +77,7 @@ import {
 import {
   entryKind,
   hasExactName,
+  isAccessError,
   locationOf,
   readTextEntry,
   repositoryBelow,
@@ -96,6 +97,7 @@ import {
 } from "./utils/earlier-guidance.js";
 import { isPlainObject } from "./utils/guards.js";
 import { withoutBom } from "./utils/json-edit.js";
+import { FormatterFailure } from "./utils/formatter-failure.js";
 import { rewriteLossProblem, toJSONText, writeJSON } from "./utils/json-rewrite.js";
 import { findMarkedBlock } from "./utils/marked-block.js";
 import {
@@ -272,15 +274,6 @@ function codeOf(error) {
 }
 
 /**
- * Whether `error` says that a permission kept Calavera from reading something.
- *
- * @param {unknown} error
- */
-function isAccessError(error) {
-  return codeOf(error) === "EACCES" || codeOf(error) === "EPERM";
-}
-
-/**
  * Runs `read` again when an entry disappears while it is read, because another command deletes it, or
  * because `rm` failed and still finishes the deletes it started. Each time, there is less to read, so
  * a few times are enough.
@@ -302,6 +295,39 @@ async function whileEntriesDisappear(read) {
 /** @param {unknown} error */
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * The error for a path that a permission, or a symbolic link that leads back to itself, kept Calavera
+ * from reading, with the remedy. Any other error comes back as it is.
+ *
+ * @param {unknown} error
+ * @param {CommandWords} words
+ */
+function readFailure(error, { stopped, again }) {
+  const loops = codeOf(error) === "ELOOP";
+  if (!loops && !isAccessError(error)) return error;
+  const why = loops
+    ? "a symbolic link leads back to itself"
+    : "it cannot read everything it would remove";
+  const fix = loops ? "Repair or remove that link" : "Fix the permission";
+  return Object.assign(
+    new Error(`${stopped}, because ${why}: ${messageOf(error)}. ${fix}, then ${again}.`, {
+      cause: error,
+    }),
+    { code: codeOf(error) },
+  );
+}
+
+/**
+ * The message of a recovery that failed, with one remedy. Some of these messages end with their own.
+ *
+ * @param {unknown} error
+ */
+function recoveryProblem(error) {
+  const message = messageOf(error);
+  if (message.endsWith(" again.")) return message;
+  return `${message.replace(/\.$/, "")}. Once that is fixed, ${EJECT_WORDS.again}.`;
 }
 
 /** The value the check compares for an item that Calavera cannot read all of. */
@@ -844,8 +870,12 @@ async function planGuidance(root, guidanceTexts, createdAgentsFile, words) {
 async function planCodeRabbitConfig(root, words) {
   const { command } = words;
   const path = CODE_RABBIT_CONFIG_PATH;
-  if ((await entryKind(resolve(root, path))) === undefined) return {};
-  const entry = await readTextEntry(root, path);
+  const kind = await entryKind(resolve(root, path));
+  if (kind === undefined) return {};
+  const entry = await readTextEntry(root, path).catch((error) => {
+    if (kind === "link" && isAccessError(error)) return undefined;
+    throw error;
+  });
   if (entry === undefined) {
     return {
       reported: [
@@ -1595,30 +1625,45 @@ async function namesIn(root, path) {
 }
 
 /**
- * What `.calavera/tmp/` holds that Calavera did not write. The folder goes whole, and the list names
- * each of them (ADR-0033, Decision 1).
+ * The apply plan and its temporary files in `.calavera/tmp/`, which are items of their own.
  *
  * @param {string} root
  * @returns {Promise<string[]>}
  */
-async function foreignTransientEntries(root) {
-  const holders = await ejectHolderPaths(root);
+async function transientPlanPaths(root) {
+  /** @type {string[]} */
+  const found = [];
+  for (const name of await namesIn(root, TRANSIENT_ROOT)) {
+    const path = `${TRANSIENT_ROOT}/${name}`;
+    const isTemporary = async () =>
+      isTemporaryPlanName(name) && (await entryKind(resolve(root, path))) === "file";
+    if (path === APPLY_PLAN_PATH || (await isTemporary())) found.push(path);
+  }
+  return found;
+}
+
+/**
+ * What `.calavera/tmp/` holds that Calavera did not write. The folder goes whole, and the list names
+ * each of them (ADR-0033, Decision 1).
+ *
+ * @param {string} root
+ * @param {string[]} holders The folders of an interrupted `eject`, which the list names on their own.
+ * @returns {Promise<string[]>}
+ */
+async function foreignTransientEntries(root, holders) {
+  const plans = await transientPlanPaths(root);
   const paths = (await namesUnder(resolve(root, TRANSIENT_ROOT))).map(
     (name) => `${TRANSIENT_ROOT}/${name}`,
   );
   const ownIgnore = await hasOwnIgnoreFile(root);
   return paths.filter((path) => {
-    if (path === APPLY_PLAN_PATH || isTemporaryPlanPath(path)) return false;
+    if (plans.includes(path)) return false;
     if (ownIgnore && path === `${TRANSIENT_ROOT}/${IGNORE_NAME}`) return false;
     if (holders.some((holder) => path === holder || path.startsWith(`${holder}/`))) return false;
     // A folder is named through what it holds.
     return !paths.some((other) => other.startsWith(`${path}/`));
   });
 }
-
-/** @param {string} path */
-const isTemporaryPlanPath = (path) =>
-  dirname(path) === TRANSIENT_ROOT && isTemporaryPlanName(basename(path));
 
 /**
  * Lists the footprint of one project folder, without recovering a pending transaction. Nothing is
@@ -1937,23 +1982,24 @@ async function listTransientFolder(root, own, { items, reported }, { command }) 
     return;
   }
   await own("transient", TRANSIENT_ROOT, async () => {
-    const foreign = await foreignTransientEntries(root);
-    return foreign.length === 0
-      ? {}
-      : {
-          edits: "cannot-detect",
-          reason: `It also holds what Calavera did not write, which goes with it: ${foreign.join(", ")}.`,
-        };
+    const holders = await ejectHolderPaths(root);
+    const foreign = await foreignTransientEntries(root, holders);
+    const reasons = [
+      ...(foreign.length > 0
+        ? [`It also holds what Calavera did not write, which goes with it: ${foreign.join(", ")}.`]
+        : []),
+      // A folder of the person's can have such a name too.
+      ...(holders.length > 0
+        ? [
+            `An interrupted eject leaves folders with names such as ${holders.join(", ")}, and they go too.`,
+          ]
+        : []),
+    ];
+    return reasons.length === 0 ? {} : { edits: "cannot-detect", reason: reasons.join(" ") };
   });
   // A folder that stays whole keeps the plan in it.
   if (items.some(({ path, unreadable }) => path === TRANSIENT_ROOT && unreadable)) return;
-  for (const name of await namesIn(root, TRANSIENT_ROOT)) {
-    const path = `${TRANSIENT_ROOT}/${name}`;
-    const isPlan = path === APPLY_PLAN_PATH;
-    if (!isPlan && !isTemporaryPlanPath(path)) continue;
-    if (!isPlan && (await entryKind(resolve(root, path))) !== "file") continue;
-    await own("apply-plan", path);
-  }
+  for (const path of await transientPlanPaths(root)) await own("apply-plan", path);
 }
 
 /**
@@ -1992,10 +2038,11 @@ export async function checkedRecipePath(root, config, { folders, readRecipe }) {
       cause === undefined ? undefined : { cause },
     );
   const absolute = resolve(root, config);
+  const unresolved = isAbsolute(config) ? config : `${root}${sep}${config}`;
   // `resolve` reads `link/..` and a trailing slash as text, and the system does not, so the two can
   // lead to different files. The one that was checked must be the one that goes.
   const [asText, asGiven] = await Promise.all(
-    [absolute, isAbsolute(config) ? config : `${root}${sep}${config}`].map((path) =>
+    [absolute, unresolved].map((path) =>
       // `stat` first, because `realpath` on macOS ignores a slash after a file.
       stat(path).then(
         () => realpath(path),
@@ -2009,9 +2056,15 @@ export async function checkedRecipePath(root, config, { folders, readRecipe }) {
     );
   }
   const kind = await entryKind(absolute);
-  const isDefault = absolute === join(root, CONFIG_FILE);
-  if (kind === undefined && isDefault) return undefined;
-  if (kind === undefined) throw refuse("names nothing");
+  if (kind === undefined) {
+    // A missing `calavera.config.json` is no mistake, unless the system reads the path as another one.
+    const isDefault =
+      absolute === join(root, CONFIG_FILE) &&
+      /[^\\/.]$/.test(config) &&
+      (await realpath(dirname(unresolved)).catch(() => undefined)) === root;
+    if (isDefault) return undefined;
+    throw refuse("names nothing");
+  }
   const { real: given, inside } = await locationOf(root, absolute, "delete");
   // The name as the disk has it, so another spelling of one name is not another item.
   const real = kind === "link" ? given : await realpath(absolute);
@@ -2098,7 +2151,12 @@ export async function foldersWithPendingTransaction(folders) {
   /** @type {string[]} */
   const pending = [];
   for (const folder of await withCalaveraFolder(folders)) {
-    if ((await entryKind(join(folder, TRANSACTION_PATH))) !== undefined) pending.push(folder);
+    const kind = await inFolder(folders, folder, () =>
+      entryKind(join(folder, TRANSACTION_PATH)).catch((error) => {
+        throw readFailure(error, EJECT_WORDS);
+      }),
+    );
+    if (kind !== undefined) pending.push(folder);
   }
   return pending;
 }
@@ -2108,13 +2166,26 @@ export async function foldersWithPendingTransaction(folders) {
  * recovery can bring one of them back (ADR-0033, Decision 2). It asks whether there is something to
  * remove, not whether Calavera manages the project.
  *
- * @param {string[]} folders Every folder of the workspace.
+ * @param {string[]} folders Every folder of the workspace, its root last.
+ * @param {CommandWords} words
  */
-export async function holdsRecord(folders) {
-  for (const folder of folders) {
-    for (const path of RECORD_FILES) {
+export async function holdsRecord(folders, words) {
+  /** @param {string} folder */
+  const holdsOne = async (folder) => {
+    // As everywhere in `eject`, nothing is read through a link at `.calavera`.
+    const isLinked = (await entryKind(join(folder, CALAVERA_ROOT))) === "link";
+    for (const path of isLinked ? [CONFIG_FILE] : RECORD_FILES) {
       if ((await entryKind(join(folder, path))) !== undefined) return true;
     }
+    return false;
+  };
+  for (const folder of folders) {
+    const found = await inFolder(folders, folder, () =>
+      holdsOne(folder).catch((error) => {
+        throw readFailure(error, words);
+      }),
+    );
+    if (found) return true;
   }
   return false;
 }
@@ -2164,7 +2235,7 @@ export async function recoverPendingTransactions(folders) {
     } catch (error) {
       const name = folderName(folders, folder);
       throw new Error(
-        `${recoveredPrefix(folders, recovered)}${name === "" ? "" : `In ${name}: `}eject stopped before removing anything, because recovering the pending artifact transaction in ${TRANSACTION_PATH} failed: ${messageOf(error)}. Fix the cause, then run eject again.`,
+        `${recoveredPrefix(folders, recovered)}${name === "" ? "" : `In ${name}: `}${EJECT_WORDS.stopped}, because recovering the pending artifact transaction in ${TRANSACTION_PATH} failed: ${recoveryProblem(error)}`,
         { cause: error },
       );
     }
@@ -2192,14 +2263,14 @@ export async function planEject(folders, { sources, words, recipe }) {
         try {
           return await listFolder(folder, { sources, words, ...named });
         } catch (error) {
-          if (!isAccessError(error)) throw error;
-          throw Object.assign(
-            new Error(
-              `${words.stopped}, because it cannot read everything it would remove: ${messageOf(error)}. Fix the permission, then ${words.again}.`,
-              { cause: error },
-            ),
-            { code: codeOf(error) },
-          );
+          if (error instanceof FormatterFailure) {
+            // The formatter names Calavera in its last step, and this command knows its own name.
+            const message = error.message.replace(/run Calavera again\.$/, `${words.again}.`);
+            throw new FormatterFailure(error.kind, `${words.stopped}. ${message}`, {
+              cause: error.cause,
+            });
+          }
+          throw readFailure(error, words);
         }
       }),
     );
@@ -2621,15 +2692,28 @@ export async function footprintIn(directory) {
   const textOf = (path) => readFile(at(path), "utf8").catch(() => undefined);
   /** @type {string[]} */
   const found = [];
+  // A link at `.calavera`, or an empty folder there, is an item of its own.
+  const calaveraKind = await entryKind(at(CALAVERA_ROOT)).catch(() => undefined);
+  const isLinked = calaveraKind === "link";
+  // Undefined when the folder cannot be listed. `namesIn` lists nothing through a link.
+  const names = await namesIn(directory, CALAVERA_ROOT).catch(() => undefined);
+  const isEmpty = calaveraKind === "folder" && names?.length === 0;
+  if (isLinked || isEmpty) found.push(CALAVERA_ROOT);
+  const inCalavera = isLinked
+    ? []
+    : [
+        STATE_PATH,
+        LOCK_PATH,
+        CACHE_ROOT,
+        PACKAGE_PATH,
+        STAGING_ROOT,
+        TRANSIENT_ROOT,
+        TRANSACTION_ROOT,
+        TRANSACTION_PATH,
+        ...(names ?? []).filter(isTransactionLockFile).map((name) => `${CALAVERA_ROOT}/${name}`),
+      ];
   for (const path of [
-    STATE_PATH,
-    LOCK_PATH,
-    CACHE_ROOT,
-    PACKAGE_PATH,
-    STAGING_ROOT,
-    TRANSIENT_ROOT,
-    TRANSACTION_ROOT,
-    TRANSACTION_PATH,
+    ...inCalavera,
     CONFIG_FILE,
     BASE_SKILL_PATH,
     AGENT_BOOTSTRAP_CALAVERA_FILE,

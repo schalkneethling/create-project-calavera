@@ -29,6 +29,8 @@ import { fileURLToPath } from "node:url";
 import { CODE_RABBIT_CONFIG_FIRST_LINE } from "../src/ai/artifacts.js";
 import { EJECT_WORDS, removeItems, STEP_ORDER } from "../src/eject.js";
 import { planGitignoreBlocks } from "../src/ignore-lines.js";
+import { formatErrorChain } from "../src/utils/error-chain.js";
+import { FormatterFailure } from "../src/utils/formatter-failure.js";
 import { planViteHookBlock } from "../src/ai/vite-hook-blocks.js";
 import { agentBootstrap, ejectProject, parseArgs } from "../src/index.js";
 import { snapshotDirectory } from "./project-snapshot.mjs";
@@ -49,6 +51,23 @@ const GITIGNORE_TEXT =
 async function write(path, text) {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, text);
+}
+
+/**
+ * A Vite+ project in the current folder, with a `vp` that returns the text it gets.
+ *
+ * @param {string} [first] Code that `vp` runs before that.
+ */
+async function vitePlusStub(first = "") {
+  await write("package.json", '{ "devDependencies": { "vite-plus": "1.0.0" } }\n');
+  await write(
+    "node_modules/vite-plus/package.json",
+    '{ "name": "vite-plus", "version": "1.0.0", "bin": "vp.cjs" }\n',
+  );
+  await write(
+    "node_modules/vite-plus/vp.cjs",
+    `const fs = require("node:fs");\n${first}\nprocess.stdout.write(fs.readFileSync(0, "utf8"));\n`,
+  );
 }
 
 /** @param {string} cwd @param {string[]} args */
@@ -145,6 +164,30 @@ const listed = (result) =>
 
 // ---- Decision 1: what the list says ----
 
+const HOLDERS =
+  "An interrupted eject leaves folders with names such as .calavera/tmp/eject-abc123, .calavera/tmp/eject-def456, and they go too.";
+
+test(
+  "the list names a pipe with the name of a temporary plan",
+  { skip: process.platform === "win32" },
+  async () => {
+    await inWorkspace(async (root) => {
+      await manifest(".");
+      await write(".calavera/tmp/.gitignore", "*\n");
+      assert.equal(spawnSync("mkfifo", [".calavera/tmp/apply-plan.json.x.tmp"]).status, 0);
+      const [item] = (await eject(root, ["--dry-run"])).folders[0]?.items ?? [];
+      assert.deepEqual(
+        [item?.path, item?.edits, item?.reason],
+        [
+          ".calavera/tmp",
+          "cannot-detect",
+          "It also holds what Calavera did not write, which goes with it: .calavera/tmp/apply-plan.json.x.tmp.",
+        ],
+      );
+    });
+  },
+);
+
 test("the list says what .calavera holds, and names what Calavera did not write in .calavera/tmp", async () => {
   await inWorkspace(async (root) => {
     await fullFootprint();
@@ -198,7 +241,7 @@ test("the list says what .calavera holds, and names what Calavera did not write 
         "transient",
         ".calavera/tmp",
         "cannot-detect",
-        `It also holds what Calavera did not write, which goes with it: .calavera/tmp/.gitignore, .calavera/tmp/mine/apply-plan.json.1.tmp, .calavera/tmp/mine/deep/file.md, .calavera/tmp/notes.md.`,
+        `It also holds what Calavera did not write, which goes with it: .calavera/tmp/.gitignore, .calavera/tmp/apply-plan.json.2.tmp, .calavera/tmp/mine/apply-plan.json.1.tmp, .calavera/tmp/mine/deep/file.md, .calavera/tmp/notes.md. ${HOLDERS}`,
       ],
       ["apply-plan", plan, "not-checked"],
       ["apply-plan", `${plan}.1.tmp`, "not-checked"],
@@ -216,11 +259,20 @@ test("the list says what .calavera holds, and names what Calavera did not write 
     const withOwnIgnore = (await list()).items.find(([, path]) => path === ".calavera/tmp");
     assert.match(
       String(withOwnIgnore?.at(-1)),
-      /goes with it: \.calavera\/tmp\/mine\/.*notes\.md\.$/,
+      /goes with it: \.calavera\/tmp\/apply-plan\.json\.2\.tmp, \.calavera\/tmp\/mine\/.*notes\.md\. An interrupted/,
     );
 
-    // Without a file of the person's, the folder is Calavera's own.
+    // A folder of the person's can have such a name too, so the list always names them.
     for (const name of ["notes.md", "mine", "apply-plan.json.2.tmp"]) {
+      await rm(`.calavera/tmp/${name}`, { recursive: true });
+    }
+    assert.deepEqual(
+      (await list()).items.find(([, path]) => path === ".calavera/tmp"),
+      ["transient", ".calavera/tmp", "cannot-detect", HOLDERS],
+    );
+
+    // Without either, the folder is Calavera's own.
+    for (const name of ["eject-abc123", "eject-def456"]) {
       await rm(`.calavera/tmp/${name}`, { recursive: true });
     }
     // Nothing but empty folders is left of the packages.
@@ -759,6 +811,286 @@ test(
     });
   },
 );
+
+test("an edit made while eject reads the list a second time stops the run", async () => {
+  await inWorkspace(async (root, outside) => {
+    const signal = join(outside, "edit-now");
+    const edited = [
+      "CALAVERA.md",
+      ".agents/skills/calavera/SKILL.md",
+      "calavera.config.json",
+      ".gitignore",
+    ];
+    // The formatter runs during the second list, after eject has read every item once more.
+    await vitePlusStub(
+      `try { fs.unlinkSync(${JSON.stringify(signal)}); for (const path of ${JSON.stringify(edited)}) fs.appendFileSync(path, "\\n"); } catch (error) { if (error.code !== "ENOENT") throw error; }`,
+    );
+    await smallFootprint(".");
+    await write(".agents/skills/calavera/SKILL.md", "# Skill\n");
+    await write(".gitignore", GITIGNORE_TEXT);
+    await assert.rejects(
+      approve(root, () => writeFile(signal, "")),
+      (/** @type {Error} */ error) => {
+        assert.match(error.message, /^eject stopped before removing anything, because .* changed/);
+        for (const path of [...edited.slice(2), "CALAVERA.md", ".agents/skills/calavera"]) {
+          assert.ok(error.message.includes(path), path);
+        }
+        return true;
+      },
+    );
+    for (const path of edited) assert.match(await readFile(path, "utf8"), /\n\n$/, path);
+    assert.equal(await readFile(".calavera/state.json", "utf8"), "{}\n");
+  });
+});
+
+test(
+  "a .calavera folder that cannot be entered stops eject with the remedy",
+  needsModes,
+  async () => {
+    // As the only folder, as a member, and where another member holds a record.
+    for (const [folder, name, footprint] of /** @type {const} */ ([
+      [".", "", false],
+      ["packages/b", "In packages/b: ", false],
+      ["packages/b", "In packages/b: ", true],
+    ])) {
+      await inWorkspace(async (root) => {
+        await manifest(".", folder === "." ? undefined : ["packages/*"]);
+        if (folder !== ".") {
+          await manifest("packages/a");
+          await manifest("packages/b");
+        }
+        if (footprint) await smallFootprint("packages/a");
+        const calavera = join(folder, ".calavera");
+        await write(join(calavera, "state.json"), "{}\n");
+        await chmod(calavera, 0o000);
+        try {
+          await assert.rejects(eject(root), (/** @type {Error} */ error) => {
+            const start = `${name}eject stopped before removing anything, because it cannot read everything it would remove: EACCES`;
+            assert.ok(error.message.startsWith(start), error.message);
+            assert.match(
+              error.message,
+              /\.calavera\/.*'\. Fix the permission, then run eject again\.$/,
+            );
+            return true;
+          });
+          if (footprint)
+            assert.equal(await readFile("packages/a/CALAVERA.md", "utf8"), "# Edited\n");
+        } finally {
+          await chmod(calavera, 0o755);
+        }
+      });
+    }
+  },
+);
+
+test("a record behind a linked .calavera does not make eject cover the workspace", async () => {
+  await inWorkspace(async (root, outside) => {
+    await manifest(".", ["packages/*"]);
+    await manifest("packages/a");
+    await manifest("packages/b");
+    await write(join(outside, "state.json"), "{}\n");
+    await symlink(outside, "packages/a/.calavera");
+    await write("packages/a/CALAVERA.md", "# Edited\n");
+    await write("packages/b/CALAVERA.md", "# Edited\n");
+    assert.deepEqual(listed(await eject(join(root, "packages/b"), ["--dry-run"])), {
+      ".": ["CALAVERA.md"],
+    });
+  });
+});
+
+test("a dry run never recovers a transaction that an interrupted command left meanwhile", async (t) => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await smallFootprint(".");
+    const journal = ".calavera/artifact-transaction.json";
+    await write(journal, "{ bad");
+    const { lstat } = fsPromises;
+    let hidden = true;
+    // The journal arrives right after eject looked for one.
+    const mock = t.mock.method(fsPromises, "lstat", async (/** @type {any[]} */ ...args) => {
+      if (hidden && resolve(String(args[0])) === join(root, journal)) {
+        hidden = false;
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+      return /** @type {Function} */ (lstat)(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      for (const args of [["--dry-run"], []]) {
+        hidden = true;
+        assert.equal((await eject(root, args)).status, args.length > 0 ? "dry-run" : "refused");
+        assert.equal(hidden, false);
+      }
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(await readFile(journal, "utf8"), "{ bad");
+  });
+});
+
+test(
+  "a marker file outside the project that cannot be read is reported and stops nothing",
+  needsModes,
+  async () => {
+    for (const { path, prepare, locked } of [
+      {
+        path: ".gitignore",
+        locked: "locked",
+        prepare: async (/** @type {string} */ outside) => {
+          await write(join(outside, "locked/ignore"), GITIGNORE_TEXT);
+          await symlink(join(outside, "locked/ignore"), ".gitignore");
+        },
+      },
+      {
+        path: HOOK,
+        locked: "hooks/pre-commit",
+        prepare: async (/** @type {string} */ outside) => {
+          await write(join(outside, "hooks/pre-commit"), HOOK_TEXT);
+          await symlink(join(outside, "hooks"), ".vite-hooks");
+        },
+      },
+    ]) {
+      await inWorkspace(async (root, outside) => {
+        await manifest(".");
+        await write("CALAVERA.md", "# Edited\n");
+        await prepare(outside);
+        await chmod(join(outside, locked), 0o000);
+        try {
+          const result = await eject(root);
+          assert.equal(result.status, "ejected");
+          assert.deepEqual(listed(result), { ".": ["CALAVERA.md"] });
+          assert.deepEqual(result.folders[0]?.reported, [
+            {
+              path,
+              reason: `${path} leads to a file outside the project that eject cannot read (EACCES), so eject leaves it. Delete any Calavera markers there yourself.`,
+            },
+          ]);
+        } finally {
+          await chmod(join(outside, locked), 0o755);
+        }
+      });
+    }
+    // Inside the project, Calavera's own lines would stay without a word.
+    await inWorkspace(async (root) => {
+      await manifest(".");
+      await write("CALAVERA.md", "# Edited\n");
+      await write("shared/ignore", GITIGNORE_TEXT);
+      await symlink("shared/ignore", ".gitignore");
+      await chmod("shared/ignore", 0o000);
+      try {
+        await assert.rejects(eject(root), /EACCES.*Fix the permission, then run eject again\.$/);
+      } finally {
+        await chmod("shared/ignore", 0o644);
+      }
+    });
+  },
+);
+
+test("the report of a folder outside the workspace names every kind of leftover", async () => {
+  for (const { prepare, paths } of [
+    { prepare: () => symlink("missing", "vendor/.calavera"), paths: [".calavera"] },
+    { prepare: () => mkdir("vendor/.calavera"), paths: [".calavera"] },
+    { prepare: () => write(join("vendor", LOCK_FILE), "{}"), paths: [LOCK_FILE] },
+  ]) {
+    await inWorkspace(async (root) => {
+      await manifest(".", ["vendor"]);
+      await manifest("vendor");
+      assert.equal(git("vendor", ["init", "-q"]).status, 0);
+      await smallFootprint(".");
+      await prepare();
+      const { elsewhere } = await eject(root);
+      assert.deepEqual(
+        elsewhere.map(({ directory, paths: named }) => [directory, named]),
+        [["vendor", paths]],
+      );
+    });
+  }
+});
+
+test("a link at .calavera that leads nowhere readable goes as a link", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await symlink(".calavera", ".calavera");
+    await write("CALAVERA.md", "# Edited\n");
+    assert.equal((await eject(root)).status, "ejected");
+    assert.deepEqual(await snapshotDirectory("."), await onlyManifest());
+  });
+});
+
+test("a link to a .calavera folder without permission goes as a link", needsModes, async () => {
+  await inWorkspace(async (root, outside) => {
+    await manifest(".");
+    await symlink(outside, ".calavera");
+    await chmod(outside, 0o000);
+    try {
+      assert.equal((await eject(root)).status, "ejected");
+      assert.deepEqual(await snapshotDirectory("."), await onlyManifest());
+    } finally {
+      await chmod(outside, 0o755);
+    }
+  });
+});
+
+test("a link that leads back to itself above an item stops eject with the remedy", async () => {
+  for (const path of [".agents", ".agents/skills", ".agents/calavera", ".vite-hooks"]) {
+    await inWorkspace(async (root) => {
+      await manifest(".");
+      await smallFootprint(".");
+      await rm(path, { recursive: true, force: true });
+      await mkdir(dirname(path), { recursive: true });
+      await symlink(resolve(path), path);
+      await assert.rejects(eject(root), (/** @type {Error} */ error) => {
+        assert.match(
+          error.message,
+          /^eject stopped before removing anything, because a symbolic link leads back to itself: ELOOP.*'\. Repair or remove that link, then run eject again\.$/,
+          path,
+        );
+        assert.ok(error.message.includes(join(root, path)), error.message);
+        return true;
+      });
+      assert.equal(await readFile(".calavera/state.json", "utf8"), "{}\n");
+    });
+  }
+});
+
+test("a formatter that fails stops eject with a remedy that names eject", async () => {
+  for (const { installed, remedy } of [
+    { installed: true, remedy: "vite.config.ts prints nothing when vp fmt loads it" },
+    { installed: false, remedy: "Run vp install" },
+  ]) {
+    await inWorkspace(async (root) => {
+      await vitePlusStub('process.stdout.write("noise\\n");');
+      if (!installed) await rm("node_modules", { recursive: true });
+      await smallFootprint(".");
+      const before = await snapshotDirectory(".");
+      await assert.rejects(eject(root), (/** @type {Error} */ error) => {
+        assert.ok(error instanceof FormatterFailure);
+        const text = formatErrorChain(error, {});
+        assert.ok(text.startsWith("eject stopped before removing anything. "), text);
+        assert.ok(error.message.endsWith(`${remedy}, then run eject again.`), text);
+        assert.doesNotMatch(text, /run Calavera again/);
+        return true;
+      });
+      assert.deepEqual(await snapshotDirectory("."), before);
+    });
+  }
+});
+
+test("a failed recovery gives one remedy", async () => {
+  await inWorkspace(async (root) => {
+    await manifest(".");
+    await write(".calavera/artifact-transaction.json", "{ bad");
+    await assert.rejects(eject(root), (/** @type {Error} */ error) => {
+      const text = formatErrorChain(error, {});
+      assert.match(
+        text,
+        /failed: [^\n]*artifact-transaction\.json cannot be parsed as JSON: [^.]*\. Correct the JSON there, then run the command again\.$/,
+      );
+      return true;
+    });
+  });
+});
 
 test("an error other than a missing permission stops the run", async (t) => {
   for (const path of [".calavera/state.json", "CALAVERA.md", ".mcp.json", ".calavera/packages"]) {
@@ -1489,25 +1821,29 @@ test("a name in another case is not Calavera's, or is the same file, as the disk
   });
 });
 
-test("a folder outside the project that cannot be read does not lose the report", async () => {
-  await ejectBeside(
-    async () => {
-      await manifest("packages/vendor");
-      assert.equal(git("packages/vendor", ["init", "-q"]).status, 0);
-      await smallFootprint("packages/vendor");
-      await chmod("packages/vendor/.vite-hooks", 0o000);
-    },
-    async (result) => {
-      await chmod("packages/vendor/.vite-hooks", 0o700);
-      assert.equal(result.status, "ejected");
-      assert.deepEqual(listed(result), { "packages/app": SMALL_PATHS });
-      assert.deepEqual(
-        result.elsewhere.map(({ directory, paths }) => [directory, paths.toSorted()]),
-        [["packages/vendor", SMALL_PATHS.filter((path) => path !== HOOK)]],
-      );
-    },
-  );
-});
+test(
+  "a folder outside the project that cannot be read does not lose the report",
+  needsModes,
+  async () => {
+    await ejectBeside(
+      async () => {
+        await manifest("packages/vendor");
+        assert.equal(git("packages/vendor", ["init", "-q"]).status, 0);
+        await smallFootprint("packages/vendor");
+        await chmod("packages/vendor/.vite-hooks", 0o000);
+      },
+      async (result) => {
+        await chmod("packages/vendor/.vite-hooks", 0o700);
+        assert.equal(result.status, "ejected");
+        assert.deepEqual(listed(result), { "packages/app": SMALL_PATHS });
+        assert.deepEqual(
+          result.elsewhere.map(({ directory, paths }) => [directory, paths.toSorted()]),
+          [["packages/vendor", SMALL_PATHS.filter((path) => path !== HOOK)]],
+        );
+      },
+    );
+  },
+);
 
 test("a Git hook script that links to another one in its folder is covered by it", async () => {
   await inWorkspace(async (root) => {
@@ -1675,7 +2011,7 @@ test("a failure in one folder keeps the last record of that folder only, and a s
   });
 });
 
-test("a linked .calavera goes last, and stays when another removal fails", async () => {
+test("a linked .calavera goes last, and stays when another removal fails", needsModes, async () => {
   await inWorkspace(async (root, outside) => {
     await manifest(".");
     await smallFootprint(".");

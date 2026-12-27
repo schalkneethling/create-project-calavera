@@ -120,7 +120,7 @@ test("a hook script that holds only markers becomes empty", async () => {
 
 test(
   "a .vite-hooks that is a file holds no scripts, and one eject cannot read stops it",
-  { skip: process.getuid?.() === 0 },
+  { skip: process.platform === "win32" || process.getuid?.() === 0 ? "needs POSIX modes" : false },
   async () => {
     assert.deepEqual((await plan({ ".vite-hooks": block("x", "b") })).items, []);
     await using holder = await mkdtempDisposable(join(tmpdir(), "calavera-eject-markers-"));

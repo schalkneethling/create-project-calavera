@@ -43,14 +43,28 @@ export async function hasExactName(path) {
 }
 
 /**
- * Whether `path` leads to a regular file, through any symbolic link.
+ * Whether `error` says that a permission kept Calavera from reading something.
+ *
+ * @param {unknown} error
+ */
+export function isAccessError(error) {
+  const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+  return code === "EACCES" || code === "EPERM";
+}
+
+/**
+ * Whether `path` leads to a regular file, through any symbolic link. Throws when a permission hides
+ * the answer.
  *
  * @param {string} path
  */
 async function leadsToFile(path) {
   return stat(path).then(
     (stats) => stats.isFile(),
-    () => false,
+    (error) => {
+      if (isAccessError(error)) throw error;
+      return false;
+    },
   );
 }
 

@@ -7,7 +7,7 @@ import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { ARTIFACT_CACHE_BLOCK } from "./artifact-lifecycle.js";
-import { readTextEntry } from "./eject-location.js";
+import { isAccessError, readTextEntry } from "./eject-location.js";
 import { GITIGNORE_PATH } from "./ignore-lines.js";
 import { findBlock } from "./utils/marked-block.js";
 import { isUtf8Text } from "./utils/utf8-text.js";
@@ -126,7 +126,23 @@ function planMarkerLines(path, text, { command, stopped, again }) {
  */
 async function planMarkerFile(root, path, kind, { leadsOut, words, cacheEdit }) {
   const { command } = words;
-  const entry = await readTextEntry(root, path);
+  let entry;
+  try {
+    entry = await readTextEntry(root, path);
+  } catch (error) {
+    // `eject` leaves a file outside the project anyway, so one it cannot read stops nothing. The place
+    // of a file behind a folder it cannot enter is not known.
+    if (!isAccessError(error) || !(await leadsOut().catch(() => true))) throw error;
+    const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+    return {
+      reported: [
+        {
+          path,
+          reason: `${path} leads to a file outside the project that ${command} cannot read (${code}), so ${command} leaves it. Delete any Calavera markers there yourself.`,
+        },
+      ],
+    };
+  }
   // A link that leads nowhere, or a folder, holds no text of Calavera's.
   if (entry === undefined || markerIdsIn(entry.text).size === 0) return {};
   const at = lineList(

@@ -621,7 +621,7 @@ test("a failed recovery stops eject, names the journal, and keeps the cause", as
     );
     assert.match(
       error.message,
-      /^eject stopped before removing anything, because recovering the pending artifact transaction in \.calavera\/artifact-transaction\.json failed: Invalid artifact transaction journal\./,
+      /^eject stopped before removing anything, because recovering the pending artifact transaction in \.calavera\/artifact-transaction\.json failed: Invalid artifact transaction journal\. Once that is fixed, run eject again\.$/,
     );
     assert.equal(
       /** @type {Error} */ (error.cause).message,
@@ -1067,6 +1067,7 @@ test(
       await chmod(`${SKILL_PATH}/private`, 0o000);
       try {
         const skill = item(await planEject({ guidance, loadFormatter, dryRun: true }), SKILL_PATH);
+        assert.equal(skill.edits, "cannot-detect");
         assert.match(
           skill.reason ?? "",
           /Calavera could not list every entry of \.agents\/skills\/calavera \(EACCES.*\), so edits cannot be detected for what it could not list\.$/,

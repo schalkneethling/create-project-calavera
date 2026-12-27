@@ -972,7 +972,9 @@ removes anything.
 
 `eject` reads every item again after you approve, and removes nothing in any
 folder when one of them changed since the list. Only the contents of the cache are
-not compared. For a symbolic link, it removes the link and not what it leads to.
+not compared. When an item it deletes is a symbolic link, it deletes the link and
+not what it leads to. When a file it edits, such as `.gitignore`, is a link to
+another file in the project, it edits that file.
 It never removes a folder that holds another Git repository. When it cannot read
 all of an item, it leaves that item and removes the rest.
 

@@ -98,20 +98,17 @@ const withoutEndSlashes = (pattern) => pattern.replace(/^\//, "").replace(/\/$/,
  * The skipped line, with the later line that negates it, if any. Only `!` and the same pattern
  * counts, ignoring a slash at its start or end: Calavera does not evaluate other patterns, such as
  * `!reports/` after `reports/mutation/` (ADR-0033, Decision 6). Git lets the last matching line
- * decide, so the search starts after the last copy of the line.
+ * decide, so only the last line with the pattern counts.
  *
  * @param {string} line
- * @param {string[]} outside The file's lines outside Calavera's blocks, in order.
+ * @param {string[]} fileLines Every line of the file, in order. Git reads the ones in blocks too.
  * @returns {SkippedIgnoreLine}
  */
-function skippedIgnoreLine(line, outside) {
-  const negatedBy = outside
-    .slice(outside.lastIndexOf(line) + 1)
-    .find(
-      (later) =>
-        later.startsWith("!") && withoutEndSlashes(later.slice(1)) === withoutEndSlashes(line),
-    );
-  return negatedBy === undefined ? { line } : { line, negatedBy };
+function skippedIgnoreLine(line, fileLines) {
+  const last = fileLines.findLast(
+    (other) => withoutEndSlashes(other.replace(/^!/, "")) === withoutEndSlashes(line),
+  );
+  return last?.startsWith("!") ? { line, negatedBy: last } : { line };
 }
 
 /**
@@ -198,12 +195,13 @@ export function planGitignoreBlocks({ contents, declared, records, command = "ap
     }
 
     const outside = linesOutsideBlocks(text);
+    const fileLines = text.split("\n").map((line) => line.replace(/\r$/, ""));
     const inBlock = new Set(found.current.split("\n"));
     const isSkipped = (/** @type {string} */ line) => !inBlock.has(line) && outside.includes(line);
     const lines = declaredLines.filter((line) => !isSkipped(line));
     const skippedLines = declaredLines
       .filter(isSkipped)
-      .map((line) => skippedIgnoreLine(line, outside));
+      .map((line) => skippedIgnoreLine(line, fileLines));
     const skipped = skippedLines.length > 0 ? { skippedLines } : {};
     const wanted = lines.join("\n");
     // A recorded line the person moved to their own lines is not an edit.

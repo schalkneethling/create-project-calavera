@@ -1231,3 +1231,22 @@ test("apply skips the lines the person's .gitignore holds, records only its bloc
     );
   });
 });
+
+test("the last line with the same pattern decides whether a skipped line is negated", () => {
+  const line = "reports/mutation/";
+  /** @param {string} contents */
+  const skipped = (contents) =>
+    planGitignoreBlocks({
+      contents,
+      declared: [{ integration: "stryker", lines: [line] }],
+      records: [],
+    }).changes[0]?.skippedLines;
+  assert.deepEqual(skipped(`${line}\n!${line}\n/${line}\n`), [{ line }]);
+  assert.deepEqual(skipped(`${line}\n!${line}\n${line}\n`), [{ line }]);
+  assert.deepEqual(skipped(`${line}\n!/${line}\n!${line}\n`), [{ line, negatedBy: `!${line}` }]);
+  // Git also reads the lines of another block, whether Calavera still knows it or not.
+  assert.deepEqual(
+    skipped(`${line}\r\n# calavera:legacy:start\r\n!${line}\r\n# calavera:legacy:end\r\n`),
+    [{ line, negatedBy: `!${line}` }],
+  );
+});

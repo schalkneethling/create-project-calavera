@@ -189,6 +189,33 @@ for (const path of ["calavera.config.json", "recipes/tooling.json"]) {
   }
 }
 
+test("eject stops for another spelling of calavera.config.json when the file does not exist", async () => {
+  await inProject(async ({ holder, project }) => {
+    await rm("calavera.config.json");
+    await mkdir("other/deep", { recursive: true });
+    await symlink("other/deep", "linked");
+    for (const config of [
+      "calavera.config.json/",
+      "calavera.config.json/.",
+      `${project}/calavera.config.json/`,
+      // The system reads this as `other/calavera.config.json`.
+      "linked/../calavera.config.json",
+      "missing/../calavera.config.json",
+    ]) {
+      await assertRefused(holder, config, /names nothing/);
+    }
+    for (const config of [
+      "calavera.config.json",
+      "./calavera.config.json",
+      "src/../calavera.config.json",
+    ]) {
+      const { result, error } = await eject(["--dry-run", "--config", config]);
+      assert.equal(error, undefined, config);
+      assert.ok(result, config);
+    }
+  });
+});
+
 test("eject stops when .. after a link leads to another recipe than the text of the path names", async () => {
   await inProject(async ({ holder, project }) => {
     // The system follows the link first, so `linked/../tooling.json` is `other/tooling.json`.
@@ -218,7 +245,7 @@ for (const config of ["package.json", "PACKAGE.JSON", "src/../Package.json", "pa
 
 test(
   "a recipe that cannot be read stops eject with its cause, and stays",
-  { skip: process.getuid?.() === 0 && "root reads every file" },
+  { skip: process.platform === "win32" || process.getuid?.() === 0 ? "needs POSIX modes" : false },
   async () => {
     await inProject(async ({ holder }) => {
       await write("private/tooling.json", RECIPE);

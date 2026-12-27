@@ -6,7 +6,7 @@
 
 In a workspace, `eject` covers every folder, whichever one you run it in. Submodules and other nested repositories are only reported.
 
-The `# calavera:<id>` marker lines in `.gitignore` and `.vite-hooks/` go too, and the lines between them stay. `apply` no longer adds a line that such a file already holds, and its dry run lists that line in `skippedLines`.
+The `# calavera:<id>` marker lines in `.gitignore` and `.vite-hooks/` go too, and the lines between them stay. The `artifact-cache` block goes whole, so move a line you added there out of the block first. `apply` no longer adds a line that such a file already holds, and its dry run lists that line in `skippedLines`.
 
 The skills, subagents, and hooks you installed stay, edited or not, with their wiring. The only skill `eject` removes is Calavera's own.
 
