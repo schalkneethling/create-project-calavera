@@ -1169,3 +1169,19 @@ test("the Varlock lines in .gitignore stay, and Calavera's own lines go", async 
     assert.doesNotMatch(ignored, /calavera/i);
   });
 });
+
+test("a line of the person's saved during the run stays in each file that the run wrote its lines into", async (t) => {
+  const hook = ".vite-hooks/pre-commit";
+  await inProject({ ".gitignore": "mine\n" }, async () => {
+    beforeCleanup(t, async () => {
+      for (const path of [".gitignore", hook]) await fsPromises.appendFile(path, "# late\n");
+    });
+    const result = await apply(FULL);
+    assert.deepEqual(withOutcome(result, "kept"), []);
+    for (const path of [".gitignore", hook]) {
+      const contents = await readFile(path, "utf8");
+      assert.match(contents, /# late\n$/, path);
+      assert.doesNotMatch(contents, /calavera:/, path);
+    }
+  });
+});
