@@ -37,6 +37,40 @@ test("the new project command is offered only from CLI 4.0.0", async ({ page }) 
   await expect(page.getByRole("radio", { name: "Default" })).toBeAttached();
 });
 
+// #1604, ADR-0035, Decision 10: a 7.x CLI refuses --managed and keeps the recipe, so the page
+// describes the new default only once the published CLI has it.
+test("the managed command and the words about the new default are offered only from CLI 8.0.0", async ({
+  page,
+}) => {
+  const managedStart = page.getByRole("region", { name: "Or start a project Calavera manages" });
+  const removal = page.locator("#apply-removes");
+  const newProjectMode = page.locator("#new-project-mode");
+
+  await openComposer(page, "7.2.0");
+  await expect(page.locator("#next-commands li")).toHaveCount(2);
+  await expect(managedStart).toBeHidden();
+  await expect(removal).toBeHidden();
+  await expect(newProjectMode).toBeHidden();
+
+  await openComposer(page, "8.0.0");
+  await expect(removal).toBeVisible();
+  await expect(removal).toContainText("removes Calavera's own files, including the recipe");
+  await expect(newProjectMode).toBeVisible();
+  await expect(newProjectMode).toContainText("does not manage");
+  await expect(managedStart).toBeVisible();
+  await expect(managedStart.locator("code")).toHaveText(
+    "npm create project-calavera -- --managed --config calavera.config.json --new",
+  );
+  await expect(
+    managedStart.getByRole("button", { name: "Copy the managed project command" }),
+  ).toBeVisible();
+
+  await page.getByRole("radio", { name: "pnpm" }).check();
+  await expect(managedStart.locator("code")).toHaveText(
+    "pnpm dlx create-project-calavera --managed --config calavera.config.json --new",
+  );
+});
+
 test("clicking a row checkbox toggles the selection without toggling its details", async ({
   page,
 }) => {

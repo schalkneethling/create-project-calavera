@@ -217,7 +217,9 @@ already exist." Merge means "append only the missing Calavera-recommended lines
 to an existing project-owned file." Generate means "write the full file from the
 recipe and track it as Calavera-managed."
 
-After `apply`, scaffolded and merged files should not appear in managed state. A
+In a project that Calavera manages, scaffolded and merged files should not appear
+in managed state after `apply`. In any other project, `apply` removes the state at
+its end, and every file belongs to the project (ADR-0035). A
 state file for a recipe that includes Varlock should track files Calavera fully
 generates and owns, but not `.env.schema` or `.gitignore`:
 

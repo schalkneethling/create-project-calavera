@@ -119,6 +119,11 @@ Calavera validates the recipe before `vp create` runs, copies it into the
 scaffolded project as `calavera.config.json`, and prints the preview and apply
 commands for it. It does not apply the recipe.
 
+Calavera does not manage a project that starts this way: the first apply installs
+the tooling and then removes Calavera's own files, including the recipe. To start
+a project that Calavera manages, put `--managed` before `--new`, for example
+`npm create project-calavera -- --managed --new` (ADR-0035).
+
 ## Add Calavera to an existing Vite+ project
 
 Scaffold with `vp create`, then bootstrap Calavera from the new project root
@@ -299,6 +304,12 @@ install command yourself instead, it changes the text, so Calavera leaves the
 file as the install wrote it, and `vp check --fix` in the ancestor formats it.
 A stopped `apply` leaves `.calavera/state.json` next to the new
 `package.json`.
+
+In a project that Calavera does not manage, which is the default, a finished
+`apply` removes `.calavera/state.json` and the record with it. `apply
+--no-install` therefore keeps no record there, and its summary ends with the
+install command. That command changes the text of `package.json`, so run
+`vp check --fix` in the ancestor afterward.
 
 Calavera runs that `vp fmt` in the new project's directory, not in the
 ancestor's. Runs against vite-plus 1.7.0, under a single ancestor project and

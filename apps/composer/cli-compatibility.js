@@ -70,6 +70,14 @@ export function versionMeetsMinimum(version, minimumVersion) {
   return compareVersions(version, minimumVersion) >= 0;
 }
 
+// The first CLI that has --managed, and whose apply removes Calavera's own files from a project it
+// does not manage (ADR-0035, Decision 10). An earlier one refuses the flag and keeps the files.
+const MANAGED_MODE_CLI_VERSION = "8.0.0";
+
+export function startsManagedProjects(cliVersion) {
+  return versionMeetsMinimum(cliVersion, MANAGED_MODE_CLI_VERSION);
+}
+
 export function versionSatisfiesCompatibility(version, compatibility) {
   if (!validRange(compatibility)) {
     throw new Error(`Invalid Calavera compatibility range: ${compatibility}.`);

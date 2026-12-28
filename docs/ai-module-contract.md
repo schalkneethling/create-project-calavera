@@ -83,9 +83,14 @@ Legacy AI item `src` values resolve through the shared artifact catalog and must
 - `hook`: `hooks/<name>`
 - `agent`: `agents/<name>.md`
 
-A legacy item cannot record inputs. `apply`, `update`, their dry runs, and the MCP `dry_run_apply` and `apply_recipe` tools refuse, before writing anything, a legacy item that selects an artifact that declares wiring or inputs, and name `artifacts migrate`, which rewrites each legacy item as an ID item.
+A legacy item cannot record inputs. `apply`, `update`, their dry runs, and the MCP `dry_run_apply` and `apply_recipe` tools refuse, before writing anything, a legacy item that selects an artifact that declares wiring or inputs. In a managed project, the error names `artifacts migrate`, which rewrites each legacy item as an ID item. That command stops in any other project, so there the error prints the ID item to put in its place.
 
 ## Managed State And Write Safety
+
+This section describes a project that Calavera manages. In a project that it does
+not manage, which is the default, `apply` uses the same checks while it runs and
+then removes `.calavera/`, so no record is left, the installed files are the
+user's, and `clean` removes none of them (ADR-0035).
 
 Calavera's managed state lives in `.calavera/state.json`. Generated files are
 tracked under `managedFiles` with their destination path and content hash. AI

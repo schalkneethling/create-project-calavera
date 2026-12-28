@@ -1987,15 +1987,15 @@ test("--managed after --new, and without --new, stop before anything runs", asyn
   for (const [args, message] of /** @type {[string[], string][]} */ ([
     [
       ["--yes", "--new", "vite:library", "--managed", "--directory", "my app"],
-      "--managed goes before --new, because Vite+ gets everything after --new. Nothing ran. Run: create-project-calavera --yes --managed --new vite:library --directory 'my app'",
+      "--managed goes before --new, because Vite+ gets everything after --new. Nothing ran. Run: npm create project-calavera -- --yes --managed --new vite:library --directory 'my app'",
     ],
     [
       ["--managed", "--new", "vite:library", "--managed"],
-      "Run: create-project-calavera --managed --new vite:library",
+      "Run: npm create project-calavera -- --managed --new vite:library",
     ],
     [
       ["--new", "vite", "--managed", "--", "--managed"],
-      "Run: create-project-calavera --managed --new vite -- --managed",
+      "Run: npm create project-calavera -- --managed --new vite -- --managed",
     ],
     ...["apply", "init", "update"].map((command) => [
       [command, "--managed"],
@@ -2015,6 +2015,32 @@ test("--managed after --new, and without --new, stop before anything runs", asyn
   ]);
   assert.deepEqual(await readInvocations(workspace.log), []);
   assert.deepEqual(await readdir(workspace.work), []);
+});
+
+test("--managed after --new prints a command that the launcher that started Calavera can run", async () => {
+  await using workspace = await createTemporaryWorkspace("managed-refusal-launcher");
+  for (const [userAgent, command] of [
+    [
+      "npm/11.6.0 node/v24.24.0 darwin arm64",
+      "npm create project-calavera -- --managed --new vite",
+    ],
+    [
+      "pnpm/12.9.1 npm/? node/? darwin arm64",
+      "pnpm dlx create-project-calavera --managed --new vite",
+    ],
+    [
+      "yarn/4.18.1 npm/? node/? darwin arm64",
+      "yarn dlx create-project-calavera --managed --new vite",
+    ],
+    ["bun/1.3.0 npm/? node/? darwin arm64", "bunx create-project-calavera --managed --new vite"],
+  ]) {
+    const result = await runCli(workspace, ["--new", "vite", "--managed"], {
+      npm_config_user_agent: userAgent,
+    });
+    assert.equal(result.code, 1);
+    assert.ok(result.stderr.includes(`Nothing ran. Run: ${command}\n`), result.stderr);
+  }
+  assert.deepEqual(await readInvocations(workspace.log), []);
 });
 
 test("--managed --new in a folder that holds a project says that --init does not manage it", async () => {

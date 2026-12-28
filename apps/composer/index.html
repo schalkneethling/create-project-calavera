@@ -89,6 +89,10 @@
             then needs a recipe: <a href="#composer">compose one below</a> and save it into the
             project.
           </p>
+          <p class="hint" id="new-project-mode" hidden>
+            Calavera does not manage a project that starts this way: the first apply installs the
+            tooling and then removes Calavera's own files.
+          </p>
         </div>
         <div class="command">
           <code>npm create project-calavera -- --new</code>
@@ -368,7 +372,29 @@
           <section class="next-commands" aria-labelledby="next-commands-heading">
             <h3 class="group-heading" id="next-commands-heading">Then, in your project folder</h3>
             <ol class="command-steps" id="next-commands"></ol>
+            <p class="hint" id="apply-removes" hidden>
+              Apply installs the tooling and then removes Calavera's own files, including the
+              recipe. The dry run lists each file it removes. In a project that Calavera already
+              manages, these files stay.
+            </p>
             <div class="command-step" id="optional-command"></div>
+            <section
+              class="next-commands"
+              id="managed-start"
+              aria-labelledby="managed-start-heading"
+              hidden
+            >
+              <h4 class="group-heading" id="managed-start-heading">
+                Or start a project Calavera manages
+              </h4>
+              <p class="hint">
+                Calavera then keeps its recipe and its records in the project, so you can update the
+                tooling later. Run this command in the folder that holds the saved recipe. It
+                creates a new project in a folder below it. You cannot turn on management in a
+                project that already exists.
+              </p>
+              <div class="command-step" id="managed-command"></div>
+            </section>
           </section>
           <section class="recipe-output" aria-labelledby="output-heading">
             <h3 class="group-heading" id="output-heading">calavera.config.json</h3>

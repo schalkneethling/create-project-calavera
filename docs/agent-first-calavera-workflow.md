@@ -12,6 +12,13 @@ managed state, `doctor`, `update`, `clean`, and apply dry-run output. Vite+ and
 other starters own routes, components, framework files, starter dependencies,
 and project-specific app commands.
 
+By default, Calavera does not stay in the project. Apply installs the tooling and
+then removes Calavera's own files: the recipe, `.calavera/`, the guidance, the
+Calavera skill, the MCP registration, and the marker comments. Only a project
+that starts with `--managed --new`, or one that an earlier release applied and
+whose records are still there, keeps them. See
+[What stays in your project](../README.md#what-stays-in-your-project).
+
 ## Recommended MCP-First Agent Flow
 
 From the project root:
@@ -36,7 +43,9 @@ reads that recipe and installs the base skill only when the recipe selects
 `skill-calavera`; without `--config`, it always installs the skill
 ([ADR-0026](adr/0026-bootstrap-skill-follows-the-recipe.md)). It writes MCP setup notes only when the
 user chooses skip/manual or project-local MCP config cannot be written. It does
-not scaffold app code.
+not scaffold app code, and it does not make Calavera manage the project. In a
+project that Calavera does not manage, the next apply removes what the bootstrap
+wrote; run `--init` again when you want the MCP tools back.
 
 The guidance is in `CALAVERA.md`. In `AGENTS.md`, the bootstrap adds one marked
 section that points to it and leaves every other line as it was, and it creates
@@ -206,22 +215,27 @@ Use Calavera for this project. First verify that the Calavera MCP tools are avai
 
 The approval boundary is the dry run. Agents should call `dry_run_apply`, show
 the proposed file changes, package scripts, dependencies, and AI artifacts, then
-call `apply_recipe` only after explicit approval.
+call `apply_recipe` only after explicit approval. The result reports in `managed`
+whether Calavera manages the project. When it is `false`, `removals` lists each of
+Calavera's own files that `apply_recipe` removes at its end. Agents should show
+each entry before approval, say that the MCP tools and the recipe are gone
+afterward, and show each entry that `apply_recipe` returns as `kept` or `failed`.
 If the MCP transport closes or reports `-32000` during or immediately after
 `apply_recipe`, agents should treat the apply outcome as unknown instead of
 failed. Inspect `calavera.config.json`, `.calavera/state.json`, generated files,
-and package metadata before retrying the apply.
-Files listed by `dry_run_apply` are Calavera-managed outputs. Agents should not
-hand-write or edit them; `apply_recipe` or `create-project-calavera apply`
+and package metadata before retrying the apply. In a project that Calavera does
+not manage, a finished apply has removed the first two.
+Agents should not hand-write or edit the files that `dry_run_apply` lists;
+`apply_recipe` or `create-project-calavera apply`
 creates them after approval.
 Each entry of `result.autoInstalledArtifacts` names an artifact that apply
 locks before it applies the recipe. Its `filesAlreadyMatch` field is `true`
 when the files in the project already match the version apply locks, for
 example after a bootstrap installed the skill before the project had a lock.
 Apply then writes none of that artifact's files, and `changes` lists each of
-them with `type: "unchanged"`. Apply still locks the version, stores the
-package under `.calavera/packages/`, and records the artifact in
-`.calavera/state.json`. The
+them with `type: "unchanged"`. In a managed project, apply still locks the
+version, stores the package under `.calavera/packages/`, and records the artifact
+in `.calavera/state.json`. The
 `apply --dry-run --json` output carries the same field.
 
 If inspection finds likely conflicts, the agent should pause before applying
@@ -279,6 +293,21 @@ npm create project-calavera -- --new vite:library --no-interactive --package-man
 
 The pnpm, Yarn, and Bun launchers take `--new` directly, for example
 `pnpm dlx create-project-calavera --new vite:library`.
+
+`--new` starts a project that Calavera does not manage, so its first apply removes
+Calavera's own files. To start a project that Calavera manages, put `--managed`
+before `--new`:
+
+```bash
+npm create project-calavera -- --managed --new vite:library
+```
+
+Calavera records the choice in `.calavera/state.json` right after `vp create`,
+before it copies a recipe or runs the bootstrap. After `--new`, `--managed` would
+go to Vite+, so Calavera stops before anything runs and prints the command in the
+right order. In a workspace, the new project takes the mode of the workspace:
+`--new` starts a managed project in a managed workspace, and `--managed --new`
+stops after `vp create` in a workspace that Calavera does not manage.
 
 Before it starts `vp create`, Calavera shows the exact command and working
 directory, states what Vite+ may do, and asks for confirmation. The answer
@@ -452,6 +481,9 @@ npm create project-calavera init -- --profile default --package-manager pnpm --t
 are close because npm create treats `init` as the package command and requires
 `-- --init` when forwarding a flag to the package.
 
+In a project that Calavera does not manage, apply removes
+`calavera.config.json` at its end. Run `init` again to add tooling later.
+
 ## Web UI Flow
 
 Use the hosted composer or local Vite app when you prefer a browser surface:
@@ -480,7 +512,8 @@ Use the package manager you selected for the recipe:
 
 Run these commands from the folder that contains `calavera.config.json`.
 Bootstrap is optional and useful for agent-led work. The dry run is the review
-step. Apply is the step that writes files and may install dependencies. The
+step. Apply is the step that writes files, may install dependencies, and removes
+Calavera's own files from a project that Calavera does not manage. The
 extra `--` appears only in npm commands because npm create needs it before
 forwarded flags; the `dlx` and `bunx` commands do not.
 

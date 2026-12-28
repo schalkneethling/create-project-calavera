@@ -1734,8 +1734,14 @@ export function parseArgs(rawArgs) {
         ...parsed.newArgs.slice(own.length),
       ];
       const before = args.filter((arg) => arg !== "--managed");
+      const launcher = launchingPackageManager(process.env.npm_config_user_agent) ?? "npm";
+      const command = runnerCommand(
+        projectLocalCommandCatalog[launcher],
+        [],
+        [...before, "--managed", "--new", ...forwarded],
+      );
       throw new Error(
-        `--managed goes before --new, because Vite+ gets everything after --new. Nothing ran. Run: create-project-calavera ${[...before, "--managed", "--new", ...forwarded].map(quoteShellToken).join(" ")}`,
+        `--managed goes before --new, because Vite+ gets everything after --new. Nothing ran. Run: ${command}`,
       );
     }
 

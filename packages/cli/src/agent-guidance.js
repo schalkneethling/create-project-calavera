@@ -56,10 +56,12 @@ function createAgentBootstrapGuidanceBody() {
 - Start with \`inspect_project\`, \`list_profiles\`, \`list_integrations\`, and \`list_ai_artifacts\`; use \`describe_integration\` when the user asks for more information or an option needs explanation.
 - Compose recipes with \`compose_recipe\`, validate them with \`validate_recipe\`, and explain the selected integrations with \`explain_recipe\`.
 - Always present \`dry_run_apply\` output to the user before changing files.
+- \`inspect_project\` and \`dry_run_apply\` report in \`managed\` whether Calavera manages this project. When it is \`false\`, \`apply_recipe\` installs the tooling and then removes Calavera's own files: the recipe, \`.calavera/\`, this file, the Calavera skill, and the MCP registration. Tell the user this and show them each entry in \`removals\` before they approve. When it is \`null\`, Calavera cannot tell, so show the user the finding that says why and stop.
+- After \`apply_recipe\`, show the user each entry in \`removals\` that is \`kept\` or \`failed\`, with its reason. Unless a reason names another step, \`create-project-calavera eject\`, which the user runs, finishes the removal.
 - Call \`apply_recipe\` only after the user explicitly approves the dry-run result.
-- When the recipe selects an artifact, or \`force: true\` would replace something, \`dry_run_apply\` writes only in \`.calavera/tmp/\`, where \`apply-plan.json\` records the artifact versions \`apply_recipe\` installs and the items it replaces. When \`apply_recipe\` stops on that plan, because the recipe, the artifact lock, or an item to replace changed, run \`dry_run_apply\` again and ask the user to approve the new result before retrying.
-- If the MCP transport closes or reports \`-32000\` during or immediately after \`apply_recipe\`, treat the outcome as unknown instead of failed. Inspect \`calavera.config.json\`, \`.calavera/state.json\`, generated files, and package metadata before retrying the apply.
-- Treat files listed by \`dry_run_apply\` as Calavera-managed outputs. Do not hand-write or edit them; let \`apply_recipe\` or \`create-project-calavera apply\` create them after approval.
+- When the recipe selects an artifact, or \`apply_recipe\` would replace something with \`force: true\` or remove something, \`dry_run_apply\` writes only in \`.calavera/tmp/\`, where \`apply-plan.json\` records the artifact versions \`apply_recipe\` installs and the items it replaces or removes. When \`apply_recipe\` stops on that plan, because the recipe, the artifact lock, or an item to replace or remove changed, run \`dry_run_apply\` again and ask the user to approve the new result before retrying.
+- If the MCP transport closes or reports \`-32000\` during or immediately after \`apply_recipe\`, treat the outcome as unknown instead of failed. Inspect \`calavera.config.json\`, \`.calavera/state.json\`, generated files, and package metadata before retrying the apply. In a project that Calavera does not manage, a finished apply has removed the first two.
+- Do not hand-write or edit the files \`dry_run_apply\` lists; let \`apply_recipe\` or \`create-project-calavera apply\` create them after approval.
 - Use AskUserTool or the agent client's equivalent when available for profile choices, conflict decisions, and apply approval.
 
 MCP setup notes live in \`${AGENT_BOOTSTRAP_MCP_FILE}\`.
@@ -251,11 +253,18 @@ including the command each \`package.json\` script in \`scriptChanges\` will run
 and, for a changed or renamed script, the command it replaces, and each script in
 \`keptScripts\` that Calavera keeps as the user's own, with the dry
 run that shows what would replace it, then wait for explicit approval before calling \`apply_recipe\`.
-When the recipe selects an artifact, or \`force: true\` would replace something, the dry
-run writes only in \`.calavera/tmp/\`, where \`apply-plan.json\` records the artifact
-versions \`apply_recipe\` installs and the items it replaces. When \`apply_recipe\`
-stops on that plan, because the recipe, the artifact lock, or an item to replace changed, run
-\`dry_run_apply\` again and ask the user to approve the new result before retrying.
+When the recipe selects an artifact, or \`apply_recipe\` would replace something with
+\`force: true\` or remove something, the dry run writes only in \`.calavera/tmp/\`, where
+\`apply-plan.json\` records the artifact versions \`apply_recipe\` installs and the items it
+replaces or removes. When \`apply_recipe\` stops on that plan, because the recipe, the
+artifact lock, or an item to replace or remove changed, run \`dry_run_apply\` again and ask the user to approve the new result before retrying.
+
+\`dry_run_apply\` reports in \`managed\` whether Calavera manages the project. When it is
+\`false\`, \`apply_recipe\` installs the tooling and then removes Calavera's own files: the
+recipe, \`.calavera/\`, the guidance, these notes, the Calavera skill, and the MCP
+registration. Tell the user this, and show them each entry in \`removals\`, before they
+approve. After the apply, show them each entry that is \`kept\` or \`failed\`, with its
+reason.
 
 \`force: true\` replaces the user's own versions of managed files, AI artifacts, and
 \`package.json\` scripts with Calavera's. Pass it to \`apply_recipe\` only after
@@ -269,7 +278,8 @@ unapproved dry-run result.
 If the MCP transport closes or reports \`-32000\` during or immediately after
 \`apply_recipe\`, treat the apply outcome as unknown instead of failed. Inspect
 \`calavera.config.json\`, \`.calavera/state.json\`, generated files, and package
-metadata before retrying the apply.
+metadata before retrying the apply. In a project that Calavera does not manage, a
+finished apply has removed the first two.
 
 Before composing a recipe, call \`inspect_project\` or inspect the project for existing tooling files such as \`package.json\`, \`calavera.config.json\`, \`.editorconfig\`, and \`.stylelintrc.json\`. Mention likely conflicts or local conventions before proposing changes. If conflicts exist, say whether they are hard stops or migration decisions, then use \`dry_run_apply\` to show the impact when adoption is still possible.
 
