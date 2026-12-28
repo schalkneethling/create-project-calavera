@@ -330,6 +330,7 @@ import {
   JSONParseError,
   parseJSON,
   readJSON,
+  refuseDanglingLink,
   replaceText,
   writeJSON,
 } from "./utils/fs.js";
@@ -3687,8 +3688,8 @@ async function planAndApplyRecipe(
   await refuseLinkedCalaveraFolders();
   // #1434 (follows from #1239 and #1193): apply writes the state file through a link there, so a
   // link that leads outside the project stops every run, a dry run as well, with the bootstrap's
-  // check and message. A link whose target stays inside the project is followed.
-  await refuseFileLinksOutsideProject([STATE_FILE]);
+  // check and message. A link to a file inside the project is followed.
+  await refuseStateLink();
   const applyHere = () =>
     applyRecipeHere(
       recipeInput,
@@ -3779,7 +3780,7 @@ async function applyRecipeHere(
     // file is checked again before anything reads or writes it. A link that is already there is
     // refused by the first check, in a dry run and a real run alike; this one matters only when
     // the rollback put a link back, and it alone would also refuse an existing link in a real run.
-    await refuseFileLinksOutsideProject([STATE_FILE]);
+    await refuseStateLink();
   }
   // A recipe that cannot apply in this directory stops before anyone is asked for an input value.
   // These checks read only the selections and the package manager, which inputs do not change.
@@ -5917,8 +5918,10 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // other files are checked once their plans below show that this run writes them, so a link to a
   // file that is only read, such as AGENTS.md linked to a monorepo's root guidance, keeps working.
   // These first checks come before the prompts, so a run that cannot go ahead asks nothing; all of
-  // them run again before the first write, with the checks that need the whole plan.
-  await refuseFileLinksOutsideProject([AGENT_BOOTSTRAP_MCP_FILE, STATE_FILE]);
+  // them run again before the first write, with the checks that need the whole plan. Only the check
+  // for a state link that leads to no file (ADR-0035, Decision 1) runs again with the state's write.
+  await refuseFileLinksOutsideProject([AGENT_BOOTSTRAP_MCP_FILE]);
+  await refuseStateLink();
   await refuseLinkedAgentBootstrapMcpConfig(bootstrapOptions.mcpHarness);
 
   // #669: the Markdown Calavera writes is formatted by the project's formatter before anything is
@@ -7855,6 +7858,15 @@ async function refuseLinkedCalaveraFolders() {
 }
 
 /**
+ * Stops a command that writes the state when a link there leads outside the project (#1434), or to no
+ * file at all (ADR-0035, Decision 1).
+ */
+async function refuseStateLink() {
+  await refuseFileLinksOutsideProject([STATE_FILE]);
+  await refuseDanglingLink(STATE_FILE);
+}
+
+/**
  * Cleans the stale managed items, and then removes the apply plan an earlier dry run left, with
  * leftover temporary plan files, whatever the plan holds and whether or not the state exists
  * (ADR-0024, Decision 4). It also removes a plan an earlier release left, which it lists in
@@ -7870,7 +7882,7 @@ async function clean(options) {
   await refuseLinkedCalaveraFolders();
   // #1434: clean rewrites the state file through a link there, so a link that leads outside the
   // project stops every run before clean reads the state through it, as apply's check does.
-  await refuseFileLinksOutsideProject([STATE_FILE]);
+  await refuseStateLink();
   /** @type {{ cancelled?: boolean }} */
   const outcome = {};
   // Read before the approval, so clean deletes only the folders its prompt names, as they were.

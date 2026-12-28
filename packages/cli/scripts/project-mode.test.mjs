@@ -9,6 +9,7 @@ import test from "node:test";
 
 import { findProjectMode } from "../src/project-mode.js";
 import { normalizeState } from "../src/state.js";
+import { findProjectFolders } from "../src/workspace-folders.js";
 
 const STATE = ".calavera/state.json";
 const LOCK = ".calavera/artifacts.lock.json";
@@ -350,6 +351,8 @@ for (const [folder, mode] of /** @type {const} */ ([
   ["packages/b", 0o444],
   ["packages", 0o000],
   ["packages", 0o111],
+  // Its names can be listed, but nothing below it can be reached.
+  ["packages", 0o444],
 ])) {
   test(`a workspace with ${folder} at mode ${mode.toString(8).padStart(3, "0")} is unknown, because a managed member can be in it`, async (t) => {
     if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
@@ -368,6 +371,52 @@ for (const [folder, mode] of /** @type {const} */ ([
     });
   });
 }
+
+test("a folder in the middle of a pattern that can be listed but not entered is the one that is named", async (t) => {
+  if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
+  const files = {
+    "package.json": { workspaces: ["groups/*/apps/*"] },
+    "groups/one/apps/a/package.json": {},
+    [`groups/one/apps/a/${STATE}`]: MANAGED,
+    "groups/two/apps/b/package.json": {},
+  };
+  await inProject(files, async (root) => {
+    for (const locked of ["groups", "groups/one", "groups/one/apps"]) {
+      const path = join(root, locked);
+      await chmod(path, 0o444);
+      try {
+        const { unreadableFolders } = await findProjectFolders(root);
+        assert.deepEqual(
+          unreadableFolders.map(({ message }) => message.match(/because (.+) cannot be read/)?.[1]),
+          [path],
+        );
+        assert.equal(await modeOf(root), "unknown (unreadable) .");
+      } finally {
+        await chmod(path, 0o755);
+      }
+    }
+  });
+});
+
+test("a member whose repository cannot be told makes the mode unknown, and is no member", async (t) => {
+  if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
+  const files = { ...WORKSPACE, "locked/git": "", [`packages/b/${STATE}`]: MANAGED };
+  await inProject(files, async (root) => {
+    await symlink("../../locked/git", join(root, "packages/b/.git"));
+    await chmod(join(root, "locked"), 0o000);
+    try {
+      const { folders, unreadableFolders } = await findProjectFolders(root);
+      assert.deepEqual(folders, [join(root, "packages/a"), root]);
+      assert.deepEqual(
+        unreadableFolders.map(({ cause }) => /** @type {NodeJS.ErrnoException} */ (cause).code),
+        ["EACCES"],
+      );
+      assert.equal(await modeOf(root), "unknown (unreadable) .");
+    } finally {
+      await chmod(join(root, "locked"), 0o755);
+    }
+  });
+});
 
 test("an unreadable folder counts too when the pattern names it in braces", async (t) => {
   if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);

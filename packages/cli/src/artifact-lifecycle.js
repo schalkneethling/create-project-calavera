@@ -76,6 +76,7 @@ import {
   isPathInside,
   parseJSON,
   readJSON,
+  refuseDanglingLink,
   writeAtomicText,
 } from "./utils/fs.js";
 import { FormatterFailure } from "./utils/formatter-failure.js";
@@ -2196,6 +2197,7 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
   const stagedSelections = selections.filter((_selection, index) => staged[index]);
   // #1193: a linked folder stops the command before the cache block below writes anything.
   await refuseLinkedArtifactFolders(artifactInstallFolders(stagedRecipe, stagedSelections));
+  await refuseDanglingLink(STATE_PATH);
   // #960: the cache block is planned and committed before anything resolves, so an edited block
   // stops the command before the registry fills the cache, and a cache the registry fills is
   // ignored even when the install fails afterwards. The install then reads the recorded block

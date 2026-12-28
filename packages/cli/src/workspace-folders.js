@@ -113,9 +113,19 @@ function expandBraces(pattern) {
 }
 
 /**
+ * @param {string} path
+ * @param {Error} cause
+ */
+function unreadableFolderError(path, cause) {
+  const message = `Calavera cannot tell which folders belong to this workspace, because ${path} cannot be read: ${cause.message}`;
+  return new Error(message, { cause });
+}
+
+/**
  * An error for each folder that the patterns match, or that lies on the way to a match, and that this
  * process may not read. `glob` skips such a folder without an error, so a member in it goes unseen. A
- * folder that cannot belong to the project of the workspace root `directory` is left out.
+ * folder that cannot belong to the project of the workspace root `directory` is left out, and so is one
+ * below another folder with an error.
  *
  * @param {string} directory
  * @param {string[]} patterns
@@ -134,12 +144,15 @@ async function unreadableFolderErrors(directory, patterns) {
     if (!entry.isDirectory()) continue;
     const path = join(entry.parentPath, entry.name);
     await access(path, constants.R_OK | constants.X_OK).catch(async (cause) => {
-      if ((await outsidePathReason(directory, path)) !== undefined) return;
-      const message = `Calavera cannot tell which folders belong to this workspace, because ${path} cannot be read: ${cause.message}`;
-      errors.set(path, new Error(message, { cause }));
+      // The path cannot be checked below a folder that can be listed but not entered.
+      const reason = await outsidePathReason(directory, path).catch(() => undefined);
+      if (reason === undefined) errors.set(path, unreadableFolderError(path, cause));
     });
   }
-  return [...errors.values()];
+  const paths = [...errors.keys()];
+  return [...errors]
+    .filter(([path]) => !paths.some((above) => isPathBelow(above, path)))
+    .map(([, error]) => error);
 }
 
 /**
@@ -300,10 +313,17 @@ export async function findProjectFolders(directory, { createsManifest = false } 
       rejected.set(root, outside);
       const created = createsManifest ? start : undefined;
       for (const member of await workspaceMembers(root, patterns, created)) {
-        const real = await realpath(member);
-        const reason = await outsideReason(root, member);
-        if (reason === undefined) found.add(real);
-        else outside.set(real, reason);
+        try {
+          const real = await realpath(member);
+          const reason = await outsideReason(root, member);
+          if (reason === undefined) found.add(real);
+          else outside.set(real, reason);
+        } catch (error) {
+          // For example a `.git` that is a link into a folder that this process may not enter.
+          const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+          if (code !== "EACCES") throw error;
+          unreadableFolders.push(unreadableFolderError(member, /** @type {Error} */ (error)));
+        }
       }
       return found;
     })();

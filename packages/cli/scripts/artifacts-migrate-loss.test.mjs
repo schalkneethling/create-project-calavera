@@ -101,10 +101,15 @@ test("Given a recipe whose rewrite loses nothing, when artifacts migrate runs, t
   const text = `${JSON.stringify({ ...recipe, ai: [legacy, { id: "skill-protected-branch-guard", inputs: { weight: 1.5 } }] }, null, 2)}\n`;
   const { errors, recipeText } = await migrateRecipeText(text);
   assert.deepEqual(errors, [undefined, undefined]);
-  assert.deepEqual(JSON.parse(recipeText).ai, [
-    { id: "skill-project-goal" },
-    { id: "skill-protected-branch-guard", inputs: { weight: 1.5 } },
-  ]);
+  // The migration writes the whole recipe back, so all of it is compared.
+  assert.ok(Object.keys(recipe.scripts).length > 0, "the recipe holds no scripts to lose");
+  assert.deepEqual(JSON.parse(recipeText), {
+    ...recipe,
+    ai: [
+      { id: "skill-project-goal" },
+      { id: "skill-protected-branch-guard", inputs: { weight: 1.5 } },
+    ],
+  });
 });
 
 test("Given a recipe named without .json that holds numbers, when artifacts migrate runs, then the check judges the spelling the migration writes, which is not formatted", async () => {

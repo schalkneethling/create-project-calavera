@@ -727,11 +727,7 @@ for (const dryRun of [false, true]) {
       await mkdir(join(paths.project, ".agents", "skills"), { recursive: true });
       await linkFile(paths.project, ".calavera/state.json", "../.agents/skills/calavera");
 
-      await assertRefusedInBase(
-        paths,
-        args,
-        throughRefusal(".calavera/state.json", ".agents/skills/calavera"),
-      );
+      await assertRefusedInBase(paths, args, danglingStateRefusal("../.agents/skills/calavera"));
     });
   });
 
@@ -829,6 +825,16 @@ for (const dryRun of [false, true]) {
   });
 }
 
+/**
+ * The refusal of a state link that leads to no file (ADR-0035, Decision 1). It comes before the checks
+ * of what the run creates, so a link to a folder that the run would create stops there.
+ *
+ * @param {string} target
+ */
+function danglingStateRefusal(target) {
+  return `Calavera does not write through the symbolic link .calavera/state.json, because it leads to ${target}, and no file is there (ENOENT). Put that file back, or delete the link, then run the command again.`;
+}
+
 // Adversarial review of the fix for #1432: a link to a folder that the run creates, such as
 // .agents or .calavera, was missing when it was checked, so the real run wrote several files and
 // then failed with a bare EISDIR or EEXIST. A folder where the run writes a file failed the same
@@ -848,7 +854,7 @@ const CREATED_FOLDER_CASES = [
       await mkdir(join(project, ".calavera"));
       await symlink("../.agents/calavera", join(project, ".calavera", "state.json"));
     },
-    message: throughRefusal(".calavera/state.json", ".agents/calavera"),
+    message: danglingStateRefusal("../.agents/calavera"),
   },
   {
     name: "a state file link to .codex, which the Codex config write creates",
@@ -857,7 +863,7 @@ const CREATED_FOLDER_CASES = [
       await mkdir(join(project, ".calavera"));
       await symlink("../.codex", join(project, ".calavera", "state.json"));
     },
-    message: throughRefusal(".calavera/state.json", ".codex"),
+    message: danglingStateRefusal("../.codex"),
   },
   {
     name: "an AGENTS.md link to .calavera, where the state folder goes",

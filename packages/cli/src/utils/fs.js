@@ -5,6 +5,7 @@ import {
   access,
   chmod,
   constants,
+  lstat,
   mkdir,
   realpath,
   readFile,
@@ -203,24 +204,44 @@ export async function writeAtomicText(path, text, mode) {
 }
 
 /**
- * Replaces the file at `path` as a plain write would, but through a rename: a link at `path` is followed,
- * the file keeps its permissions, and a file that this process may not write is an error. The caller has
- * checked that a link does not lead outside the project.
+ * Stops when `path` is a symbolic link that leads to no file. A write through it would create the file
+ * where the link says, and Calavera would have to work out that place on its own, because the file system
+ * gives the real path only of a file that exists.
+ *
+ * @param {string} path
+ */
+export async function refuseDanglingLink(path) {
+  if (!(await lstat(path).catch(() => undefined))?.isSymbolicLink()) return;
+  try {
+    await stat(path);
+  } catch (cause) {
+    const { code } = /** @type {NodeJS.ErrnoException} */ (cause);
+    if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") throw cause;
+    const link = nodePath.relative(resolve("."), resolve(path));
+    throw Object.assign(
+      new Error(
+        `Calavera does not write through the symbolic link ${link}, because it leads to ${await readlink(path)}, and no file is there (${code}). Put that file back, or delete the link, then run the command again.`,
+        { cause },
+      ),
+      { code },
+    );
+  }
+}
+
+/**
+ * Replaces the file at `path` as a plain write would, but through a rename: a link at `path` to a file is
+ * followed, the file keeps its permissions, and a file that this process may not write is an error. So is
+ * a link that leads to no file. The caller has checked that a link does not lead outside the project.
  *
  * @param {string} path
  * @param {string | Uint8Array} text
  */
 export async function replaceText(path, text) {
+  await refuseDanglingLink(path);
   const target = await realpath(path).catch((error) => {
-    // A cycle of links is an error here, so the call below always ends.
     if (error.code !== "ENOENT") throw error;
   });
-  if (target === undefined) {
-    const link = await readlink(path).catch(() => undefined);
-    if (link === undefined) return writeAtomicText(path, text);
-    // A dangling link: the file it leads to is created.
-    return replaceText(resolve(await realpath(dirname(path)), link), text);
-  }
+  if (target === undefined) return writeAtomicText(path, text);
   await access(target, constants.W_OK);
   return writeAtomicText(target, text, (await stat(target)).mode & 0o777);
 }

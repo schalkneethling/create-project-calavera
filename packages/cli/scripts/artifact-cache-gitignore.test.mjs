@@ -421,7 +421,15 @@ for (const { name, options, setup } of commands) {
       await assert.rejects(readdir(".calavera/.transactions"), { code: "ENOENT" });
     });
   });
+}
 
+// `artifacts update --all` differs from the install in the versions it takes, and has a dry run of its own.
+const updateAll = {
+  name: "artifacts update --all",
+  options: artifactOptions("update", { artifactAll: true }),
+  setup: artifactProject,
+};
+for (const { name, options, setup } of [...commands, updateAll]) {
   test(`${name} --dry-run reports the cache block and writes nothing`, async () => {
     await inProject(`node_modules/\n${fixtureBlock}`, async () => {
       await setup();
@@ -441,7 +449,9 @@ for (const { name, options, setup } of commands) {
       assert.deepEqual(await snapshotDirectory(), before);
     });
   });
+}
 
+for (const { name, options, setup } of commands) {
   test(`${name} stops before writing anything when the person edited the cache block`, async () => {
     await inProject(undefined, async () => {
       await setup();

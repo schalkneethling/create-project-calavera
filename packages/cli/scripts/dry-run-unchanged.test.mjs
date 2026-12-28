@@ -161,3 +161,40 @@ test("a foreign .editorconfig that Calavera did not record still yields existing
     assert.equal(dryRun.changes.find(({ path }) => path === ".editorconfig")?.type, "write");
   });
 });
+
+test("--force replaces a recorded script the user changed: the dry run warns, and apply writes and records Calavera's value (ADR-0025, ADR-0031)", async () => {
+  await inProject(async () => {
+    await applyRecipeObject(recipe, applyOptions);
+    const packageJSON = JSON.parse(await readFile("package.json", "utf8"));
+    const lint = packageJSON.scripts["lint:styles"];
+    packageJSON.scripts["lint:styles"] = "stylelint src";
+    await writeFile("package.json", `${JSON.stringify(packageJSON, null, 2)}\n`);
+    const forced = { ...applyOptions, force: true };
+
+    const dryRun = await applyRecipeObject(recipe, { ...forced, dryRun: true });
+
+    assert.deepEqual(
+      dryRun.projectInspection.findings
+        .filter(({ kind }) => kind.endsWith("package-script") || kind.endsWith("-overwrite"))
+        .map(({ kind, script, message }) => ({ kind, script, message })),
+      [
+        {
+          kind: "package-script-overwrite",
+          script: "lint:styles",
+          message: `package.json script lint:styles is "stylelint src", not Calavera's ${JSON.stringify(lint)}; apply will replace it with Calavera's value, so your value is lost unless you save a copy first.`,
+        },
+      ],
+    );
+    assert.deepEqual(dryRun.keptScripts, []);
+    assert.deepEqual(dryRun.scriptChanges, [
+      { script: "lint:styles", value: lint, previous: "stylelint src" },
+    ]);
+
+    await applyRecipeObject(recipe, forced);
+    assert.equal(JSON.parse(await readFile("package.json", "utf8")).scripts["lint:styles"], lint);
+    assert.deepEqual(
+      JSON.parse(await readFile(".calavera/state.json", "utf8")).packageScripts["lint:styles"],
+      { owner: "calavera", calaveraValue: lint },
+    );
+  });
+});

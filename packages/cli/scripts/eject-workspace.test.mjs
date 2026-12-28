@@ -992,6 +992,30 @@ test(
 );
 
 test(
+  "the bootstrap and eject finish when a folder of the workspace cannot be entered",
+  needsModes,
+  async () => {
+    for (const mode of [0o000, 0o111, 0o444]) {
+      await inWorkspace(async (root) => {
+        await manifest(".", ["packages/*"]);
+        await manifest("packages/a");
+        await chmod("packages", mode);
+        try {
+          // The bootstrap looks for the folders of the workspace too, to find the mode.
+          await agentBootstrap({ mcpHarness: "skip" });
+          assert.ok((await readFile("CALAVERA.md", "utf8")).length > 0);
+          const result = await eject(root);
+          assert.equal(result.status, "ejected", mode.toString(8));
+          await assert.rejects(readFile("CALAVERA.md"), { code: "ENOENT" });
+        } finally {
+          await chmod("packages", 0o755);
+        }
+      });
+    }
+  },
+);
+
+test(
   "a marker file that is inside the project, or could be, stops eject when it cannot be read",
   needsModes,
   async () => {

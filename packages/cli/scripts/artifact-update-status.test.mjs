@@ -2206,7 +2206,7 @@ const TIMING_DEADLINE_MS = 1_500;
 test(
   "artifacts status: after one lookup times out, the other artifacts on that registry are skipped and another registry is still checked",
   { timeout: 60_000 },
-  async () => {
+  async (t) => {
     const silentIds = ["skill-project-goal", "skill-code-review", "skill-css-tokens"];
     const healthyId = "skill-release-with-confidence";
     const lockedIds = [...silentIds, healthyId];
@@ -2242,9 +2242,19 @@ test(
           updateCheckDeadlineMs: TIMING_DEADLINE_MS,
         };
 
-        const started = performance.now();
-        const result = await runArtifactCommand(statusOptions(), services);
-        const elapsed = performance.now() - started;
+        // The deadline passes when the test says so, once the first request has arrived. So a loaded
+        // machine cannot make the lookup on the healthy registry miss it, and nothing waits.
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        let finished = false;
+        const run = runArtifactCommand(statusOptions(), services).finally(() => {
+          finished = true;
+        });
+        await silent.requested();
+        t.mock.timers.tick(TIMING_DEADLINE_MS - 1);
+        await new Promise((done) => setImmediate(done));
+        assert.equal(finished, false, "the lookup ended before its deadline");
+        t.mock.timers.tick(1);
+        const result = await run;
 
         // Only the first lookup reached the silent registry; the others sent no request.
         assert.equal(silent.requests.length, 1);
@@ -2295,10 +2305,6 @@ test(
             unsetVariables: [],
           })),
         );
-        // The one lookup that timed out waited for its deadline. The request count above, not a
-        // time bound, shows that the skipped lookups did not wait, so a loaded machine cannot
-        // make this test fail.
-        assert.ok(elapsed >= TIMING_DEADLINE_MS, `the run finished after ${elapsed} ms`);
         // The abort ended the one request: the client closed the connection it opened.
         await silent.closed();
 
