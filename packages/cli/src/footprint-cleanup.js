@@ -232,11 +232,12 @@ async function holdsWhatRunWrote(root, item, writes) {
   if (item.kind === "cache") return writes.cache && item.wholeFolder === true;
   if (item.kind === "package-folder") {
     const hash = writes.packages.get(item.path);
-    return (
-      hash !== undefined &&
-      item.wholeFolder === true &&
-      (await packageCopyHash(resolve(root, item.path))) === hash
-    );
+    if (hash === undefined || item.wholeFolder !== true) return false;
+    const folder = resolve(root, item.path);
+    const entries = await readdir(folder, { recursive: true, withFileTypes: true });
+    // The hash covers only files. The run writes nothing else, so a link is the person's.
+    const holdsOnlyFiles = entries.every((entry) => entry.isFile() || entry.isDirectory());
+    return holdsOnlyFiles && (await packageCopyHash(folder)) === hash;
   }
   const written = writes.texts.get(item.path);
   if (written === undefined) return false;

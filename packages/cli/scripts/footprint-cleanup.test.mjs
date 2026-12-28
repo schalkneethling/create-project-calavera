@@ -737,6 +737,9 @@ test("a folder that becomes managed during the run keeps every record", async (t
     const result = await apply(SKILL);
     assert.deepEqual(withOutcome(result, "removed"), []);
     assert.match(reasonFor(result, STATE) ?? "", /Calavera manages .* now.*then apply/s);
+    // The summary does not contradict the reason.
+    assert.doesNotMatch(text(result), /does not manage this project|removed its own files/);
+    assert.match(text(result), /apply kept its own files/);
     assert.ok(await exists(LOCK));
     assert.ok(await exists("CALAVERA.md"));
   });
@@ -1575,6 +1578,16 @@ test("a folder that becomes managed while the last list is made keeps every reco
     assert.deepEqual(withOutcome(result, "removed"), []);
     assert.match(reasonFor(result, STATE) ?? "", /Calavera manages .*packages.a now.*then apply/s);
     for (const path of [LOCK, "CALAVERA.md", RECIPE]) assert.ok(await exists(path), path);
+  });
+});
+
+test("a symbolic link that a person adds to a package folder the run wrote is not lost", async (t) => {
+  await inProject({ "mine.md": "mine\n" }, async () => {
+    const folder = `.calavera/packages/${GOAL}/0.1.0`;
+    beforeCleanup(t, () => symlink(resolve("mine.md"), `${folder}/payload/mine.md`));
+    const result = await apply(SKILL);
+    assert.deepEqual(withOutcome(result, "kept"), [LOCK, folder, STATE]);
+    assert.equal(await readFile(`${folder}/payload/mine.md`, "utf8"), "mine\n");
   });
 });
 

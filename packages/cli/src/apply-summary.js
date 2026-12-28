@@ -221,10 +221,15 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
  */
 function cleanupLines({ dryRun, managed, removals = [], footprintNotes = [] }) {
   if (managed !== false) return [];
+  // A cleanup that kept everything can have found that Calavera manages the project by now.
+  const keptAll =
+    !dryRun && removals.length > 0 && removals.every(({ outcome }) => outcome !== "removed");
   return [
-    info(
-      `${ITEM}Calavera does not manage this project, so apply ${tense(dryRun, "removes its own files at its end, those it writes in this run included", "removed its own files")}.`,
-    ),
+    keptAll
+      ? warn(`${ITEM}apply kept its own files, for the reasons below.`)
+      : info(
+          `${ITEM}Calavera does not manage this project, so apply ${tense(dryRun, "removes its own files at its end, those it writes in this run included", "removed its own files")}.`,
+        ),
     ...removalLines(removals),
     ...footprintNotes.map(({ path, reason }) => info(`${ITEM}Left for you: ${path}. ${reason}`)),
   ];
