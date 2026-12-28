@@ -41,6 +41,7 @@ const PACKAGE_ID = "skill-project-goal";
 const HOOK = ".vite-hooks/pre-commit";
 const LOCK_LEFTOVER =
   ".calavera/artifact-transaction.lock.4242.00000000-0000-4000-8000-000000000000.tmp";
+const STATE_LEFTOVER = ".calavera/state.json.4242.00000000-0000-4000-8000-000000000000.tmp";
 const EMPTY_FOLDER = ".calavera/packages/skill-empty";
 const PACKAGE_ROOT = `.calavera/packages/${PACKAGE_ID}/0.1.0`;
 const CACHE_BLOCK =
@@ -112,6 +113,7 @@ async function writeFootprint({ records, section = false }) {
   await write(".coderabbit.yaml", CODE_RABBIT);
   await write(HOOK, "vp check\n# calavera:guard:start\nnode guard.mjs\n# calavera:guard:end\n");
   await write(LOCK_LEFTOVER, "");
+  await write(STATE_LEFTOVER, "{");
   await mkdir(EMPTY_FOLDER, { recursive: true });
   if (records.includes(RECIPE)) await write(RECIPE, '{ "profile": "minimal" }\n');
   if (records.includes(LOCK)) {
@@ -250,6 +252,7 @@ const KINDS = {
   gitignore: { path: ".gitignore" },
   "hook-script": { path: HOOK },
   "transaction-lock": { path: LOCK_LEFTOVER },
+  "state-leftover": { path: STATE_LEFTOVER },
   "empty-folder": { path: EMPTY_FOLDER },
   "package-folder": { path: PACKAGE_ROOT, dependent: [LOCK] },
   "guidance-file": { path: "AGENTS.md" },

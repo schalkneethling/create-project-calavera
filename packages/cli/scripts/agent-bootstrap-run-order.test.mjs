@@ -84,7 +84,8 @@ for (const dryRun of [false, true]) {
       },
       () =>
         assert.rejects(agentBootstrap(options), {
-          message: throughRefusal(".calavera/state.json", ".agents/skills/calavera"),
+          message:
+            "Calavera does not write through the symbolic link .calavera/state.json, because it leads to ../.agents/skills/calavera, and no file is there (ENOENT). Put that file back, or delete the link, then run the command again.",
         }),
     );
   });

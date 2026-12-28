@@ -13,7 +13,7 @@ import { applySummaryLines } from "../src/apply-summary.js";
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory as snapshot } from "./project-snapshot.mjs";
+import { snapshotDirectory as snapshot, startManaged } from "./project-snapshot.mjs";
 import { writePackageManagerStubs } from "./vite-plus-fixtures.mjs";
 
 const ID = "skill-project-goal";
@@ -35,7 +35,7 @@ const applyOptions = {
 const recipe = { ...buildRecipe("minimal", [], "npm"), ai: [{ id: ID }] };
 
 /**
- * Runs `callback` in a new project where apply has installed and locked `skill-project-goal`.
+ * Runs `callback` in a new managed project where apply has installed and locked `skill-project-goal`.
  *
  * @param {(registry: ReturnType<typeof stubRegistry>) => Promise<void>} callback
  */
@@ -45,6 +45,7 @@ async function inAppliedProject(callback) {
   process.chdir(project.path);
   try {
     await writeFile("package.json", MANIFEST);
+    await startManaged();
     const registry = stubRegistry(new Map([[ID, "0.1.0"]]));
     await applyRecipeObject(structuredClone(recipe), applyOptions, registry);
     await callback(registry);
@@ -199,7 +200,8 @@ test("a write that fails after a cleanup failure names the folder with its own e
     const write = fsPromises.writeFile;
     const denied = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
     t.mock.method(fsPromises, "writeFile", (/** @type {string} */ path, ...rest) =>
-      path === STATE ? Promise.reject(denied) : write(path, ...rest),
+      // The state goes through a temporary file beside it (ADR-0035, Decision 1).
+      String(path).includes(STATE) ? Promise.reject(denied) : write(path, ...rest),
     );
     syncBuiltinESMExports();
 

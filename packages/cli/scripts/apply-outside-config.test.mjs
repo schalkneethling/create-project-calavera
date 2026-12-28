@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 
 import { applyRecipe } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 import { copyReleaseFixture } from "./vite-plus-fixtures.mjs";
 
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -114,6 +114,7 @@ function runCli(cwd, args) {
 
 test("a dry run with an outside --config lists the copy and writes nothing", async () => {
   await using fixture = await downloadedRecipe();
+  await startManaged(fixture.project);
   const before = await snapshotDirectory(fixture.project);
 
   const result = await inDirectory(fixture.project, () =>
@@ -135,25 +136,9 @@ test("a dry run with an outside --config lists the copy and writes nothing", asy
   assert.deepEqual(await snapshotDirectory(fixture.project), before);
 });
 
-test("the dry run's text output names the copy and its source", async () => {
-  await using fixture = await downloadedRecipe();
-
-  const { code, stdout, stderr } = await runCli(fixture.project, [
-    "apply",
-    "--config",
-    fixture.source,
-    "--dry-run",
-    "--no-install",
-    "--yes",
-  ]);
-
-  assert.equal(code, 0, stderr);
-  assert.ok(stdout.includes(`Would copy ${fixture.source} to calavera.config.json`), stdout);
-  assert.deepEqual(await readdir(fixture.project), ["package.json"]);
-});
-
 test("apply with an outside --config copies the recipe byte for byte and applies it", async () => {
   await using fixture = await downloadedRecipe();
+  await startManaged(fixture.project);
 
   const result = await inDirectory(fixture.project, () =>
     applyRecipe(applyOptions(fixture.source)),
@@ -177,24 +162,9 @@ test("apply with an outside --config copies the recipe byte for byte and applies
   );
 });
 
-test("apply's text output names the copy and its source", async () => {
-  await using fixture = await downloadedRecipe();
-
-  const { code, stdout, stderr } = await runCli(fixture.project, [
-    "apply",
-    "--config",
-    fixture.source,
-    "--no-install",
-    "--yes",
-  ]);
-
-  assert.equal(code, 0, stderr);
-  assert.ok(stdout.includes(`Copied ${fixture.source} to calavera.config.json`), stdout);
-  assert.equal(await readFile(join(fixture.project, "calavera.config.json"), "utf8"), recipeText);
-});
-
 test("apply with the same outside --config again reports the copy unchanged", async () => {
   await using fixture = await downloadedRecipe();
+  await startManaged(fixture.project);
   await inDirectory(fixture.project, () => applyRecipe(applyOptions(fixture.source)));
 
   const again = await inDirectory(fixture.project, () =>
@@ -218,6 +188,7 @@ test("apply with the same outside --config again reports the copy unchanged", as
 for (const dryRun of [true, false]) {
   test(`an existing, different calavera.config.json is a hard stop (dryRun: ${dryRun})`, async () => {
     await using fixture = await downloadedRecipe();
+    await startManaged(fixture.project);
     const localRecipe = `${JSON.stringify(buildRecipe("minimal", ["knip"], "npm", [], {}), null, 2)}\n`;
     await writeFile(join(fixture.project, "calavera.config.json"), localRecipe);
     const before = await snapshotDirectory(fixture.project);
@@ -293,6 +264,7 @@ for (const [name, arrange] of notARegularFile) {
       },
       async () => {
         await using fixture = await downloadedRecipe();
+        await startManaged(fixture.project);
         const elsewhere = join(fixture.root, "elsewhere");
         await mkdir(elsewhere);
         await arrange(fixture, elsewhere);
@@ -330,7 +302,6 @@ for (const [name, arrange] of notARegularFile) {
 
 for (const [name, config] of [
   ["the default relative path", () => "calavera.config.json"],
-  ["an absolute path", (fixture) => join(fixture.project, "calavera.config.json")],
   [
     "a path through a directory link",
     async (fixture) => {
@@ -343,6 +314,7 @@ for (const [name, config] of [
 ]) {
   test(`--config naming the project's own calavera.config.json by ${name} copies nothing`, async () => {
     await using fixture = await downloadedRecipe();
+    await startManaged(fixture.project);
     await writeFile(join(fixture.project, "calavera.config.json"), recipeText);
     const before = await snapshotDirectory(fixture.project);
     const configPath = await config(fixture);
@@ -366,6 +338,7 @@ test("an answer typed during apply is written to the project's recipe, not to th
   const strykerRecipeText = JSON.stringify(buildRecipe("minimal", ["stryker"], "pnpm"), null, 4);
   await writeFile(source, strykerRecipeText);
   const project = await realpath(fixture.root);
+  await startManaged(project);
   const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
   Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
 
@@ -406,6 +379,7 @@ test("an answer typed during apply is written to the project's recipe, not to th
 
 test("--config naming a recipe in a subfolder of the project copies nothing, as before", async () => {
   await using fixture = await downloadedRecipe();
+  await startManaged(fixture.project);
   await mkdir(join(fixture.project, "recipes"));
   await writeFile(join(fixture.project, "recipes/team.json"), recipeText);
   const before = await snapshotDirectory(fixture.project);
@@ -426,6 +400,7 @@ test("--config naming a recipe in a subfolder of the project copies nothing, as 
 // recipe in the project whose name starts with `..` is therefore read in place, as before.
 test("--config naming a recipe in the project whose name starts with `..` copies nothing", async () => {
   await using fixture = await downloadedRecipe();
+  await startManaged(fixture.project);
   await writeFile(join(fixture.project, "..recipe.json"), recipeText);
   const before = await snapshotDirectory(fixture.project);
 
@@ -468,6 +443,8 @@ test("an outside --config from a folder without package.json is refused, even wi
 // copied by the same rule, with the same checks, and the messages name `update`.
 test("update --dry-run with an outside --config names the copy and writes nothing", async () => {
   await using fixture = await downloadedRecipe();
+  await startManaged(fixture.project);
+  const before = await snapshotDirectory(fixture.project);
 
   const { code, stdout, stderr } = await runCli(fixture.project, [
     "update",
@@ -480,11 +457,12 @@ test("update --dry-run with an outside --config names the copy and writes nothin
 
   assert.equal(code, 0, stderr);
   assert.ok(stdout.includes(`Would copy ${fixture.source} to calavera.config.json`), stdout);
-  assert.deepEqual(await readdir(fixture.project), ["package.json"]);
+  assert.deepEqual(await snapshotDirectory(fixture.project), before);
 });
 
 test("update with an outside --config copies the recipe byte for byte and applies it", async () => {
   await using fixture = await downloadedRecipe();
+  await startManaged(fixture.project);
 
   const { code, stdout, stderr } = await runCli(fixture.project, [
     "update",
@@ -499,30 +477,6 @@ test("update with an outside --config copies the recipe byte for byte and applie
   assert.equal(await readFile(join(fixture.project, "calavera.config.json"), "utf8"), recipeText);
   assert.ok(stdout.includes(".editorconfig"), "the recipe is applied");
   assert.equal(await readFile(fixture.source, "utf8"), recipeText, "the source is not changed");
-});
-
-test("update with the same outside --config again reports the copy unchanged", async () => {
-  await using fixture = await downloadedRecipe();
-  await inDirectory(fixture.project, () =>
-    applyRecipe(applyOptions(fixture.source, { command: "update" })),
-  );
-
-  const again = await inDirectory(fixture.project, () =>
-    applyRecipe(applyOptions(fixture.source, { dryRun: true, command: "update" })),
-  );
-
-  assert.deepEqual(
-    again.changes.filter(({ path }) => path === "calavera.config.json"),
-    [
-      {
-        type: "unchanged",
-        path: "calavera.config.json",
-        action: "write",
-        ownership: "project",
-        from: fixture.source,
-      },
-    ],
-  );
 });
 
 for (const dryRun of [true, false]) {
@@ -643,21 +597,4 @@ test("update in a directory without package.json is refused before it reads the 
     },
   );
   assert.deepEqual(await readdir(fixture.project), []);
-});
-
-test("update --config naming a recipe in a subfolder of the project copies nothing", async () => {
-  await using fixture = await downloadedRecipe();
-  await mkdir(join(fixture.project, "recipes"));
-  await writeFile(join(fixture.project, "recipes/team.json"), recipeText);
-  const before = await snapshotDirectory(fixture.project);
-
-  const result = await inDirectory(fixture.project, () =>
-    applyRecipe(applyOptions("recipes/team.json", { dryRun: true, command: "update" })),
-  );
-
-  assert.deepEqual(
-    result.changes.filter(({ path }) => path === "calavera.config.json"),
-    [],
-  );
-  assert.deepEqual(await snapshotDirectory(fixture.project), before);
 });

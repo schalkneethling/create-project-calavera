@@ -22,6 +22,7 @@ import { promisify } from "node:util";
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe, composeRecipe, validateRecipe } from "../src/recipe.js";
 import { packageDirectory } from "./installed-package.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 const execFileAsync = promisify(execFile);
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -90,6 +91,7 @@ test("lint:styles and lint:styles:fix pass --allow-empty-input to Stylelint", as
 
 test("lint:html runs the HTML Validate wrapper, which apply writes and records as managed", async () => {
   await inProject(async () => {
+    await startManaged();
     const result = await applyRecipeObject(recipeFor(), applyOptions);
     const scripts = await packageScripts();
     const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
@@ -110,6 +112,7 @@ test("lint:html runs the HTML Validate wrapper, which apply writes and records a
 
 test("doctor reports a missing HTML Validate wrapper", async () => {
   await inProject(async () => {
+    await startManaged();
     await applyRecipeObject(recipeFor(), applyOptions);
     await rm("scripts/lint-html.mjs");
 
@@ -170,6 +173,7 @@ test("quality keeps lint:html when the html-validate quality option is true or a
 
 test("a second apply and dry run keep both settings and report nothing to change", async () => {
   await inProject(async () => {
+    await startManaged();
     await applyRecipeObject(recipeFor({ quality: false }), applyOptions);
     const firstScripts = await packageScripts();
 
@@ -325,6 +329,7 @@ test('with only lint:html left out, a first apply keeps the project\'s own quali
 
   await inProject(
     async () => {
+      await startManaged();
       await writeFile("calavera.config.json", `${JSON.stringify(htmlOnlyRecipe, null, 2)}\n`);
       const dryRunLines = await runCli(["apply", "--dry-run"]);
 
@@ -364,6 +369,7 @@ test("with only lint:html left out, apply removes a quality the state records it
   const recordedQuality = "npm run lint:html && npm run knip";
 
   await inProject(async () => {
+    await startManaged();
     // The first recipe runs two scripts, so apply writes quality and records it.
     await applyRecipeObject(buildRecipe("minimal", ["html-validate", "knip"], "npm"), applyOptions);
     assert.equal((await packageScripts()).quality, recordedQuality);
@@ -407,6 +413,7 @@ test("with only lint:html left out, apply removes a quality the state records it
 test("with only lint:html left out, apply keeps a quality an earlier release wrote and names the match", async () => {
   await inProject(
     async () => {
+      await startManaged();
       await applyRecipeObject(htmlOnlyRecipe, applyOptions);
       // A state file from a release before #230 has no qualityScript record, and none of
       // packageScripts, which replaced it (ADR-0025).

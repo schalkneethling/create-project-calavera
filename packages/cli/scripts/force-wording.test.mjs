@@ -13,13 +13,15 @@ import { applySummaryLines } from "../src/apply-summary.js";
 import { applyRecipeObject, formatHelp } from "../src/index.js";
 import { buildRecipe, recipeToolInputDescriptions } from "../src/recipe.js";
 import { bundledSkillCopies } from "./bundled-skill-copies.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 // Wording that reads as keeping the current contents.
 const KEEPS_EDIT =
   /approved managed-file baseline|\bas approved\b|\bas the baseline\b|intentional local state/;
 
 /**
- * Applies a stylelint recipe, edits the managed `.stylelintrc.json`, and runs `body` in the project.
+ * Applies a stylelint recipe in a managed project, edits the recorded `.stylelintrc.json`, and runs
+ * `body` in the project.
  *
  * @param {() => Promise<void>} body
  */
@@ -30,6 +32,7 @@ async function withEditedManagedFile(body) {
   try {
     process.chdir(projectDirectory);
     await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
+    await startManaged();
     await applyRecipeObject(buildRecipe("default", ["stylelint"], "npm"), {
       json: true,
       noInstall: true,

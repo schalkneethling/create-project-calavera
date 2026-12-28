@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { integrationCatalog, platformLabels } from "../src/catalog.js";
 import { callMcpTool } from "../src/mcp.js";
 import { textHash } from "../src/utils/hash.js";
+import { startManaged } from "./project-snapshot.mjs";
 import {
   copyReleaseFixture,
   createTemporaryFixture,
@@ -196,6 +197,7 @@ test("the bombadil platforms are the ones the installed package's bin maps to a 
 
 test("vp create application: the dry run lists the dependency, the runner, the script, and the ignore line, and apply writes them", async () => {
   await using fixture = await copyReleaseFixture("application");
+  await startManaged(fixture.root);
   await using logs = await createTemporaryFixture("bombadil-install", {});
   const logPath = join(logs.root, "vp.log");
   await writeVitePlusStub(fixture.root, { logPath });

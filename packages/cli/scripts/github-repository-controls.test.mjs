@@ -36,6 +36,7 @@ import {
   runRepositoryControls,
   waitForCodeql,
 } from "../src/templates/repository-controls.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 // #844: defaultBranch has no fixed fallback, so every fixture records the branch it describes.
 const rawOptions = {
@@ -792,11 +793,9 @@ test("Calavera apply manages repository-control files and scripts without contac
       packageJson.scripts["repo:controls:apply"],
       "node scripts/repository-controls.mjs --apply",
     );
-    const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-    assert.deepEqual(
-      state.managedFiles.filter(({ path }) => expectedPaths.includes(path)).map(({ path }) => path),
-      expectedPaths,
-    );
+    for (const path of expectedPaths) {
+      await access(path);
+    }
   } finally {
     process.chdir(originalDirectory);
   }
@@ -1754,6 +1753,7 @@ test("Given github-repository-controls still selected and another integration re
     );
   try {
     process.chdir(projectDirectory.path);
+    await startManaged();
     await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
     const options = { json: true, noInstall: true, assumeYes: true };
     await applyRecipeObject(recipeWith(["github-repository-controls", "knip"]), options);
@@ -1805,6 +1805,7 @@ test("Given github-repository-controls still selected and an edited stale knip.j
   const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
   try {
     process.chdir(projectDirectory.path);
+    await startManaged();
     await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
     await applyRecipeObject(recipeWith(["github-repository-controls", "knip", "editorconfig"]), {
       json: true,
@@ -1854,6 +1855,7 @@ test("Given github-repository-controls removed from the recipe, clean --dry-run 
   const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
   try {
     process.chdir(projectDirectory.path);
+    await startManaged();
     await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
     await applyRecipeObject(
       buildRecipe("minimal", ["github-repository-controls"], "npm", [], {
@@ -1886,6 +1888,7 @@ test("Given invalid github-repository-controls options in the recipe, clean stop
   const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
   try {
     process.chdir(projectDirectory.path);
+    await startManaged();
     await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
     const options = { json: true, noInstall: true, assumeYes: true };
     await applyRecipeObject(

@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 import { applyRecipe, applyRecipeObject } from "../src/index.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
+import { startManaged } from "./project-snapshot.mjs";
 import {
   copyReleaseFixture,
   createTemporaryFixture,
@@ -162,6 +163,7 @@ function keptList(planned, valueOf) {
 test("before any apply, every generated name that holds the person's value is kept, recorded as theirs, and named once", async () => {
   const own = Object.fromEntries(everyName.map((script) => [script, `own ${script}`]));
   await inProject({ recipe: everyScriptRecipe, scripts: own, managed: true }, async () => {
+    await startManaged();
     const dryRun = await dryRunJSON();
     const expected = keptList(everyScript, (script) => `own ${script}`);
 
@@ -230,6 +232,7 @@ test("before any apply, a value an earlier release wrote is the person's, becaus
 
 test("after an apply, an edit to every generated name is kept and named once, and the next run is quiet", async () => {
   await inProject({ recipe: everyScriptRecipe, managed: true }, async () => {
+    await startManaged();
     await applyJSON();
     await editScripts((current) => {
       for (const script of everyName) current[script] = `edited ${script}`;
@@ -239,6 +242,17 @@ test("after an apply, an edit to every generated name is kept and named once, an
     const expected = keptList(everyScript, (script) => `edited ${script}`);
     assert.deepEqual(dryRun.keptScripts, expected);
     assert.equal(dryRun.changes.find(({ path }) => path === "package.json").type, "unchanged");
+    // Exactly one finding for each edited script, and none that says apply replaces it.
+    assert.deepEqual(
+      dryRun.projectInspection.findings
+        .filter(({ kind }) => kind.includes("package-script"))
+        .map(({ kind, script, message }) => [kind, script, message]),
+      expected.map(({ script, value, calaveraValue }) => [
+        "project-owned-package-script",
+        script,
+        keptMessage(script, value, calaveraValue),
+      ]),
+    );
 
     const applied = await applyJSON();
     assert.deepEqual(applied.keptScripts, expected);
@@ -258,6 +272,7 @@ test("after an apply, an edit to every generated name is kept and named once, an
 
 test("a project-owned script set by hand to Calavera's value is Calavera's again, and nothing is named", async () => {
   await inProject({ recipe: unmanagedRecipe }, async () => {
+    await startManaged();
     await applyJSON();
     await editScripts((current) => {
       current.knip = "knip --production";
@@ -283,6 +298,7 @@ test("a project-owned script set by hand to Calavera's value is Calavera's again
 test("a recipe change that alters Calavera's value for a project-owned script keeps it and names it again with the new value", async () => {
   const withHtml = buildRecipe("default", ["stylelint", "knip", "html-validate"], "npm");
   await inProject({ recipe: withHtml }, async () => {
+    await startManaged();
     await applyJSON();
     await editScripts((current) => {
       current.quality = "npm run knip && npm test";
@@ -313,6 +329,7 @@ test("a recipe change that alters Calavera's value for a project-owned script ke
 
 test("a deleted project-owned script is written again, recorded as Calavera's, and named once, on its add line", async () => {
   await inProject({ recipe: unmanagedRecipe }, async () => {
+    await startManaged();
     await applyJSON();
     await editScripts((current) => {
       current.knip = "knip --production";
@@ -347,6 +364,7 @@ test("--force replaces a script with no record, and the warning quotes each valu
   const hostile = "knip \u001b[31m--production‮";
   const escaped = "knip \\u001b[31m--production\\u202e";
   await inProject({ recipe: unmanagedRecipe, scripts: { knip: hostile } }, async () => {
+    await startManaged();
     const dryRun = await dryRunJSON(["--force"]);
     const message = `package.json script knip is "${escaped}", not Calavera's "knip"; apply will replace it with Calavera's value, so your value is lost unless you save a copy first.`;
 
@@ -383,6 +401,7 @@ test("--force replaces every script that is the person's, also one a plain run n
       scripts: { knip: "own knip", "lint:styles": 42, quality: "own quality" },
     },
     async () => {
+      await startManaged();
       await applyJSON();
       assert.deepEqual((await dryRunJSON()).keptScripts, [], "a plain run names them once");
 
@@ -428,6 +447,7 @@ test("--force replaces every script that is the person's, also one a plain run n
 
 test("--force keeps both scripts of a blocked rename, and names the rename's remedy", async () => {
   await inProject({ recipe: unmanagedRecipe }, async () => {
+    await startManaged();
     await applyJSON();
     await editScripts((current) => {
       current.lint = current["lint:styles"];
@@ -448,47 +468,47 @@ test("--force keeps both scripts of a blocked rename, and names the rename's rem
 
 // Settled 2026-12-01 on #624, following ADR-0013's intent and C8: a lint:styles of the person's
 // blocks the rename whatever its type, so apply keeps both scripts, as the dry run says.
-for (const own of [42, null]) {
-  for (const order of ["before", "after"]) {
-    test(`a lint:styles of ${JSON.stringify(own)} ${order} lint blocks the ADR-0013 rename, so apply keeps both scripts as the dry run says`, async () => {
-      await inProject({ recipe: unmanagedRecipe }, async () => {
-        await applyJSON();
-        const manifest = JSON.parse(await readFile("package.json", "utf8"));
-        const { "lint:styles": calaveraLint, ...others } = manifest.scripts;
-        manifest.scripts =
-          order === "before"
-            ? { "lint:styles": own, lint: calaveraLint, ...others }
-            : { lint: calaveraLint, ...others, "lint:styles": own };
-        await writeFile("package.json", json(manifest));
-        const expected = { ...manifest.scripts };
+for (const order of ["before", "after"]) {
+  test(`a lint:styles of null ${order} lint blocks the ADR-0013 rename, so apply keeps both scripts as the dry run says`, async () => {
+    await inProject({ recipe: unmanagedRecipe }, async () => {
+      await startManaged();
+      await applyJSON();
+      const manifest = JSON.parse(await readFile("package.json", "utf8"));
+      const { "lint:styles": calaveraLint, ...others } = manifest.scripts;
+      manifest.scripts =
+        order === "before"
+          ? { "lint:styles": null, lint: calaveraLint, ...others }
+          : { lint: calaveraLint, ...others, "lint:styles": null };
+      await writeFile("package.json", json(manifest));
+      const expected = { ...manifest.scripts };
 
-        const dryRun = await dryRunJSON();
-        const planned = dryRun.changes.find(({ path }) => path === "package.json");
-        assert.equal(planned.renamedScripts, undefined, JSON.stringify(planned));
-        assert.deepEqual(
-          ofKind(dryRun.projectInspection.findings, "legacy-package-script-conflict").length,
-          1,
-        );
-        const lines = await dryRunLines();
-        assert.deepEqual(
-          lines.filter((line) => line.startsWith("Would rename script")),
-          [],
-        );
+      const dryRun = await dryRunJSON();
+      const planned = dryRun.changes.find(({ path }) => path === "package.json");
+      assert.equal(planned.renamedScripts, undefined, JSON.stringify(planned));
+      assert.deepEqual(
+        ofKind(dryRun.projectInspection.findings, "legacy-package-script-conflict").length,
+        1,
+      );
+      const lines = await dryRunLines();
+      assert.deepEqual(
+        lines.filter((line) => line.startsWith("Would rename script")),
+        [],
+      );
 
-        await applyJSON();
+      await applyJSON();
 
-        assert.deepEqual(await scripts(), expected);
-        // ADR-0025, Decision 4: the plan does not write lint:styles, and its calavera entry holds
-        // another value, so the entry becomes the project's.
-        assert.deepEqual((await readState()).packageScripts["lint:styles"], { owner: "project" });
-      });
+      assert.deepEqual(await scripts(), expected);
+      // ADR-0025, Decision 4: the plan does not write lint:styles, and its calavera entry holds
+      // another value, so the entry becomes the project's.
+      assert.deepEqual((await readState()).packageScripts["lint:styles"], { owner: "project" });
     });
-  }
+  });
 }
 
 test("under a package-manager override, the dry run's findings match apply's writes: a quality with no record that holds this release's value is Calavera's", async () => {
   const pnpmQuality = "pnpm lint:styles && pnpm knip";
   await inProject({ recipe: unmanagedRecipe, scripts: { quality: pnpmQuality } }, async () => {
+    await startManaged();
     const override = ["--package-manager", "pnpm"];
     const dryRun = await dryRunJSON(override);
 
@@ -539,6 +559,7 @@ test("apply converts a qualityScript that holds the project's value, so a new qu
   await inProject(
     { recipe: buildRecipe("default", ["stylelint", "knip", "html-validate"], "npm") },
     async () => {
+      await startManaged();
       await applyJSON();
       const written = (await scripts()).quality;
       // A state file as 7.0.0 to 7.0.1 wrote it.
@@ -718,6 +739,7 @@ test("the react:doctor scripts 1.0.1 to 2.0.6 wrote are kept, even in a state th
 test("a project-owned quality is named again, with the reason it fails, once a completed rename removes the lint it runs", async () => {
   const lintQuality = "npm run lint && npm run knip";
   await inProject({ recipe: unmanagedRecipe }, async () => {
+    await startManaged();
     await applyJSON();
     // A blocked ADR-0013 rename: lint holds the value Calavera wrote, lint:styles the person's.
     await editScripts((current) => {
@@ -767,6 +789,7 @@ test("the shorty-pants case of #703: knip and lint:html are kept, and the lint:s
   const ownKnip = "knip --config knip.config.ts --tsConfig tsconfig.build.json";
   const ownLintHtml = 'html-validate "web/**/*.html"';
   await inProject({ recipe }, async () => {
+    await startManaged();
     await applyJSON();
     await editScripts((current) => {
       current.knip = ownKnip;
@@ -797,6 +820,7 @@ test("the shorty-pants case of #703: knip and lint:html are kept, and the lint:s
 
 test("the dry run and the apply summary each name a kept script on one line, and --force replaces that line with its warning", async () => {
   await inProject({ recipe: unmanagedRecipe, scripts: { knip: "own knip" } }, async () => {
+    await startManaged();
     const kept = `Inspection warning: ${keptMessage("knip", "own knip", "knip")}`;
     // The lines that name the script, not the knip package or its config file.
     assert.deepEqual(

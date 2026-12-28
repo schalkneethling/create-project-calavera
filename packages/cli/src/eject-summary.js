@@ -43,6 +43,15 @@ export function ejectSummaryLines(result) {
       ),
     ),
   );
+  pushGroup(
+    lines,
+    "Kept, because eject cannot read it",
+    result.keptFolders.map(({ directory, reason }) =>
+      info(
+        `${ITEM}${directory === "." ? "The workspace root" : directory}: Calavera's files can still be in it or below it, because ${reason}. Fix that, then run eject again.`,
+      ),
+    ),
+  );
   return lines;
 }
 

@@ -1,7 +1,16 @@
 // Shared by the tests that assert a command left a project directory unchanged.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cp, mkdtempDisposable, readFile, readdir, readlink, stat } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtempDisposable,
+  readFile,
+  readdir,
+  readlink,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,6 +47,22 @@ export async function snapshotDirectory(directory = ".") {
     }
   }
   return entries;
+}
+
+/**
+ * Makes the project in `directory` one that Calavera manages, with the state that `--managed --new`
+ * writes (ADR-0035, Decision 3). A test calls it when it proves something about a managed project,
+ * because apply leaves no record in any other. The state has no `profile`, which only an apply records.
+ *
+ * @param {string} [directory]
+ */
+export async function startManaged(directory = ".") {
+  await mkdir(join(directory, ".calavera"), { recursive: true });
+  await writeFile(
+    join(directory, ".calavera/state.json"),
+    `${JSON.stringify({ version: 1, managed: true }, null, 2)}\n`,
+    { flag: "wx" },
+  );
 }
 
 /** The plan a dry run writes for the apply that follows it (ADR-0024, Decision 1). */

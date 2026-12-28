@@ -17,6 +17,7 @@ import {
   initRecipeSummary,
   initSummaryLines,
 } from "../src/init-summary.js";
+import { startManaged } from "./project-snapshot.mjs";
 import { copyReleaseFixture, writeVitePlusStub } from "./vite-plus-fixtures.mjs";
 
 const cliPath = fileURLToPath(new URL("../bin/create-project-calavera.js", import.meta.url));
@@ -454,37 +455,32 @@ test("with --no-install, the apply dry run and init --apply say the packages wil
       "  Install them later with: vp add -D stylelint stylelint-config-standard",
       "",
     ].join("\n");
+    const withoutDryRun = initArguments.filter((argument) => argument !== "--dry-run");
 
-    const init = runCli(root, [
-      "init",
-      "--apply",
-      "--yes",
-      "--no-install",
-      "--profile",
-      "minimal",
-      "--package-manager",
-      "pnpm",
-      "--integrations",
-      "editorconfig,stylelint,stylelint-standard",
-    ]);
-    assert.ok(
-      init.includes(`  stylelint-standard (stylelint-config-standard)\n${notInstalled}`),
-      init,
+    // init alone writes the recipe that apply reads.
+    runCli(
+      root,
+      withoutDryRun.filter((argument) => argument !== "--apply"),
     );
-    assert.doesNotMatch(init, /Install command:/);
-
-    // init wrote the recipe above, so apply plans nothing new but still names the packages.
     const apply = runCli(root, ["apply", "--dry-run", "--no-install"]);
     assert.ok(
       apply.includes(`  stylelint-standard (stylelint-config-standard)\n${notInstalled}`),
       apply,
     );
     assert.doesNotMatch(apply, /Install command:/);
+
+    const init = runCli(root, [...withoutDryRun, "--no-install"]);
+    assert.ok(
+      init.includes(`  stylelint-standard (stylelint-config-standard)\n${notInstalled}`),
+      init,
+    );
+    assert.doesNotMatch(init, /Install command:/);
   });
 });
 
 test("a real run with --no-install gives the command to install the packages later, in its own field (#1022)", async () => {
   await inManagedProject(async (root) => {
+    await startManaged(root);
     const later = "  Install them later with: vp add -D stylelint stylelint-config-standard\n";
     const count = (/** @type {string} */ output) => output.split(later).length - 1;
 

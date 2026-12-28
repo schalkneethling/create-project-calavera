@@ -215,7 +215,9 @@ test("init --apply asks before applying, suggests no, and applies only on yes", 
     assert.equal(result.applyResult !== undefined, approve, `approve ${approve}`);
     assert.equal(await exists(join(fixture.root, ".editorconfig")), approve, `approve ${approve}`);
     // The recipe is written before the question, so a no keeps it.
-    assert.equal(await exists(join(fixture.root, "calavera.config.json")), true);
+    if (!approve) {
+      assert.equal(await exists(join(fixture.root, "calavera.config.json")), true);
+    }
   }
 });
 

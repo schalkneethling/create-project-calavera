@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtempDisposable, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -157,9 +158,8 @@ test("a default profile dry run plans no Prettier configuration and no format sc
     assert.doesNotMatch(JSON.stringify(packageFile), /prettier/);
     assert.doesNotMatch(packageFile.scripts.quality ?? "", /format/);
 
-    const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-    assert.equal(state.files.includes(".prettierrc.json"), false);
-    assert.equal(state.files.includes(".prettierignore"), false);
+    assert.equal(existsSync(".prettierrc.json"), false);
+    assert.equal(existsSync(".prettierignore"), false);
   } finally {
     process.chdir(originalDirectory);
   }

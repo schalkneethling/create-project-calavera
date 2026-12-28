@@ -41,6 +41,8 @@ const TRANSIENT_NAMES = ["apply-plan.json", ".gitignore", "notes.md"];
 const PACKAGE_FOLDER = ".calavera/packages/skill-project-goal/0.1.0";
 const LOCK_FILE = ".calavera/artifact-transaction.lock";
 const LOCK_LEFTOVER = `${LOCK_FILE}.${"0".repeat(64)}.takeover`;
+/** What a killed run leaves when it stops while it replaces the state (#1604). */
+const STATE_LEFTOVER = ".calavera/state.json.4242.00000000-0000-4000-8000-000000000000.tmp";
 const HOOK = ".vite-hooks/pre-commit";
 const HOOK_TEXT =
   "#!/bin/sh\n# calavera:hook-x:start\necho hook-x\n# calavera:hook-x:end\nvp staged\n";
@@ -194,6 +196,8 @@ test("the list says what .calavera holds, and names what Calavera did not write 
     const plan = ".calavera/tmp/apply-plan.json";
     for (const path of [
       `${plan}.1.tmp`,
+      // Not a name that Calavera gives a file.
+      ".calavera/state.json.old.tmp",
       ".calavera/tmp/eject-abc123/package/file",
       // Only the plan's own folder holds its temporary files.
       ".calavera/tmp/mine/apply-plan.json.1.tmp",
@@ -219,7 +223,11 @@ test("the list says what .calavera holds, and names what Calavera did not write 
       };
     };
     const { items, kept } = await list();
-    assert.deepEqual(kept, [".calavera/another.txt", ".calavera/unknown.txt"]);
+    assert.deepEqual(kept, [
+      ".calavera/another.txt",
+      ".calavera/state.json.old.tmp",
+      ".calavera/unknown.txt",
+    ]);
     assert.deepEqual(items, [
       ["state", ".calavera/state.json", "not-checked"],
       ["lock", ".calavera/artifacts.lock.json", "not-checked"],
@@ -236,6 +244,12 @@ test("the list says what .calavera holds, and names what Calavera did not write 
         LOCK_LEFTOVER,
         "not-checked",
         "A Calavera command holds it while it runs, and leaves it behind when something stops it.",
+      ],
+      [
+        "state-leftover",
+        STATE_LEFTOVER,
+        "not-checked",
+        "A Calavera command that was stopped while it replaced the state leaves it behind.",
       ],
       [
         "transient",
@@ -315,6 +329,7 @@ async function fullFootprint() {
   await write(".calavera/.staging/old/file", "x\n");
   await write(".calavera/.transactions/old/file", "x\n");
   await write(LOCK_LEFTOVER, "x\n");
+  await write(STATE_LEFTOVER, "{");
   await write(`${PACKAGE_FOLDER}/package.json`, "{}\n");
   await write(`${PACKAGE_FOLDER}/skill/SKILL.md`, "# Goal\n");
   await mkdir(".calavera/packages/empty", { recursive: true });
@@ -349,6 +364,7 @@ const CHANGES = {
   transient: { path: ".calavera/tmp", change: addFile("arrived.md") },
   "apply-plan": { path: ".calavera/tmp/apply-plan.json", change: append },
   "transaction-lock": { path: LOCK_LEFTOVER, change: append },
+  "state-leftover": { path: STATE_LEFTOVER, change: append },
   "empty-folder": { path: ".calavera/packages/empty", change: replaceWithLink },
   "base-skill": { path: ".agents/skills/calavera", change: addFile("notes/mine.md") },
   // The payload is in skill/, so this file is outside what the lock records.
@@ -969,6 +985,30 @@ test(
           ]);
         } finally {
           await chmod(join(outside, locked), 0o755);
+        }
+      });
+    }
+  },
+);
+
+test(
+  "the bootstrap and eject finish when a folder of the workspace cannot be entered",
+  needsModes,
+  async () => {
+    for (const mode of [0o000, 0o111, 0o444]) {
+      await inWorkspace(async (root) => {
+        await manifest(".", ["packages/*"]);
+        await manifest("packages/a");
+        await chmod("packages", mode);
+        try {
+          // The bootstrap looks for the folders of the workspace too, to find the mode.
+          await agentBootstrap({ mcpHarness: "skip" });
+          assert.ok((await readFile("CALAVERA.md", "utf8")).length > 0);
+          const result = await eject(root);
+          assert.equal(result.status, "ejected", mode.toString(8));
+          await assert.rejects(readFile("CALAVERA.md"), { code: "ENOENT" });
+        } finally {
+          await chmod("packages", 0o755);
         }
       });
     }
@@ -1741,6 +1781,83 @@ test("a member that a link leads to is outside, and its folder stays as it is", 
     },
   );
 });
+
+/**
+ * A member that the search for the project cannot read, and how to make it readable again.
+ *
+ * @type {[name: string, code: string, close: (outside: string) => Promise<() => Promise<unknown>>][]}
+ */
+const MEMBERS_THAT_CANNOT_BE_READ = [
+  [
+    "a .git link into a locked folder",
+    "EACCES",
+    async (outside) => {
+      await write(join(outside, "locked/git"), "");
+      await symlink(join(outside, "locked/git"), "packages/a/.git");
+      await chmod(join(outside, "locked"), 0o000);
+      return async () => {
+        await chmod(join(outside, "locked"), 0o755);
+        await unlink("packages/a/.git");
+      };
+    },
+  ],
+  [
+    "a .git link that points to itself",
+    "ELOOP",
+    async () => {
+      await symlink(".git", "packages/a/.git");
+      return () => unlink("packages/a/.git");
+    },
+  ],
+  [
+    "a folder that can be listed but not entered",
+    "EACCES",
+    async () => {
+      await chmod("packages/a", 0o444);
+      return () => chmod("packages/a", 0o755);
+    },
+  ],
+];
+
+for (const [name, code, close] of MEMBERS_THAT_CANNOT_BE_READ) {
+  test(
+    `eject finishes beside a member with ${name}, keeps the member whole, and names it once`,
+    needsModes,
+    async () => {
+      await inWorkspace(async (root, outside) => {
+        await manifest(".", ["packages/**"]);
+        for (const member of ["packages/a", "packages/b"]) await manifest(member);
+        for (const folder of [".", "packages/a", "packages/b"]) await smallFootprint(folder);
+        const before = await snapshotDirectory(join(root, "packages/a"));
+        const open = await close(outside);
+        try {
+          for (const [flag, status] of [
+            ["--dry-run", "dry-run"],
+            ["--yes", "ejected"],
+          ]) {
+            const result = await eject(root, [flag ?? ""]);
+            assert.equal(result.status, status);
+            assert.deepEqual(listed(result), { "packages/b": SMALL_PATHS, ".": SMALL_PATHS });
+            assert.deepEqual(
+              result.keptFolders.map(({ directory }) => directory),
+              ["packages/a"],
+            );
+            assert.match(
+              result.keptFolders[0]?.reason ?? "",
+              new RegExp(`^it cannot be read: ${code}`),
+            );
+          }
+        } finally {
+          await open();
+        }
+        assert.deepEqual(await snapshotDirectory(join(root, "packages/a")), before);
+        const second = await eject(root);
+        assert.deepEqual(listed(second), { "packages/a": SMALL_PATHS });
+        assert.deepEqual(second.keptFolders, []);
+      });
+    },
+  );
+}
 
 test("an item below a linked parent folder that leads out is kept and reported", async () => {
   await ejectBeside(

@@ -32,7 +32,7 @@ import {
   writeTransientIgnore,
 } from "../src/transient-folder.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 
 const execFileAsync = promisify(execFile);
 const binPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -151,6 +151,7 @@ for (const folder of [".calavera", TMP]) {
 
 test("apply removes .calavera/tmp/ after it removes the plan, with and without artifacts", async () => {
   await inProject(async () => {
+    await startManaged();
     await dryRun();
     assert.equal(await exists(TMP), true);
     await apply();
@@ -164,6 +165,7 @@ test("apply removes .calavera/tmp/ after it removes the plan, with and without a
 
 test("apply keeps .calavera/tmp/ and its .gitignore while the folder holds another file", async () => {
   await inProject(async () => {
+    await startManaged();
     await dryRun();
     assert.equal(await exists(TMP), true);
     await writeFile(`${TMP}/notes.txt`, "mine\n");
@@ -177,6 +179,7 @@ test("apply keeps .calavera/tmp/ and its .gitignore while the folder holds anoth
 test("clean and eject remove .calavera/tmp/ and what an interrupted run left there", async () => {
   for (const command of ["clean", "eject"]) {
     await inProject(async () => {
+      await startManaged();
       await apply();
       await dryRun();
       await mkdir(`${TMP}/eject-abc123/package`, { recursive: true });
@@ -191,6 +194,7 @@ test("clean and eject remove .calavera/tmp/ and what an interrupted run left the
 
 test("eject moves a package folder into .calavera/tmp/ before it deletes it", async (t) => {
   await inProject(async () => {
+    await startManaged();
     await apply();
     const { executeEject, planEject } = await import("./eject-one-folder.mjs");
     const { agentBootstrapTexts } = await import("../src/index.js");
@@ -302,6 +306,7 @@ test("eject lists, then deletes, a plan an earlier release left", async () => {
 
 test("apply rewrites a recorded artifact-cache block without the plan's lines", async () => {
   await inProject(async () => {
+    await startManaged();
     await apply();
     const oldLines = [".calavera/cache/", OLD_PLAN, `${OLD_PLAN}.*.tmp`];
     await writeFile(
@@ -409,6 +414,7 @@ test(
 
 test("clean lists, then deletes, only the folders an interrupted eject left", async () => {
   await inProject(async () => {
+    await startManaged();
     await apply();
     await mkdir(`${TMP}/eject-abc123/package`, { recursive: true });
     await mkdir(`${TMP}/eject-notes`, { recursive: true });
@@ -449,6 +455,7 @@ test("eject --yes removes .calavera/tmp/ whole, after the list names a file Cala
 
 test("apply keeps .calavera/tmp/ and a .gitignore there that Calavera did not write", async () => {
   await inProject(async () => {
+    await startManaged();
     await mkdir(TMP, { recursive: true });
     await writeFile(`${TMP}/.gitignore`, "# mine\n");
 
@@ -460,6 +467,7 @@ test("apply keeps .calavera/tmp/ and a .gitignore there that Calavera did not wr
 
 test("apply keeps .calavera/tmp/ while TMPDIR points into it", async () => {
   await inProject(async (project) => {
+    await startManaged();
     await mkdir(TMP, { recursive: true });
     const before = process.env.TMPDIR;
     process.env.TMPDIR = join(project, TMP);
@@ -522,6 +530,7 @@ test("a dry run writes its plan when another command removes the folder under it
 
 test("apply and clean finish when .calavera cannot be listed", unwritableFolder, async () => {
   await inProject(async () => {
+    await startManaged();
     await apply();
     await chmod(".calavera", 0o300);
     try {
@@ -538,6 +547,7 @@ test(
   unwritableFolder,
   async () => {
     await inProject(async () => {
+      await startManaged();
       await apply();
       await mkdir(TMP, { recursive: true });
       await chmod(TMP, 0o000);
@@ -581,10 +591,19 @@ test("a dry run stops when the folder's .gitignore does not keep the plan out of
   }
 });
 
-test("clean without --yes asks before it deletes what an interrupted eject left", async () => {
-  for (const state of [true, false]) {
+for (const [label, prepare] of /** @type {const} */ ([
+  [
+    "in a managed project",
+    async () => {
+      await startManaged();
+      await apply();
+    },
+  ],
+  ["in a project without a state", async () => {}],
+])) {
+  test(`clean without --yes asks before it deletes what an interrupted eject left, ${label}`, async () => {
     await inProject(async () => {
-      if (state) await apply();
+      await prepare();
       await mkdir(`${TMP}/eject-abc123/package`, { recursive: true });
 
       const running = execFileAsync(process.execPath, [binPath, "clean"]);
@@ -595,8 +614,8 @@ test("clean without --yes asks before it deletes what an interrupted eject left"
       assert.match(stdout, /Clean cancelled\./);
       assert.equal(await exists(`${TMP}/eject-abc123`), true);
     });
-  }
-});
+  });
+}
 
 test("clean keeps a folder an eject left that changed while its prompt waited", async () => {
   for (const added of ["notes.md", "package/notes.md"]) {

@@ -683,6 +683,10 @@ test("the summary prints each group, label, and detail exactly", () => {
         paths: ["AGENTS.md", ".calavera/state.json"],
       },
     ],
+    keptFolders: [
+      { directory: "packages/b", reason: "it cannot be read: EACCES" },
+      { directory: ".", reason: "it cannot be read: EPERM" },
+    ],
   };
   assert.deepEqual(human(result).split("\n"), [
     "Headline.",
@@ -733,6 +737,10 @@ test("the summary prints each group, label, and detail exactly", () => {
     "",
     "Elsewhere in the workspace:",
     "  ../.. also holds Calavera's footprint: ../../AGENTS.md, ../../.calavera/state.json. eject leaves it, because it is another project. Run eject there too if you want Calavera gone from it.",
+    "",
+    "Kept, because eject cannot read it:",
+    "  packages/b: Calavera's files can still be in it or below it, because it cannot be read: EACCES. Fix that, then run eject again.",
+    "  The workspace root: Calavera's files can still be in it or below it, because it cannot be read: EPERM. Fix that, then run eject again.",
   ]);
 });
 
@@ -1212,6 +1220,7 @@ test("a reason that starts with the item's own path starts with a capital", () =
       },
     ],
     elsewhere: [],
+    keptFolders: [],
   };
   assert.match(
     human(result),
@@ -1572,6 +1581,7 @@ test("a report about the same path prints under a failed or skipped item too", (
       },
     ],
     elsewhere: [],
+    keptFolders: [],
   };
   assert.deepEqual(human(result).split("\n"), [
     "Headline.",

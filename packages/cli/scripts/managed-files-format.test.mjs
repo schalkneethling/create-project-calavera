@@ -17,6 +17,7 @@ import {
 } from "../src/utils/editorconfig.js";
 import { formatGeneratedText } from "../src/utils/generated-text.js";
 import { loadProjectFormatter } from "../src/utils/project-formatter.js";
+import { startManaged } from "./project-snapshot.mjs";
 import {
   copyReleaseFixture,
   createTemporaryFixture,
@@ -139,6 +140,7 @@ test("Given guidance appended to an existing AGENTS.md in a Vite+ project, then 
 
 test("Given a Vite+ project, when vp fmt formats it after apply, then nothing changes and a re-apply reports no drift", async () => {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   // A skill is reported as its directory; its files are compared through the check above.
   const written = [];
   for (const path of await applyAndBootstrap(project.root)) {
@@ -199,6 +201,7 @@ test("Given a project Vite+ does not manage, when Calavera applies, then it writ
 
 test("Given a repository-controls doc that vp fmt reshaped under an earlier release, when apply runs, then it stops, and --force replaces the doc", async () => {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   await applyAndBootstrap(project.root);
   const docs = join(project.root, "docs/repository-controls.md");
   // What Oxfmt made of the old template: the closing paragraph indented into the last list item.

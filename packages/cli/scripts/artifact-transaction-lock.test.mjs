@@ -37,7 +37,7 @@ import { applyRecipeObject } from "../src/index.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 import { removeTemporaryFolderAfter } from "../../../scripts/temporary-folder.mjs";
 
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -1030,6 +1030,7 @@ for (const action of ["status", "doctor"]) {
 
 test("artifacts install --dry-run, which writes nothing, does not stop at a running command's lock", async () => {
   await inProject(async () => {
+    await startManaged();
     await using owner = await liveProcess();
     await writeLock(owner.pid);
     const before = await snapshotDirectory();

@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { integrationCatalog } from "../src/catalog.js";
 import { callMcpTool } from "../src/mcp.js";
 import { textHash } from "../src/utils/hash.js";
+import { startManaged } from "./project-snapshot.mjs";
 import {
   copyReleaseFixture,
   createTemporaryFixture,
@@ -87,6 +88,7 @@ const noTestFindings = (findings) => findings.filter(({ kind }) => kind === "no-
 
 test("vp create library: the dry run plans the Stryker setup, apply writes it, and a second dry run reports no drift", async () => {
   await using fixture = await copyReleaseFixture("library");
+  await startManaged(fixture.root);
   // The committed fixture has no test file, and vp create now ships tests/index.test.ts.
   await mkdir(join(fixture.root, "tests"));
   await writeFile(join(fixture.root, "tests/index.test.ts"), "export {};\n");
@@ -427,6 +429,7 @@ test("vp create library: with HTML Validate, the Stryker report folder is in .ht
 
 test("vp create library: doctor reports a missing stryker.config.json", async () => {
   await using fixture = await copyReleaseFixture("library");
+  await startManaged(fixture.root);
   const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 
   await inDirectory(fixture.root, async () => {

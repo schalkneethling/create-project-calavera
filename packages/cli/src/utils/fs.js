@@ -1,6 +1,20 @@
 // @ts-check
+import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
-import { access, constants, realpath, readFile, writeFile } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  constants,
+  lstat,
+  mkdir,
+  realpath,
+  readFile,
+  readlink,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import nodePath, { dirname, resolve } from "node:path";
 
 import { jsonSyntaxProblem } from "./parse-position.js";
@@ -163,6 +177,73 @@ export async function writeJSON(path, value, dryRun) {
   }
 
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/**
+ * Writes `text` to `path` through a rename, so a run that is killed never leaves half a file. A link at
+ * `path` is replaced.
+ *
+ * @param {string} path
+ * @param {string | Uint8Array} text
+ * @param {number} [mode] The permissions of the file. Without them, it gets those of a new file.
+ */
+export async function writeAtomicText(path, text, mode) {
+  const absolute = resolve(path);
+  await mkdir(dirname(absolute), { recursive: true });
+  const temporary = `${absolute}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    // The mode here keeps the text private from the start. The umask can clear bits, so chmod sets all.
+    await writeFile(temporary, text, { flag: "wx", mode });
+    if (mode !== undefined) await chmod(temporary, mode);
+    await rename(temporary, absolute);
+  } catch (error) {
+    // The first error says why the write failed, also when there is no file to remove.
+    await rm(temporary).catch(() => {});
+    throw error;
+  }
+}
+
+/**
+ * Stops when `path` is a symbolic link that leads to no file. A write through it would create the file
+ * where the link says, and Calavera would have to work out that place on its own, because the file system
+ * gives the real path only of a file that exists.
+ *
+ * @param {string} path
+ */
+export async function refuseDanglingLink(path) {
+  if (!(await lstat(path).catch(() => undefined))?.isSymbolicLink()) return;
+  try {
+    await stat(path);
+  } catch (cause) {
+    const { code } = /** @type {NodeJS.ErrnoException} */ (cause);
+    if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") throw cause;
+    const link = nodePath.relative(resolve("."), resolve(path));
+    throw Object.assign(
+      new Error(
+        `Calavera does not write through the symbolic link ${link}, because it leads to ${await readlink(path)}, and no file is there (${code}). Put that file back, or delete the link, then run the command again.`,
+        { cause },
+      ),
+      { code },
+    );
+  }
+}
+
+/**
+ * Replaces the file at `path` as a plain write would, but through a rename: a link at `path` to a file is
+ * followed, the file keeps its permissions, and a file that this process may not write is an error. So is
+ * a link that leads to no file. The caller has checked that a link does not lead outside the project.
+ *
+ * @param {string} path
+ * @param {string | Uint8Array} text
+ */
+export async function replaceText(path, text) {
+  await refuseDanglingLink(path);
+  const target = await realpath(path).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (target === undefined) return writeAtomicText(path, text);
+  await access(target, constants.W_OK);
+  return writeAtomicText(target, text, (await stat(target)).mode & 0o777);
 }
 
 /**

@@ -20,6 +20,7 @@ import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
 import { isolateGitConfiguration } from "./git-isolation.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 import { removeTemporaryFolderAfter } from "../../../scripts/temporary-folder.mjs";
 
 isolateGitConfiguration({ "init.defaultBranch": "main" });
@@ -109,6 +110,8 @@ async function assertRolledBack() {
 
 test("apply says what it rolled back in its summary and its JSON result", async () => {
   await inProjectWithPendingTransaction(async () => {
+    // Apply runs again and again here, and only a managed project keeps its recipe.
+    await startManaged();
     await writePendingTransaction();
     const text = runCli(["apply", "--yes", "--no-install"]);
     assert.equal(text.status, 0, `${text.stdout}\n${text.stderr}`);
@@ -140,22 +143,20 @@ test("apply_recipe returns what it rolled back", async () => {
   });
 });
 
-for (const action of ["install", "status"]) {
-  test(`artifacts ${action} says what it rolled back in its output and its JSON result`, async () => {
-    await inProjectWithPendingTransaction(async () => {
-      await writePendingTransaction();
-      const text = runCli(["artifacts", action]);
-      assert.equal(text.status, 0, `${text.stdout}\n${text.stderr}`);
-      assert.ok(`${text.stdout}${text.stderr}`.includes(ROLLED_BACK), text.stdout);
-      await assertRolledBack();
+test("artifacts status says what it rolled back in its output and its JSON result", async () => {
+  await inProjectWithPendingTransaction(async () => {
+    await writePendingTransaction();
+    const text = runCli(["artifacts", "status"]);
+    assert.equal(text.status, 0, `${text.stdout}\n${text.stderr}`);
+    assert.ok(`${text.stdout}${text.stderr}`.includes(ROLLED_BACK), text.stdout);
+    await assertRolledBack();
 
-      await writePendingTransaction();
-      const json = runCli(["artifacts", action, "--json"]);
-      assert.equal(json.status, 0, `${json.stdout}\n${json.stderr}`);
-      assert.deepEqual(JSON.parse(json.stdout).rolledBackTransaction, REPORT);
-    });
+    await writePendingTransaction();
+    const json = runCli(["artifacts", "status", "--json"]);
+    assert.equal(json.status, 0, `${json.stdout}\n${json.stderr}`);
+    assert.deepEqual(JSON.parse(json.stdout).rolledBackTransaction, REPORT);
   });
-}
+});
 
 test("an artifacts command that fails after a rollback says what it rolled back", async () => {
   await inProjectWithPendingTransaction(async () => {
@@ -178,6 +179,7 @@ test("a refusal after apply rolled back a transaction says so, not that apply wr
   await inProjectWithPendingTransaction(
     async () => {
       execFileSync("git", ["init", "--quiet", "--initial-branch=main"]);
+      await startManaged();
       const registry = stubRegistry(new Map([[id, "0.1.0"]]));
       await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry);
       await writeFile(

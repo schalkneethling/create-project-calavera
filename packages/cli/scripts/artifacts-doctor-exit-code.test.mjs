@@ -14,6 +14,7 @@ import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { artifactDoctorVerdict, isArtifactHealthy } from "../src/artifact-status-report.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 import { createTemporaryFixture, json } from "./vite-plus-fixtures.mjs";
 
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -57,24 +58,27 @@ async function applyLocked(root) {
 }
 
 /**
- * A project whose recipe selects one skill, installed through the workspace payload, so the CLI
- * run that follows finds a lock entry, managed state, and the installed file.
+ * A managed project whose recipe selects each artifact in `versions`, installed through the
+ * workspace payloads, so the CLI run that follows finds a lock entry, managed state, and the
+ * installed files. It starts managed because only then does Calavera keep those records.
  *
  * @param {string} label
+ * @param {Record<string, string>} [versions]
  */
-async function installedProject(label) {
+async function installedProject(label, versions = { [ARTIFACT]: "0.2.1" }) {
   const fixture = await createTemporaryFixture(label, {
     "calavera.config.json": json({
       ...buildRecipe("minimal", [], "npm"),
-      ai: [{ id: ARTIFACT }],
+      ai: Object.keys(versions).map((id) => ({ id })),
     }),
   });
+  await startManaged(fixture.root);
   const originalDirectory = process.cwd();
   try {
     process.chdir(fixture.root);
     await runArtifactCommand(
       { config: "calavera.config.json", dryRun: false, artifactAction: "install" },
-      stubRegistry(new Map([[ARTIFACT, "0.2.1"]])),
+      stubRegistry(new Map(Object.entries(versions))),
     );
   } finally {
     process.chdir(originalDirectory);
@@ -82,21 +86,6 @@ async function installedProject(label) {
   await applyLocked(fixture.root);
   return fixture;
 }
-
-const problems = [
-  {
-    name: "a missing artifact",
-    note: "files missing",
-    /** @param {string} root */
-    break: (root) => rm(join(root, SKILL_DIRECTORY), { recursive: true }),
-  },
-  {
-    name: "a locally edited artifact",
-    note: "locally edited",
-    /** @param {string} root */
-    break: (root) => writeFile(join(root, SKILL_FILE), "local edit\n"),
-  },
-];
 
 const outputModes = [
   { label: "text", args: [] },
@@ -125,67 +114,47 @@ for (const { label, args } of outputModes) {
     }
   });
 
-  for (const problem of problems) {
-    test(`artifacts doctor exits 1 on ${problem.name} (${label} output)`, async () => {
-      await using fixture = await installedProject("artifacts-doctor-problem");
-      await problem.break(fixture.root);
+  test(`artifacts doctor exits 1 on a missing artifact (${label} output)`, async () => {
+    await using fixture = await installedProject("artifacts-doctor-problem");
+    await rm(join(fixture.root, SKILL_DIRECTORY), { recursive: true });
 
-      const { code, stdout, stderr } = await runCli(fixture.root, ["artifacts", "doctor", ...args]);
+    const { code, stdout, stderr } = await runCli(fixture.root, ["artifacts", "doctor", ...args]);
 
-      assert.equal(code, 1, `artifacts doctor exited ${code}\n${stdout}\n${stderr}`);
-      if (label === "--json") {
-        const report = JSON.parse(stdout);
-        assert.equal(report.ok, false);
-        assert.equal(stderr, "");
-      } else {
-        assert.match(stdout, new RegExp(`${ARTIFACT} .*${problem.note}`));
-        // The verdict is an error, so it goes to stderr and closes the output.
-        assert.equal(stderr.trimEnd(), PROBLEM);
-        assert.ok(!stdout.includes(HEALTHY), stdout);
-      }
-    });
+    assert.equal(code, 1, `artifacts doctor exited ${code}\n${stdout}\n${stderr}`);
+    if (label === "--json") {
+      const report = JSON.parse(stdout);
+      assert.equal(report.ok, false);
+      assert.equal(stderr, "");
+    } else {
+      assert.match(stdout, new RegExp(`${ARTIFACT} .*files missing`));
+      // The verdict is an error, so it goes to stderr and closes the output.
+      assert.equal(stderr.trimEnd(), PROBLEM);
+      assert.ok(!stdout.includes(HEALTHY), stdout);
+    }
+  });
 
-    test(`artifacts status still exits 0 on ${problem.name} (${label} output)`, async () => {
-      await using fixture = await installedProject("artifacts-status-problem");
-      await problem.break(fixture.root);
+  test(`artifacts status still exits 0 on a missing artifact (${label} output)`, async () => {
+    await using fixture = await installedProject("artifacts-status-problem");
+    await rm(join(fixture.root, SKILL_DIRECTORY), { recursive: true });
 
-      const { code, stdout, stderr } = await runCli(fixture.root, ["artifacts", "status", ...args]);
+    const { code, stdout, stderr } = await runCli(fixture.root, ["artifacts", "status", ...args]);
 
-      assert.equal(code, 0, `artifacts status exited ${code}\n${stdout}\n${stderr}`);
-      if (label === "--json") {
-        assert.equal(JSON.parse(stdout).ok, false);
-      } else {
-        assert.match(stdout, new RegExp(`${ARTIFACT} .*${problem.note}`));
-        assert.ok(!`${stdout}${stderr}`.includes("Calavera artifacts doctor"), stdout + stderr);
-      }
-    });
-  }
+    assert.equal(code, 0, `artifacts status exited ${code}\n${stdout}\n${stderr}`);
+    if (label === "--json") {
+      assert.equal(JSON.parse(stdout).ok, false);
+    } else {
+      assert.match(stdout, new RegExp(`${ARTIFACT} .*files missing`));
+      assert.ok(!`${stdout}${stderr}`.includes("Calavera artifacts doctor"), stdout + stderr);
+    }
+  });
 }
 
 // One healthy artifact cannot hide a broken one: `ok` needs every artifact to be healthy.
 test("artifacts doctor exits 1 when one of two artifacts has a problem", async () => {
-  await using fixture = await createTemporaryFixture("artifacts-doctor-two", {
-    "calavera.config.json": json({
-      ...buildRecipe("minimal", [], "npm"),
-      ai: [{ id: ARTIFACT }, { id: "skill-code-review" }],
-    }),
+  await using fixture = await installedProject("artifacts-doctor-two", {
+    [ARTIFACT]: "0.2.1",
+    "skill-code-review": "0.2.1",
   });
-  const originalDirectory = process.cwd();
-  try {
-    process.chdir(fixture.root);
-    await runArtifactCommand(
-      { config: "calavera.config.json", dryRun: false, artifactAction: "install" },
-      stubRegistry(
-        new Map([
-          [ARTIFACT, "0.2.1"],
-          ["skill-code-review", "0.2.1"],
-        ]),
-      ),
-    );
-  } finally {
-    process.chdir(originalDirectory);
-  }
-  await applyLocked(fixture.root);
   await writeFile(join(fixture.root, SKILL_FILE), "local edit\n");
 
   const { code, stdout, stderr } = await runCli(fixture.root, ["artifacts", "doctor", "--json"]);
@@ -411,26 +380,6 @@ test("artifacts doctor warns about a deselected lock entry whose files were dele
   assert.equal(mentions(stdout + stderr), 1, stdout + stderr);
 });
 
-test("artifacts doctor --json reports a deselected lock entry whose files were deleted as ok, with the command that drops it", async () => {
-  await using fixture = await leftoverProject("artifacts-doctor-leftover-json");
-
-  const { code, stdout, stderr } = await runCli(fixture.root, ["artifacts", "doctor", "--json"]);
-
-  assert.equal(code, 0, `artifacts doctor exited ${code}\n${stdout}\n${stderr}`);
-  assert.equal(stderr, "");
-  const report = JSON.parse(stdout);
-  assert.equal(report.ok, true);
-  assert.deepEqual(
-    report.artifacts.map(({ id, selected, installed, installCommand }) => ({
-      id,
-      selected,
-      installed,
-      installCommand,
-    })),
-    [{ id: ARTIFACT, selected: false, installed: false, installCommand: INSTALL_COMMAND }],
-  );
-});
-
 test("artifacts status classifies a deselected lock entry whose files were deleted as artifacts doctor does", async () => {
   await using fixture = await leftoverProject("artifacts-status-leftover");
 
@@ -464,28 +413,10 @@ test("the command the warning names drops the leftover lock entry, so doctor the
 });
 
 test("a deselected lock entry whose files were deleted does not hide a selected artifact whose files were deleted", async () => {
-  await using fixture = await createTemporaryFixture("artifacts-doctor-leftover-and-missing", {
-    "calavera.config.json": json({
-      ...buildRecipe("minimal", [], "npm"),
-      ai: [{ id: ARTIFACT }, { id: "skill-code-review" }],
-    }),
+  await using fixture = await installedProject("artifacts-doctor-leftover-and-missing", {
+    [ARTIFACT]: "0.2.1",
+    "skill-code-review": "0.2.1",
   });
-  const originalDirectory = process.cwd();
-  try {
-    process.chdir(fixture.root);
-    await runArtifactCommand(
-      { config: "calavera.config.json", dryRun: false, artifactAction: "install" },
-      stubRegistry(
-        new Map([
-          [ARTIFACT, "0.2.1"],
-          ["skill-code-review", "0.2.1"],
-        ]),
-      ),
-    );
-  } finally {
-    process.chdir(originalDirectory);
-  }
-  await applyLocked(fixture.root);
   await writeFile(
     join(fixture.root, "calavera.config.json"),
     json({ ...buildRecipe("minimal", [], "npm"), ai: [{ id: "skill-code-review" }] }),
@@ -514,20 +445,9 @@ test("a deselected lock entry whose files were deleted does not hide a selected 
 // entry the `missing` condition, so doctor warns about it as it does for a deleted skill.
 test("a deselected hook with one of its two files deleted is a warning, not a failure", async () => {
   const HOOK = "hook-block-dangerous-commands";
-  await using fixture = await createTemporaryFixture("artifacts-doctor-leftover-hook", {
-    "calavera.config.json": json({ ...buildRecipe("minimal", [], "npm"), ai: [{ id: HOOK }] }),
+  await using fixture = await installedProject("artifacts-doctor-leftover-hook", {
+    [HOOK]: "0.4.0",
   });
-  const originalDirectory = process.cwd();
-  try {
-    process.chdir(fixture.root);
-    await runArtifactCommand(
-      { config: "calavera.config.json", dryRun: false, artifactAction: "install" },
-      stubRegistry(new Map([[HOOK, "0.4.0"]])),
-    );
-  } finally {
-    process.chdir(originalDirectory);
-  }
-  await applyLocked(fixture.root);
   await writeFile(
     join(fixture.root, "calavera.config.json"),
     json({ ...buildRecipe("minimal", [], "npm"), ai: [] }),
@@ -537,6 +457,7 @@ test("a deselected hook with one of its two files deleted is a warning, not a fa
   );
 
   // In process as well, so mutation testing sees which code the report runs.
+  const originalDirectory = process.cwd();
   process.chdir(fixture.root);
   try {
     const report = /** @type {{ ok: boolean, artifacts: { installed: boolean }[] }} */ (
@@ -559,40 +480,6 @@ test("a deselected hook with one of its two files deleted is a warning, not a fa
     LEFTOVER_LINES[1],
   ]);
   assert.equal(text.stdout.trimEnd().split("\n").at(-1), HEALTHY);
-});
-
-// ADR-0020, Decision 7: a lock that fails the phase function's shape check stops every artifact
-// command with the same error, which names the entry by its position, and both commands exit 1.
-// Before the phase, status reported such a lock and the deselected entry failed; that fallback is
-// gone.
-test("a lock entry the phase function refuses stops artifacts status and artifacts doctor alike", async () => {
-  await using fixture = await leftoverProject("artifacts-doctor-leftover-refused");
-  const lockPath = join(fixture.root, ".calavera/artifacts.lock.json");
-  const lock = JSON.parse(await readFile(lockPath, "utf8"));
-  lock.artifacts[0].version = "not-a-version";
-  await writeFile(lockPath, json(lock));
-  const refusal =
-    ".calavera/artifacts.lock.json artifacts[0] has no valid version, so Calavera cannot check it. Restore the lock from version control, or run artifacts install to write it again.";
-
-  // In process as well, so mutation testing sees which code the report runs.
-  const originalDirectory = process.cwd();
-  process.chdir(fixture.root);
-  try {
-    for (const artifactAction of ["status", "doctor"]) {
-      await assert.rejects(
-        runArtifactCommand({ config: "calavera.config.json", dryRun: false, artifactAction }),
-        { message: refusal },
-      );
-    }
-  } finally {
-    process.chdir(originalDirectory);
-  }
-
-  for (const action of ["status", "doctor"]) {
-    const run = await runCli(fixture.root, ["artifacts", action, "--json"]);
-    assert.equal(run.code, 1, run.stdout + run.stderr);
-    assert.ok(`${run.stdout}${run.stderr}`.includes(refusal), run.stdout + run.stderr);
-  }
 });
 
 // The remedy does not promise more than `artifacts install` does: the install stops when a

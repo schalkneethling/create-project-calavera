@@ -27,7 +27,7 @@ import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
 import { fixture } from "./ignore-fixture-integration.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const applyOptions = { json: true, noInstall: true, assumeYes: true };
@@ -114,6 +114,7 @@ test("the cache block keeps a transaction lock that a command left, and its file
   // would stop every command on another computer until someone removed it.
   await inProject(undefined, async () => {
     git(["init", "--quiet"]);
+    await startManaged();
     await applyRecipeObject(recipeWith(["skill-project-goal"]), applyOptions, registry());
 
     const lockFiles = [
@@ -141,6 +142,7 @@ test("the cache block keeps a transaction lock that a command left, and its file
 test("after apply, git status does not list the cache but lists the files to commit", async () => {
   await inProject(undefined, async () => {
     git(["init", "--quiet"]);
+    await startManaged();
     const recipe = recipeWith(["skill-project-goal"]);
     const applied = await applyRecipeObject(recipe, applyOptions, registry());
 
@@ -203,6 +205,7 @@ test("the block leaves with the cache, and the dry run says why", async () => {
       ".calavera/state.json",
       `${JSON.stringify({
         version: 1,
+        managed: true,
         integrations: [],
         managedFiles: [],
         gitignoreBlocks: [{ integration: "artifact-cache", lines: cacheLines }],
@@ -233,6 +236,7 @@ test("the block leaves with the cache, and the dry run says why", async () => {
 
 test("with Varlock, apply keeps the cache block and appends the Varlock lines after it", async () => {
   await inProject(undefined, async () => {
+    await startManaged();
     const recipe = {
       ...buildRecipe("minimal", ["varlock"], "npm"),
       ai: [{ id: "skill-project-goal" }],
@@ -306,6 +310,7 @@ async function artifactProject() {
     ".calavera/state.json",
     `${JSON.stringify({
       version: 1,
+      managed: true,
       integrations: [],
       managedFiles: [],
       gitignoreBlocks: [fixtureRecord],
@@ -332,31 +337,31 @@ async function lockedProject() {
   await writeFile(".gitignore", `node_modules/\n${fixtureBlock}`);
 }
 
-const commands = [
-  {
-    name: "artifacts install",
-    rerun: "artifacts install",
-    options: artifactOptions("install"),
-    setup: artifactProject,
-  },
+/**
+ * `artifacts install` and both forms of `artifacts update` plan the block in one function, and
+ * `artifacts status` and `artifacts doctor` in another. `install` and `check` stand for the two
+ * functions. `namedCommands` adds the commands that differ only in the name an error prints.
+ */
+const install = {
+  name: "artifacts install",
+  options: artifactOptions("install"),
+  setup: artifactProject,
+};
+const check = {
+  name: "artifacts status --check-updates",
+  options: artifactOptions("status", { checkUpdates: true }),
+  setup: lockedProject,
+};
+const commands = [install, check];
+const namedCommands = [
+  { ...install, rerun: "artifacts install" },
   {
     name: "artifacts update --all",
     rerun: "artifacts update",
     options: artifactOptions("update", { artifactAll: true }),
     setup: artifactProject,
   },
-  {
-    name: "artifacts update <id>",
-    rerun: "artifacts update",
-    options: artifactOptions("update", { artifactId: "skill-project-goal" }),
-    setup: artifactProject,
-  },
-  {
-    name: "artifacts status --check-updates",
-    rerun: "artifacts status --check-updates",
-    options: artifactOptions("status", { checkUpdates: true }),
-    setup: lockedProject,
-  },
+  { ...check, rerun: "artifacts status --check-updates" },
   {
     name: "artifacts doctor --check-updates",
     rerun: "artifacts doctor --check-updates",
@@ -365,7 +370,7 @@ const commands = [
   },
 ];
 
-for (const { name, rerun, options, setup } of commands) {
+for (const { name, options, setup } of commands) {
   test(`${name} writes and records the cache block, so git status does not list the cache`, async () => {
     await inProject(`node_modules/\n${fixtureBlock}`, async () => {
       git(["init", "--quiet"]);
@@ -416,7 +421,15 @@ for (const { name, rerun, options, setup } of commands) {
       await assert.rejects(readdir(".calavera/.transactions"), { code: "ENOENT" });
     });
   });
+}
 
+// `artifacts update --all` differs from the install in the versions it takes, and has a dry run of its own.
+const updateAll = {
+  name: "artifacts update --all",
+  options: artifactOptions("update", { artifactAll: true }),
+  setup: artifactProject,
+};
+for (const { name, options, setup } of [...commands, updateAll]) {
   test(`${name} --dry-run reports the cache block and writes nothing`, async () => {
     await inProject(`node_modules/\n${fixtureBlock}`, async () => {
       await setup();
@@ -436,7 +449,9 @@ for (const { name, rerun, options, setup } of commands) {
       assert.deepEqual(await snapshotDirectory(), before);
     });
   });
+}
 
+for (const { name, options, setup } of commands) {
   test(`${name} stops before writing anything when the person edited the cache block`, async () => {
     await inProject(undefined, async () => {
       await setup();
@@ -457,7 +472,7 @@ for (const { name, rerun, options, setup } of commands) {
           (/** @type {Error} */ error) => {
             assert.match(error.message, /Calavera stopped before writing anything/);
             assert.match(error.message, /artifact-cache was edited since Calavera wrote it/);
-            assert.ok(error.message.includes(`and run ${rerun} again.`), error.message);
+            assert.ok(error.message.includes(`and run ${name} again.`), error.message);
             return true;
           },
         );
@@ -487,6 +502,7 @@ test("artifacts status without --check-updates contacts no registry and writes n
 // The cache folder an earlier run left still gets its block.
 test("the text output of an artifacts command shows the cache block it adds and why", async () => {
   await inProject("node_modules/\n", async (directory) => {
+    await startManaged();
     await writeFile("calavera.config.json", `${JSON.stringify(recipeWith([]), null, 2)}\n`);
     await mkdir(".calavera/cache/npm", { recursive: true });
     /** @param {string[]} args */
@@ -526,6 +542,7 @@ test("the text output of artifacts install --dry-run shows a replaced cache bloc
       ".calavera/state.json",
       `${JSON.stringify({
         version: 1,
+        managed: true,
         integrations: [],
         managedFiles: [],
         gitignoreBlocks: [{ integration: "artifact-cache", lines: [".calavera/cache/npm/"] }],
@@ -548,53 +565,71 @@ test("the text output of artifacts install --dry-run shows a replaced cache bloc
   });
 });
 
-for (const { name, options, setup } of commands) {
-  test(`${name} creates .gitignore with the cache block alone when the project has none`, async () => {
-    await inProject(undefined, async () => {
-      await setup();
-      await rm(".gitignore", { force: true });
-      const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-      await writeFile(
-        ".calavera/state.json",
-        `${JSON.stringify({ ...state, gitignoreBlocks: [] })}\n`,
-      );
+test("artifacts install creates .gitignore with the cache block alone when the project has none", async () => {
+  await inProject(undefined, async () => {
+    await artifactProject();
+    await rm(".gitignore", { force: true });
+    const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+    await writeFile(
+      ".calavera/state.json",
+      `${JSON.stringify({ ...state, gitignoreBlocks: [] })}\n`,
+    );
 
-      const result = await runArtifactCommand(options, cachingRegistry());
+    const result = await runArtifactCommand(artifactOptions("install"), cachingRegistry());
 
-      assert.deepEqual(result.ignoreChanges, [cacheChange("write")]);
-      assert.equal(await readFile(".gitignore", "utf8"), cacheBlock);
-      const written = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-      assert.deepEqual(written.gitignoreBlocks, [cacheRecord]);
-    });
+    assert.deepEqual(result.ignoreChanges, [cacheChange("write")]);
+    assert.equal(await readFile(".gitignore", "utf8"), cacheBlock);
+    const written = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+    assert.deepEqual(written.gitignoreBlocks, [cacheRecord]);
   });
+});
 
-  test(`${name} replaces a cache block that still holds the lines Calavera recorded, keeping the other records in place`, async () => {
-    const oldBlock =
-      "# calavera:artifact-cache:start\n.calavera/cache/npm/\n# calavera:artifact-cache:end\n";
-    const oldRecord = { integration: "artifact-cache", lines: [".calavera/cache/npm/"] };
-    await inProject(undefined, async () => {
-      await setup();
-      await writeFile(".gitignore", `node_modules/\n${oldBlock}${fixtureBlock}`);
-      const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-      await writeFile(
-        ".calavera/state.json",
-        `${JSON.stringify({ ...state, gitignoreBlocks: [oldRecord, fixtureRecord] })}\n`,
-      );
+test("artifacts install replaces a cache block that still holds the lines Calavera recorded, keeping the other records in place", async () => {
+  const oldBlock =
+    "# calavera:artifact-cache:start\n.calavera/cache/npm/\n# calavera:artifact-cache:end\n";
+  const oldRecord = { integration: "artifact-cache", lines: [".calavera/cache/npm/"] };
+  await inProject(undefined, async () => {
+    await artifactProject();
+    await writeFile(".gitignore", `node_modules/\n${oldBlock}${fixtureBlock}`);
+    const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+    await writeFile(
+      ".calavera/state.json",
+      `${JSON.stringify({ ...state, gitignoreBlocks: [oldRecord, fixtureRecord] })}\n`,
+    );
 
-      const result = await runArtifactCommand(options, cachingRegistry());
+    const result = await runArtifactCommand(artifactOptions("install"), cachingRegistry());
 
-      assert.deepEqual(result.ignoreChanges, [
-        { ...cacheChange("update"), previousLines: oldRecord.lines },
-      ]);
-      assert.equal(
-        await readFile(".gitignore", "utf8"),
-        `node_modules/\n${cacheBlock}${fixtureBlock}`,
-      );
-      const written = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-      assert.deepEqual(written.gitignoreBlocks, [cacheRecord, fixtureRecord]);
-    });
+    assert.deepEqual(result.ignoreChanges, [
+      { ...cacheChange("update"), previousLines: oldRecord.lines },
+    ]);
+    assert.equal(
+      await readFile(".gitignore", "utf8"),
+      `node_modules/\n${cacheBlock}${fixtureBlock}`,
+    );
+    const written = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+    assert.deepEqual(written.gitignoreBlocks, [cacheRecord, fixtureRecord]);
   });
-}
+});
+
+test("artifacts install records a cache block that is already in the file without a record", async () => {
+  await inProject(undefined, async () => {
+    await artifactProject();
+    await writeFile(".gitignore", `node_modules/\n${cacheBlock}`);
+    const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+    await writeFile(
+      ".calavera/state.json",
+      `${JSON.stringify({ ...state, gitignoreBlocks: [] })}\n`,
+    );
+    const { ino } = await stat(".gitignore");
+
+    const result = await runArtifactCommand(artifactOptions("install"), cachingRegistry());
+
+    assert.deepEqual(result.ignoreChanges, [cacheChange("unchanged")]);
+    assert.equal((await stat(".gitignore")).ino, ino);
+    const written = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+    assert.deepEqual(written.gitignoreBlocks, [cacheRecord]);
+  });
+});
 
 test("artifacts install never removes a recorded cache block, even when nothing needs it", async () => {
   await inProject(`node_modules/\n${cacheBlock}`, async () => {
@@ -602,7 +637,7 @@ test("artifacts install never removes a recorded cache block, even when nothing 
     await mkdir(".calavera");
     await writeFile(
       ".calavera/state.json",
-      `${JSON.stringify({ version: 1, integrations: [], managedFiles: [], gitignoreBlocks: [cacheRecord] })}\n`,
+      `${JSON.stringify({ version: 1, managed: true, integrations: [], managedFiles: [], gitignoreBlocks: [cacheRecord] })}\n`,
     );
 
     const result = await runArtifactCommand(artifactOptions("install"), cachingRegistry());
@@ -661,10 +696,8 @@ test("artifacts status --check-updates writes the block for a selection that is 
       "calavera.config.json",
       `${JSON.stringify(recipeWith(["skill-project-goal"]), null, 2)}\n`,
     );
-    // ADR-0020, Decision 1: --check-updates records the cache block only with a state file, so the
-    // project gets one, as artifacts install or --init would write it.
-    await mkdir(".calavera", { recursive: true });
-    await writeFile(".calavera/state.json", `${JSON.stringify({ version: 1 }, null, 2)}\n`);
+    // ADR-0020, Decision 1: --check-updates records the cache block only with a state file.
+    await startManaged();
 
     const result = await runArtifactCommand(
       artifactOptions("status", { checkUpdates: true }),
@@ -712,29 +745,9 @@ for (const { name, options, setup } of commands) {
       );
     });
   });
-
-  test(`${name} records a cache block that is already in the file without a record`, async () => {
-    await inProject(undefined, async () => {
-      await setup();
-      await writeFile(".gitignore", `node_modules/\n${cacheBlock}`);
-      const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-      await writeFile(
-        ".calavera/state.json",
-        `${JSON.stringify({ ...state, gitignoreBlocks: [] })}\n`,
-      );
-      const { ino } = await stat(".gitignore");
-
-      const result = await runArtifactCommand(options, cachingRegistry());
-
-      assert.deepEqual(result.ignoreChanges, [cacheChange("unchanged")]);
-      assert.equal((await stat(".gitignore")).ino, ino);
-      const written = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-      assert.deepEqual(written.gitignoreBlocks, [cacheRecord]);
-    });
-  });
 }
 
-for (const { name, rerun, options, setup } of commands) {
+for (const { name, rerun, options, setup } of namedCommands) {
   test(`${name} names itself, not apply, when a cache block marker is broken`, async () => {
     await inProject(undefined, async () => {
       await setup();
@@ -757,8 +770,10 @@ for (const { name, rerun, options, setup } of commands) {
       }
     });
   });
+}
 
-  // #838: the dry run stops where the command would, so it formats the state it would record.
+// #838: the dry run stops where the command would, so it formats the state it would record.
+for (const { name, options, setup } of commands) {
   test(`${name} --dry-run stops where the command does when the formatter cannot load`, async () => {
     await inProject(`node_modules/\n${fixtureBlock}`, async () => {
       await setup();
@@ -797,7 +812,8 @@ for (const { name, rerun, options, setup } of commands) {
 for (const edit of ["the base skill", "the artifact-cache block"]) {
   test(`--yes removes the state and the cache block although ${edit} was edited, and --check-updates writes nothing back`, async () => {
     await inProject(undefined, async () => {
-      // An applied project with a locked artifact, its cache block, and the base skill.
+      // A managed project with a locked artifact, its cache block, and the base skill.
+      await startManaged();
       await agentBootstrap({ mcpHarness: "skip", packageManager: "npm" });
       await writeFile(
         "calavera.config.json",
@@ -851,6 +867,7 @@ test("a project whose .gitignore holds every cache line gets no cache block, fro
     ],
   };
   await inProject(own, async (directory) => {
+    await startManaged();
     const recipe = recipeWith(["skill-project-goal"]);
     await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
     const applied = await applyRecipeObject(recipe, applyOptions, registry());

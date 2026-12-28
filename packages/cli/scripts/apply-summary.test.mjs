@@ -23,6 +23,7 @@ import { buildRecipe } from "../src/recipe.js";
 import { info } from "../src/summary-lines.js";
 import { VARLOCK_POINTER } from "../src/varlock.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 import { copyReleaseFixture, writeVitePlusStub } from "./vite-plus-fixtures.mjs";
 
 const LOCK_PATH = ".calavera/artifacts.lock.json";
@@ -134,6 +135,7 @@ const notes = [
 
 test("apply --dry-run and apply name each fact once, grouped under headings (#617)", async (t) => {
   await inManagedProject(async (root) => {
+    await startManaged();
     const registry = stubRegistry(richReleases);
     const dryRun = await applyRecipeObject(richRecipe, { ...applyOptions, dryRun: true }, registry);
 
@@ -378,6 +380,7 @@ test("the install note names the packages the project already lists when only so
 
 test("the output of the recipe the #918 rehearsal applies passes its listing check (#617)", async () => {
   await inManagedProject(async () => {
+    await startManaged();
     // The rehearsal applies the default profile with one artifact (scripts/rehearsal-checks.mjs).
     const recipe = {
       ...buildRecipe(
@@ -995,6 +998,7 @@ test("integrations name their packages once and say how the install ran", () => 
 
 test("apply --dry-run, apply, and init --apply name .claude/settings.json once when two artifacts change it, with every artifact's groups under the one file line (#1145)", async () => {
   await inManagedProject(async () => {
+    await startManaged();
     // Only the guard declares Claude Code groups today, so the second artifact is one the recipe
     // no longer selects: its recorded Stop group is in the settings file, and apply removes it
     // while the guard replaces its own groups for a new protected branch.
@@ -1584,8 +1588,8 @@ test("a legacy artifact entry is named by its catalog ID, with the version apply
       { ...applyOptions, approvedArtifacts: dryRun.autoInstalledArtifacts },
       registry,
     );
-    // As after a bootstrap that installed the files before the project had a lock.
-    await rm(LOCK_PATH);
+    // The installed files stay without a lock, as in a project that Calavera does not manage.
+    await rm(LOCK_PATH, { force: true });
     const relock = await applyRecipeObject(recipe, { ...applyOptions, dryRun: true }, registry);
     assert.ok(
       texts(relock).includes(

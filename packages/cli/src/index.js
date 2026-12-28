@@ -249,6 +249,7 @@ import {
 } from "./ai/artifacts.js";
 import { BOOTSTRAP_SKILL_ID } from "./ai/catalog.js";
 import { runnerCommand } from "./project-local-commands.js";
+import { findProjectMode } from "./project-mode.js";
 import {
   createEmptyState,
   managedFileStateForPath,
@@ -259,6 +260,7 @@ import {
   stateShowsEarlierApply,
   withCodeRabbitFilters,
   withCreatedAgentsFile,
+  withManaged,
   withPackageCopies,
 } from "./state.js";
 import { findMarkedBlock } from "./utils/marked-block.js";
@@ -328,6 +330,8 @@ import {
   JSONParseError,
   parseJSON,
   readJSON,
+  refuseDanglingLink,
+  replaceText,
   writeJSON,
 } from "./utils/fs.js";
 import { isNotEmptyString, isPlainObject } from "./utils/guards.js";
@@ -615,6 +619,9 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {{ directory: string, reason: string, paths: string[] }[]} elsewhere A footprint in a
  *   folder that is not part of the project, relative to the root of the project, and why it is not,
  *   which `eject` names and does not remove.
+ * @property {{ directory: string, reason: string }[]} keptFolders The folders that the search for the
+ *   project met and could not read, relative to the root of the project, each with the reason. `eject`
+ *   leaves what they hold.
  *
  * @typedef {object} EjectRuntime
  * @property {boolean} [interactive] Whether eject can ask for approval; `canPrompt` by default.
@@ -1779,11 +1786,29 @@ async function readStateIfPresent() {
  * formats the same text and stops where apply would.
  *
  * @param {CalaveraState} state
+ * @param {boolean | undefined} managed The mode of this run, or undefined to keep what `state` says
+ *   (ADR-0035, Decision 1).
  * @param {() => Promise<import("./utils/project-formatter.js").ProjectFormatter>} loadFormatter
  * @returns {Promise<string>}
  */
-async function formatStateText(state, loadFormatter) {
-  return formatGeneratedText(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`, loadFormatter);
+async function formatStateText(state, managed, loadFormatter) {
+  return formatGeneratedText(
+    STATE_FILE,
+    `${JSON.stringify(withManaged(state, managed), null, 2)}\n`,
+    loadFormatter,
+  );
+}
+
+/**
+ * The mode `--init` and `clean` record: they keep a managed project managed and never make one managed
+ * (ADR-0035, Decision 1).
+ *
+ * @returns {Promise<true | undefined>} Undefined keeps what the state says.
+ */
+async function managedModeToRecord() {
+  // The state that `--init` writes makes a folder without a `package.json` a member of its workspace.
+  const { mode } = await findProjectMode(".", { createsManifest: true });
+  return mode === "managed" ? true : undefined;
 }
 
 /**
@@ -3666,8 +3691,8 @@ async function planAndApplyRecipe(
   await refuseLinkedCalaveraFolders();
   // #1434 (follows from #1239 and #1193): apply writes the state file through a link there, so a
   // link that leads outside the project stops every run, a dry run as well, with the bootstrap's
-  // check and message. A link whose target stays inside the project is followed.
-  await refuseFileLinksOutsideProject([STATE_FILE]);
+  // check and message. A link to a file inside the project is followed.
+  await refuseStateLink();
   const applyHere = () =>
     applyRecipeHere(
       recipeInput,
@@ -3758,7 +3783,7 @@ async function applyRecipeHere(
     // file is checked again before anything reads or writes it. A link that is already there is
     // refused by the first check, in a dry run and a real run alike; this one matters only when
     // the rollback put a link back, and it alone would also refuse an existing link in a real run.
-    await refuseFileLinksOutsideProject([STATE_FILE]);
+    await refuseStateLink();
   }
   // A recipe that cannot apply in this directory stops before anyone is asked for an input value.
   // These checks read only the selections and the package manager, which inputs do not change.
@@ -3863,6 +3888,8 @@ async function applyRecipeHere(
   // write the state file too, so its profile, not its existence, shows an
   // earlier apply.
   const previouslyApplied = stateShowsEarlierApply(previousState);
+  // ADR-0035, Decision 11: every apply manages the project it runs in, until the default changes.
+  const managed = true;
   const force = applyOptions.force === true;
   const commands = applyOptions.overwriteCommands ?? DEFAULT_OVERWRITE_COMMANDS;
   const dependencyList = unique(
@@ -4103,6 +4130,7 @@ async function applyRecipeHere(
         { ...artifactServices, loadFormatter },
         undefined,
         {
+          managed,
           entries: plan?.approved ?? applyOptions.approvedArtifacts,
           copies: approvedCopyHashes(plan?.approvedCopies ?? applyOptions.approvedPackageCopies),
           dryRunCommand: applyOptions.approvalDryRun,
@@ -4146,6 +4174,7 @@ async function applyRecipeHere(
     await mkdir(".calavera", { recursive: true });
     await recordCreatedPackageJSON(
       previousState,
+      managed,
       await readFile("package.json", "utf8"),
       loadFormatter,
     );
@@ -4155,7 +4184,7 @@ async function applyRecipeHere(
       loadFormatter,
     );
     await writeFile("package.json", formatted);
-    await recordCreatedPackageJSON(previousState, formatted, loadFormatter);
+    await recordCreatedPackageJSON(previousState, managed, formatted, loadFormatter);
     packageJSONTextOnDisk = formatted;
     // The package manager's init command can write other files too, such as a .gitignore.
     for (const path of checkedTexts.keys()) checkedTexts.set(path, await textIfPresent(path));
@@ -4249,6 +4278,7 @@ async function applyRecipeHere(
       await planWiring(sources);
     },
     {
+      managed,
       entries: plan?.approved ?? applyOptions.approvedArtifacts,
       // ADR-0029, Decision 6: the copies the approving dry run computed, from the plan or, for
       // init --apply, from its dry run in memory.
@@ -4472,7 +4502,11 @@ async function applyRecipeHere(
         ? undefined
         : { formatterInputs, copies: artifactPlan.copies.records },
     );
-    stateText = await formatStateText(withCreatedPackageJSON(nextState, undefined), loadFormatter);
+    stateText = await formatStateText(
+      withCreatedPackageJSON(nextState, undefined),
+      managed,
+      loadFormatter,
+    );
     // #1085: the install that follows can change package.json, so the record that Calavera
     // created it stays, with the hash of the text apply writes, until the install has finished
     // and apply has formatted the file again. An apply that skips the install keeps it for the
@@ -4482,6 +4516,7 @@ async function applyRecipeHere(
       createdPackageJSONText !== undefined && installPlan?.spawn !== undefined
         ? await formatStateText(
             withCreatedPackageJSON(nextState, createdPackageJSONText),
+            managed,
             loadFormatter,
           )
         : stateText;
@@ -4660,7 +4695,7 @@ async function applyRecipeHere(
       await writeJSON("package.json", packageJSON, false);
     }
     await mkdir(".calavera", { recursive: true });
-    await writeFile(STATE_FILE, finalStateText);
+    await replaceText(STATE_FILE, finalStateText);
     // Independent of every other write: a folder apply cannot remove is reported, not an error.
     stagingLeftovers = await removeStagingLeftovers(stagingPlan);
     oldPlans = await removeOldPlanFiles(oldPlans.removed);
@@ -4688,7 +4723,7 @@ async function applyRecipeHere(
         createdPackageJSONText === undefined
           ? undefined
           : await readFile("package.json", "utf8")
-              .then((text) => recordCreatedPackageJSON(nextState, text, loadFormatter))
+              .then((text) => recordCreatedPackageJSON(nextState, managed, text, loadFormatter))
               .then(
                 () => undefined,
                 (/** @type {unknown} */ recordError) => recordError,
@@ -4738,7 +4773,7 @@ async function applyRecipeHere(
     // the next apply formats.
     if (createdPackageJSONText !== undefined) {
       const installed = await readFile("package.json", "utf8");
-      await recordCreatedPackageJSON(nextState, installed, loadFormatter);
+      await recordCreatedPackageJSON(nextState, managed, installed, loadFormatter);
       let formatted;
       try {
         // Parsed first, because a parser's own error quotes the file's text (#1157).
@@ -4751,7 +4786,7 @@ async function applyRecipeHere(
         );
       }
       await writeFile("package.json", formatted);
-      await writeFile(STATE_FILE, stateText);
+      await replaceText(STATE_FILE, stateText);
     }
   }
 
@@ -5046,13 +5081,14 @@ function withCreatedPackageJSON(state, text) {
  * Writes the state file with the record that Calavera created package.json with `text` (#1085).
  *
  * @param {CalaveraState} state
+ * @param {boolean} managed The mode of this run (ADR-0035, Decision 1).
  * @param {string} text
  * @param {() => Promise<import("./utils/project-formatter.js").ProjectFormatter>} loadFormatter
  */
-async function recordCreatedPackageJSON(state, text, loadFormatter) {
-  await writeFile(
+async function recordCreatedPackageJSON(state, managed, text, loadFormatter) {
+  await replaceText(
     STATE_FILE,
-    await formatStateText(withCreatedPackageJSON(state, text), loadFormatter),
+    await formatStateText(withCreatedPackageJSON(state, text), managed, loadFormatter),
   );
 }
 
@@ -5885,8 +5921,10 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // other files are checked once their plans below show that this run writes them, so a link to a
   // file that is only read, such as AGENTS.md linked to a monorepo's root guidance, keeps working.
   // These first checks come before the prompts, so a run that cannot go ahead asks nothing; all of
-  // them run again before the first write, with the checks that need the whole plan.
-  await refuseFileLinksOutsideProject([AGENT_BOOTSTRAP_MCP_FILE, STATE_FILE]);
+  // them run again before the first write, with the checks that need the whole plan. Only the check
+  // for a state link that leads to no file (ADR-0035, Decision 1) runs again with the state's write.
+  await refuseFileLinksOutsideProject([AGENT_BOOTSTRAP_MCP_FILE]);
+  await refuseStateLink();
   await refuseLinkedAgentBootstrapMcpConfig(bootstrapOptions.mcpHarness);
 
   // #669: the Markdown Calavera writes is formatted by the project's formatter before anything is
@@ -5960,6 +5998,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
           ),
           aiResult.codeRabbitFilters,
         ),
+        await managedModeToRecord(),
         loadFormatter,
       )
     : undefined;
@@ -5982,7 +6021,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   // Written right after the guidance, so a later step that fails does not lose the record of
   // whether this run created AGENTS.md (ADR-0034, Decision 3).
   if (!bootstrapOptions.dryRun && stateText !== undefined) {
-    await writer.writeFile(STATE_FILE, stateText);
+    await writer.replaceFile(STATE_FILE, stateText);
   }
   const mcp = await writeAgentBootstrapMcpConfig(
     mcpHarness,
@@ -7822,6 +7861,15 @@ async function refuseLinkedCalaveraFolders() {
 }
 
 /**
+ * Stops a command that writes the state when a link there leads outside the project (#1434), or to no
+ * file at all (ADR-0035, Decision 1).
+ */
+async function refuseStateLink() {
+  await refuseFileLinksOutsideProject([STATE_FILE]);
+  await refuseDanglingLink(STATE_FILE);
+}
+
+/**
  * Cleans the stale managed items, and then removes the apply plan an earlier dry run left, with
  * leftover temporary plan files, whatever the plan holds and whether or not the state exists
  * (ADR-0024, Decision 4). It also removes a plan an earlier release left, which it lists in
@@ -7837,7 +7885,7 @@ async function clean(options) {
   await refuseLinkedCalaveraFolders();
   // #1434: clean rewrites the state file through a link there, so a link that leads outside the
   // project stops every run before clean reads the state through it, as apply's check does.
-  await refuseFileLinksOutsideProject([STATE_FILE]);
+  await refuseStateLink();
   /** @type {{ cancelled?: boolean }} */
   const outcome = {};
   // Read before the approval, so clean deletes only the folders its prompt names, as they were.
@@ -8168,6 +8216,7 @@ async function cleanManagedItems(options, outcome, holders) {
       // The records of removed wiring describe text the files no longer hold.
       aiWiring: state.aiWiring.filter(({ artifact }) => selectedAiIds.has(artifact)),
     },
+    await managedModeToRecord(),
     loadFormatter,
   );
 
@@ -8222,7 +8271,7 @@ async function cleanManagedItems(options, outcome, holders) {
       });
     }
 
-    await writeFile(STATE_FILE, stateText);
+    await replaceText(STATE_FILE, stateText);
   }
 
   return {
@@ -8253,8 +8302,8 @@ async function cleanManagedItems(options, outcome, holders) {
  * run that cannot ask refuses unless `--yes` is given. An approved run and `--yes` remove the same
  * items: every one on the list.
  * Every run also reports what it keeps for the person: footprint text it does not remove, the
- * `package.json` scripts and development dependency that call Calavera, and a footprint in a folder
- * that is not part of the project.
+ * `package.json` scripts and development dependency that call Calavera, a footprint in a folder that
+ * is not part of the project, and each folder it could not read.
  *
  * @param {CliOptions} options
  * @param {EjectRuntime} [runtime]
@@ -8324,6 +8373,10 @@ export async function ejectProject(options, runtime = {}) {
       )
     ).filter(hasEjectReport),
     elsewhere,
+    keptFolders: workspace.unreadableFolders.map(({ directory, reason }) => ({
+      directory: nameOf(directory),
+      reason,
+    })),
   });
 
   // A dry run and a refused run write nothing, so they cannot recover a pending artifact

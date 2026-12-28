@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { nextStepCommands } from "../../../scripts/rehearsal-checks.mjs";
 import { agentBootstrap, formatHelp } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 import { createTemporaryFixture } from "./vite-plus-fixtures.mjs";
 
 const binPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -470,6 +470,7 @@ for (const [label, existing] of [
 ]) {
   test(`--init --config with a recipe outside the project and ${label} passes the path to apply, which copies it in`, async () => {
     await using fixture = await project();
+    await startManaged(fixture.root);
     await using outside = await createTemporaryFixture("bootstrap-recipe-outside", {
       "recipe.json": json(noAi),
     });
@@ -489,6 +490,7 @@ for (const [label, existing] of [
 
 test("--init --config with a recipe outside the project and a different calavera.config.json prints why apply --config would stop and no apply --config command", async () => {
   await using fixture = await project();
+  await startManaged(fixture.root);
   await using outside = await createTemporaryFixture("bootstrap-recipe-outside", {
     "recipe.json": json(noAi),
   });
