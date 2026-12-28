@@ -527,9 +527,7 @@ export function listingViolations(output, items, statements = []) {
     .split("\n")
     .filter((line) => !isCommandLine(line) && !fixed.has(line.trim()))
     .map((line) => {
-      // The lines that introduce a version, such as "Your knip.json:", are not headings.
-      if (isHeading(line) && !(group === "Overwrites:" && /^\s/.test(line)))
-        group = plainLine(line);
+      group = groupOf(line, group);
       if (group === "Overwrites:" && /^\s/.test(line)) return "";
       if (group === "Cleanup:") return "";
       const masked = line.replace(QUOTED_VALUE, '""');
@@ -564,6 +562,18 @@ export function listingViolations(output, items, statements = []) {
 }
 
 /**
+ * The heading of the group `line` belongs to. In the Overwrites and Cleanup groups, an indented line
+ * that introduces the text of a file, such as "Your knip.json:" or "Afterward:", is no heading.
+ *
+ * @param {string} line
+ * @param {string} group The group of the line before.
+ */
+function groupOf(line, group) {
+  const showsText = ["Overwrites:", "Cleanup:"].includes(group) && /^\s/.test(line);
+  return isHeading(line) && !showsText ? plainLine(line) : group;
+}
+
+/**
  * The removals of a run that the Cleanup group of its output does not name (ADR-0035, Decision 7).
  *
  * @param {string} output
@@ -574,7 +584,7 @@ export function cleanupViolations(output, removals) {
   const cleanup = output
     .split("\n")
     .filter((line) => {
-      if (isHeading(line)) group = plainLine(line);
+      group = groupOf(line, group);
       return group === "Cleanup:";
     })
     .join("\n");

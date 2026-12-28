@@ -38,6 +38,7 @@ import {
   watchDeveloperState,
 } from "./rehearse-cli-experience.mjs";
 import {
+  cleanupViolations,
   APP_FIXTURE,
   assertDryRunWroteOnlyPlan,
   assertPlannedCopiesWritten,
@@ -1121,6 +1122,31 @@ test("the script-name mask covers the Project group's kept script line, and noth
     ]),
     ["knip is printed 2 times"],
   );
+});
+
+test("the Cleanup group goes on after the text of a shared file, and nothing in it counts as listed (ADR-0035)", () => {
+  const output = [
+    "Files:",
+    "  Would write .coderabbit.yaml",
+    "",
+    "Cleanup:",
+    "  AGENTS.md (unedited)",
+    "    Afterward:",
+    '      "# Mine"',
+    "  .coderabbit.yaml (unedited)",
+    "",
+    "Notes:",
+    "  Read docs/after.md",
+  ].join("\n");
+  assert.deepEqual(listingViolations(output, [".coderabbit.yaml"]), []);
+  assert.deepEqual(
+    cleanupViolations(output, [{ path: "AGENTS.md" }, { path: ".coderabbit.yaml" }]),
+    [],
+  );
+  // A file that only another group names is missing.
+  assert.deepEqual(cleanupViolations(output, [{ path: "docs/after.md" }]), [
+    "docs/after.md is not under Cleanup",
+  ]);
 });
 
 test("the script-name mask covers only the summary's script lines, not other script prose (#1144)", () => {
