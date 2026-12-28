@@ -177,7 +177,7 @@ test("artifacts doctor exits 1 when one of two artifacts has a problem", async (
 // Owner decision on #994 (2026-11-21): a selection without a lock entry is the normal state
 // between init and apply, so doctor names it in a note, as doctor's "Missing managed AI skill"
 // warning does, and exits 0 when nothing else is wrong. `ok` follows the exit status.
-const NOT_INSTALLED_NOTE = `Selected artifact not installed yet: ${ARTIFACT}. Run npm create project-calavera apply -- --dry-run, or apply, to install it.`;
+const NOT_INSTALLED_NOTE = `Selected artifact not installed yet: ${ARTIFACT}. Run npm create project-calavera apply -- --dry-run, and then apply, to install it.`;
 
 /** @param {string} label @param {object[]} ai */
 function recipeFixture(label, ai) {

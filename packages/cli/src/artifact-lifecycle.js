@@ -765,7 +765,8 @@ async function installUnlockedArtifacts(
     const ids = unlocked.map(({ id }) => id).join(", ");
     const reason = error instanceof Error ? error.message : String(error);
     const stopped = preflightFailed
-      ? `Apply stopped before installing the unlocked artifacts this recipe selects (${ids}) because the recipe's artifacts cannot be applied`
+      ? // A stop for an approval says nothing about the artifacts.
+        `Apply stopped before installing the unlocked artifacts this recipe selects (${ids})${errorOfType(error, OverwriteStop) ? "" : " because the recipe's artifacts cannot be applied"}`
       : `Could not ${dryRun ? "preview installing" : "install"} the unlocked artifacts this recipe selects (${ids})`;
     // Not "were not changed": under create-here, apply has already recorded the package.json it
     // created in the state before this step (#1085).

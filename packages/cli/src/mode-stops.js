@@ -2,6 +2,7 @@
 // What a command says when it stops for the mode of the project (ADR-0035, Decisions 4 and 8), and how
 // a result reports the mode.
 import { readFile } from "node:fs/promises";
+import { basename } from "node:path";
 
 import { legacyEntryWiringRefusal } from "./ai/recipe-items.js";
 import { CONFIG_FILE, artifactCommand, calaveraCommand } from "./project-local-commands.js";
@@ -87,8 +88,9 @@ export async function legacyEntryRefusalHere(ai, outcome) {
 }
 
 /**
- * The text of the recipe at `path`. The error for a missing one says what apply did with it, because
- * the project of a finished not-managed apply has none, and a person runs apply there again.
+ * The text of the recipe at `path`. The error for a missing `calavera.config.json` says what apply did
+ * with it, because the project of a finished not-managed apply has none, and a person runs apply there
+ * again without options. A path that the person typed is more likely a mistake, so its error stays.
  *
  * @param {string} path
  */
@@ -96,7 +98,8 @@ export async function readRecipeText(path) {
   try {
     return await readFile(path, "utf8");
   } catch (error) {
-    if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") throw error;
+    const isMissing = /** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT";
+    if (!isMissing || basename(path) !== CONFIG_FILE) throw error;
     throw new Error(
       `There is no recipe at ${path}. In a project that Calavera does not manage, apply removes the recipe when it is done, and the tooling stays. To add tooling, compose a recipe with ${calaveraCommand(undefined, CONFIG_FILE, ["init"])}, or pass --config with the path of one.`,
       { cause: error },

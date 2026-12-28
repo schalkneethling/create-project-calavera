@@ -331,7 +331,7 @@ export function formatArtifactStatus(result) {
         info(`  ${artifact.condition.reason}`);
         if (!notManaged) info(`  Record it in the lock: ${artifact.installCommand}`);
       } else {
-        info(`  Install: ${artifact.installCommand}`);
+        info(`  Install: ${artifact.installCommand}${notManaged ? ", and then apply" : ""}`);
       }
       unrecordedNotes(artifact);
       continue;
@@ -423,7 +423,7 @@ export function formatArtifactStatus(result) {
  * names each artifact with a problem and each other check that failed, so a person or an agent
  * can tell a healthy project from a broken one without reading every line.
  *
- * @param {Pick<ArtifactStatusReport, "ok" | "artifacts" | "phase" | "phaseLine" | "formatterFailures" | "managedFilePlanProblem" | "cacheBlockProblem">} result
+ * @param {Pick<ArtifactStatusReport, "ok" | "artifacts" | "phase" | "phaseLine" | "formatterFailures" | "managedFilePlanProblem" | "cacheBlockProblem" | "managed">} result
  * @returns {ReportLine[]}
  */
 export function artifactDoctorVerdict(result) {
@@ -441,7 +441,7 @@ export function artifactDoctorVerdict(result) {
     const several = notInstalled.length > 1;
     lines.push({
       level: "warn",
-      message: `Selected ${several ? "artifacts" : "artifact"} not installed yet: ${ids}. Run ${one.installCommand}, or apply, to install ${several ? "them" : "it"}.`,
+      message: `Selected ${several ? "artifacts" : "artifact"} not installed yet: ${ids}. Run ${one.installCommand}, ${result.managed === false ? "and then" : "or"} apply, to install ${several ? "them" : "it"}.`,
     });
   }
   // #993: a failed update check is not a problem with the installed files, so it leaves `ok` and

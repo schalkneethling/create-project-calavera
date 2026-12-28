@@ -377,6 +377,70 @@ test("under apply-at-ancestor, neither the dry run nor the apply warns about a p
   });
 });
 
+/** Another folder of the ancestor's workspace, which makes Calavera manage the ancestor too. */
+const managedMember = {
+  "package.json": json({ ...plainViteManifest, workspaces: ["packages/*"] }),
+  "packages/a/package.json": json({ name: "a" }),
+  "packages/a/.calavera/state.json": json({ version: 1, managed: true }),
+};
+
+// Review of PR #1446: under apply-at-ancestor the file that pins lies in the ancestor. Before the
+// apply, --init there would make the ancestor a managed project, where apply-at-ancestor stops, so
+// the dry run names the edit by hand. After a completed apply, the --init remedy runs as printed.
+test("under apply-at-ancestor in a managed workspace, the dry run names the pin to change by hand, and apply-at-ancestor still runs", async () => {
+  await belowAnAncestor(
+    { ...managedMember, ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") },
+    async (root) => {
+      const result = JSON.parse(
+        await cli(["apply", "--dry-run", "--json", "--manifest-choice", "apply-at-ancestor"]),
+      );
+      const [finding] = pinFindings(result.projectInspection.findings);
+      assert.ok(
+        finding?.message.startsWith("../.mcp.json pins the Calavera MCP server"),
+        finding?.message,
+      );
+      assert.ok(
+        finding.message.endsWith(
+          `Change create-project-calavera@6.2.1 in that entry to create-project-calavera@${version}.`,
+        ),
+        finding.message,
+      );
+      await cli(["apply", "--no-install", "--yes", "--manifest-choice", "apply-at-ancestor"]);
+      assert.equal(await exists(`${root}/.calavera/state.json`), true);
+    },
+  );
+});
+
+test("under apply-at-ancestor in a managed workspace, the completed apply's --init remedy runs as printed and updates the ancestor's pin", async () => {
+  await belowAnAncestor(
+    { ...managedMember, ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") },
+    async (root) => {
+      const result = JSON.parse(
+        await cli([
+          "apply",
+          "--no-install",
+          "--yes",
+          "--json",
+          "--manifest-choice",
+          "apply-at-ancestor",
+        ]),
+      );
+      const [finding] = pinFindings(result.projectInspection.findings);
+      const command = printedRemedy(finding.message);
+      assert.equal(
+        command,
+        "cd .. && npm create project-calavera -- --init --mcp-harness claude-code --config sub/calavera.config.json",
+      );
+
+      await runPrinted(command);
+      assert.match(
+        await readFile(`${root}/.mcp.json`, "utf8"),
+        new RegExp(`create-project-calavera@${version.replaceAll(".", "\\.")}"`),
+      );
+    },
+  );
+});
+
 // Merge-gate review of PR #1446: the remedy passes --config, so --init follows the recipe for the
 // base skill (ADR-0026, Decision 1) and installs no skill the recipe does not select.
 test("the --init remedy runs as printed and installs no skill the recipe does not select", async () => {

@@ -266,6 +266,14 @@ export function removalLines(removals) {
 function projectLines(result) {
   return [
     info(`${ITEM}Package manager: ${result.packageManager}`),
+    // ADR-0035, Decision 2: one managed folder decides for the whole workspace.
+    ...(result.managedBy === undefined
+      ? []
+      : [
+          info(
+            `${ITEM}Calavera manages this project, because it manages ${relative(process.cwd(), result.managedBy) || "this folder"}, and one workspace has one mode.`,
+          ),
+        ]),
     ...result.vitePlus.lines.map((line) => info(`${ITEM}${line}`)),
     ...findingLines(
       result.projectInspection.findings.filter(

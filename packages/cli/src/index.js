@@ -3060,7 +3060,12 @@ export async function inspectProject(recipe, options = {}) {
     findings.push({
       severity: "warning",
       kind: "project-mode-unknown",
-      message: `${unknownModeReason(projectMode, "inspect the project again")} Until then, apply stops before it writes anything.`,
+      message: `${unknownModeReason(projectMode, "inspect the project again")}${
+        // apply rolls back an operation that stopped in its own folder.
+        projectMode.reason === "pending-transaction" && projectMode.directory === root
+          ? ""
+          : " Until then, apply stops before it writes anything."
+      }`,
     });
   }
 
@@ -3958,7 +3963,11 @@ async function applyRecipeHere(
     // A dry run rolls nothing back, and names a pending transaction of this folder in its own words.
     if (applyOptions.dryRun) await recoverArtifactTransaction({ readOnly: true });
     throw unknownModeError(projectMode, {
-      again: applyOptions.dryRun ? "make the dry run again" : "apply again",
+      again: applyOptions.dryRun
+        ? "make the dry run again"
+        : applyOptions.command === "update"
+          ? "run update again"
+          : "apply again",
     });
   }
   const managed = projectMode.mode === "managed";
@@ -4255,6 +4264,7 @@ async function applyRecipeHere(
   const footprint = managed
     ? undefined
     : await projectFootprint({ applyOptions, previousState, recordsRead, loadFormatter });
+  if (!managed && writesRecipe) await assertRecipeTarget(configPath);
   /** @param {string} text */
   const writeState = async (text) => {
     await footprint?.checkRecords();
@@ -4859,8 +4869,9 @@ async function applyRecipeHere(
     });
     if (!applyOptions.dryRun) {
       await assertRecipeUnchangedSinceRead(path, applyOptions);
+      const original = await textIfPresent(path);
       await writeFile(path, text);
-      await footprint?.wroteRecipe(path, text);
+      await footprint?.wroteRecipe(path, text, original);
     }
   }
 
@@ -4875,8 +4886,9 @@ async function applyRecipeHere(
     });
     if (!applyOptions.dryRun && !configUnchanged) {
       await assertRecipeUnchangedSinceRead(configPath, applyOptions);
+      const original = await textIfPresent(configPath);
       await writeFile(configPath, configText);
-      await footprint?.wroteRecipe(configPath, configText);
+      await footprint?.wroteRecipe(configPath, configText, original);
     }
   }
 
@@ -5236,10 +5248,11 @@ async function projectFootprint({ applyOptions, previousState, recordsRead, load
      * The list names the default recipe by its own path, and another one by its real path.
      *
      * @param {string} path @param {string} text
+     * @param {string} [original] The text that was there. One that the person did not approve stays.
      */
-    wroteRecipe: async (path, text) => {
+    wroteRecipe: async (path, text, original) => {
       for (const written of [resolve(root, path), await realpath(path)])
-        wrote(relative(root, written).split(sep).join("/"), text);
+        wrote(relative(root, written).split(sep).join("/"), text, original);
     },
     items: () => listed?.items ?? [],
     isModeRecorded: () => modeRecorded,
@@ -5299,7 +5312,18 @@ async function projectFootprint({ applyOptions, previousState, recordsRead, load
         },
         dryRunCommand,
       });
-      return { removals, footprintNotes: [...notes, ...elsewhere] };
+      return {
+        // eject finds the default recipe by itself, and any other one only with --config.
+        removals: removals.map((item) =>
+          item.kind === "recipe" && item.outcome !== "removed" && item.path !== CONFIG_FILE
+            ? {
+                ...item,
+                reason: `${item.reason} To have eject remove it, run ${calaveraCommand(undefined, item.path, ["eject"])}.`,
+              }
+            : item,
+        ),
+        footprintNotes: [...notes, ...elsewhere],
+      };
     },
   };
 }
@@ -5334,6 +5358,24 @@ async function footprintRecipe(root, { config }) {
 }
 
 /**
+ * Stops a run that would write its recipe over a file that is not a recipe, in a project that Calavera
+ * does not manage. The cleanup removes the recipe that the run wrote, so the person's file would be gone,
+ * and the list the person approves could not name it, because it is no recipe yet (ADR-0035, Decision 5).
+ *
+ * @param {string} configPath
+ */
+async function assertRecipeTarget(configPath) {
+  if (configPath === resolve(CONFIG_FILE) || !(await fileExists(configPath))) return;
+  const recipe = await readRecipe(configPath).catch(() => undefined);
+  if (recipe !== undefined && ["integrations", "ai"].some((key) => Object.hasOwn(recipe, key)))
+    return;
+  const path = relative(process.cwd(), configPath);
+  throw new OverwriteStop(
+    `Calavera stopped before writing anything, because apply would write the recipe to ${path}, and then remove it, but ${path} is there and is not a Calavera recipe. Pass another path as config, or writeConfig: false to write no recipe.`,
+  );
+}
+
+/**
  * Calavera's files in the other folders of the workspace and at the root of the Git repository. Apply
  * works in one folder, so it only names them.
  *
@@ -5353,10 +5395,19 @@ async function footprintElsewhere(root) {
       ...project.outside,
     ],
   });
-  return elsewhere.map(({ directory, paths }) => ({
-    path: directory,
-    reason: `Calavera's files are here too: ${paths.join(", ")}. apply removes only those of the folder it runs in, so run eject in ${directory} to remove them.`,
-  }));
+  /** @type {import("./footprint-cleanup.js").FootprintNote[]} */
+  const notes = [];
+  for (const { directory, paths } of elsewhere) {
+    // The root of the repository can be a project of its own, whose records must stay.
+    if ((await findProjectMode(resolve(root, directory))).mode !== "not-managed") continue;
+    // So that the period after "../.." does not read as part of the path.
+    const path = directory.endsWith(".") ? `"${directory}"` : directory;
+    notes.push({
+      path,
+      reason: `Calavera's files are here too: ${paths.join(", ")}. apply removes only those of the folder it runs in, so run eject in ${path} to remove them.`,
+    });
+  }
+  return notes;
 }
 
 /**
@@ -7051,7 +7102,7 @@ function newProjectConfirmation(
     "- After a successful scaffold, Calavera runs the --init agent bootstrap in the new directory.",
     managed
       ? "- Calavera keeps its recipe and its records in the project and manages its tooling."
-      : "- The first apply installs the tooling and then removes Calavera's own files, including the recipe. To have Calavera manage the project, put --managed before --new.",
+      : "- The first apply installs the tooling and then removes Calavera's own files, including the recipe. To have Calavera manage the project, put --managed before --new. In a workspace that Calavera manages, apply keeps them.",
     // ADR-0026, Decision 4: the bootstrap follows the copied recipe for the Calavera skill.
     ...(newRecipe === undefined
       ? []

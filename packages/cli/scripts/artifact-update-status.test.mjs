@@ -974,7 +974,7 @@ test("an unlocked selection whose lookup fails keeps its install command", async
       "skill-project-goal  not installed, update check failed (latest)",
       `  Cause: ${artifact.updateCheckFailure?.reason}.`,
       "  Check the network connection and the npm registry settings, then run: npm create project-calavera artifacts status -- --check-updates",
-      `  Install: ${artifact.installCommand}`,
+      `  Install: ${artifact.installCommand}, and then apply`,
     ]);
     assert.equal(lines[0]?.level, "warn");
   });

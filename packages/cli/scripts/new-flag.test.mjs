@@ -1488,7 +1488,7 @@ test("--new --config --dry-run validates the recipe and names the planned copy",
     result.stdout.includes(
       [
         "- After a successful scaffold, Calavera runs the --init agent bootstrap in the new directory.",
-        "- The first apply installs the tooling and then removes Calavera's own files, including the recipe. To have Calavera manage the project, put --managed before --new.",
+        "- The first apply installs the tooling and then removes Calavera's own files, including the recipe. To have Calavera manage the project, put --managed before --new. In a workspace that Calavera manages, apply keeps them.",
         "- The bootstrap does not install the Calavera skill, because the recipe does not select skill-calavera.",
       ].join("\n"),
     ),
@@ -1921,7 +1921,7 @@ test("--init in a project --new made lists every file it leaves unchanged once, 
 // ADR-0035, Decision 3 (#1604): only `--managed --new` creates a project that Calavera manages.
 const STATE = ".calavera/state.json";
 const FIRST_APPLY_REMOVES =
-  "- The first apply installs the tooling and then removes Calavera's own files, including the recipe. To have Calavera manage the project, put --managed before --new.";
+  "- The first apply installs the tooling and then removes Calavera's own files, including the recipe. To have Calavera manage the project, put --managed before --new. In a workspace that Calavera manages, apply keeps them.";
 
 const CALAVERA_MANAGES =
   "- Calavera keeps its recipe and its records in the project and manages its tooling.";
