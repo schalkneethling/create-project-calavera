@@ -14,7 +14,7 @@ import {
   firstLinkedFolder,
 } from "./artifact-lifecycle.js";
 import { CONFIG_FILE } from "./project-local-commands.js";
-import { findRepositoryRoot } from "./repository-root.js";
+import { findRepositoryRoot, isUnreachableGitEntry } from "./repository-root.js";
 import { JSONParseError, isPathBelow, parseJSON } from "./utils/fs.js";
 import { isPlainObject } from "./utils/guards.js";
 
@@ -122,10 +122,11 @@ function unreadableFolderError(path, cause) {
 }
 
 /**
- * An error for each folder that the patterns match, or that lies on the way to a match, and that this
- * process may not read. `glob` skips such a folder without an error, so a member in it goes unseen. A
- * folder that cannot belong to the project of the workspace root `directory` is left out, and so is one
- * below another folder with an error.
+ * An error for each folder that this process may not read, among the workspace root `directory`, the
+ * folders that the patterns match, and those on the way to a match. `glob` skips such a folder without
+ * an error, so a member in it goes unseen. A path that leads out of the root is left out, and so is a
+ * folder below another one with an error. Nothing else is: an exception that is wrong once makes a
+ * managed project read as not managed.
  *
  * @param {string} directory
  * @param {string[]} patterns
@@ -139,15 +140,19 @@ async function unreadableFolderErrors(directory, patterns) {
   });
   /** @type {Map<string, Error>} */
   const errors = new Map();
+  /** @param {string} path */
+  const check = (path) =>
+    access(path, constants.R_OK | constants.X_OK).catch((cause) => {
+      errors.set(path, unreadableFolderError(path, cause));
+    });
+  await check(directory);
   const options = { cwd: directory, exclude: excluded, withFileTypes: /** @type {const} */ (true) };
   for await (const entry of glob([...new Set(steps)], options)) {
     if (!entry.isDirectory()) continue;
     const path = join(entry.parentPath, entry.name);
-    await access(path, constants.R_OK | constants.X_OK).catch(async (cause) => {
-      // The path cannot be checked below a folder that can be listed but not entered.
-      const reason = await outsideReason(directory, path, dirname(path)).catch(() => undefined);
-      if (reason === undefined) errors.set(path, unreadableFolderError(path, cause));
-    });
+    // The path cannot be checked below a folder that can be listed but not entered.
+    const reason = await outsidePathReason(directory, path).catch(() => undefined);
+    if (reason === undefined) await check(path);
   }
   const paths = [...errors.keys()];
   return new Map([...errors].filter(([path]) => !paths.some((above) => isPathBelow(above, path))));
@@ -229,22 +234,33 @@ async function memberPatterns(directory) {
 }
 
 /**
- * Why `member`, which the workspace root `root` lists, is not part of its project, or undefined when
- * it is.
+ * Why the path of `member`, which the workspace root `root` lists, leads out of its project, or
+ * undefined when it does not. This needs no permission for `member` itself.
  *
  * @param {string} root
  * @param {string} member
- * @param {string} [within] The folder whose repository decides: the one above `member` when `member`
- *   itself cannot be read.
  * @returns {Promise<string | undefined>}
  */
-async function outsideReason(root, member, within = member) {
+async function outsidePathReason(root, member) {
   if (!isPathBelow(root, member)) return "it is not below the workspace root that lists it";
   const link = await firstLinkedFolder([relative(root, member)], root);
   if (link !== null) {
     return `the symbolic link ${relative(root, link).split(sep).join("/")} leads to it`;
   }
-  return findRepositoryRoot(within) === findRepositoryRoot(root)
+}
+
+/**
+ * Why `member`, which the workspace root `root` lists, is not part of its project, or undefined when
+ * it is.
+ *
+ * @param {string} root
+ * @param {string} member
+ * @returns {Promise<string | undefined>}
+ */
+async function outsideReason(root, member) {
+  const reason = await outsidePathReason(root, member);
+  if (reason !== undefined) return reason;
+  return findRepositoryRoot(member) === findRepositoryRoot(root)
     ? undefined
     : "it belongs to another Git repository, such as a submodule";
 }
@@ -258,8 +274,9 @@ async function outsideReason(root, member, within = member) {
  * @property {Error[]} unreadable The workspace files that exist and cannot be read or parsed, each with
  *   its path in the message. The folders they list are missing here, so the caller decides whether it
  *   can go on.
- * @property {Error[]} unreadableFolders The folders that a workspace root lists, or that lie on the way
- *   to one, and that cannot be read, each with its path in the message. They can hide members too.
+ * @property {Error[]} unreadableFolders The folders that the search met and could not read, each with
+ *   its path in the message: a workspace root, a folder that one lists, or one on the way there. They
+ *   can hide members too, also when the root that lists them does not list `directory`.
  */
 
 /**
@@ -276,8 +293,8 @@ export async function findProjectFolders(directory, { createsManifest = false } 
   const start = await realpath(directory);
   /** @type {Error[]} */
   const unreadable = [];
-  /** @type {Map<string, Map<string, Error>>} For each root, the folders it lists that cannot be read. */
-  const closed = new Map();
+  /** @type {Map<string, Error>} By path, because two roots can list the same folder. */
+  const unreadableFolders = new Map();
   /** @type {Map<string, Promise<Set<string>>>} The members of each folder read so far. */
   const read = new Map();
   /** @type {Map<string, Map<string, string>>} For each root, the folders it lists that are outside. */
@@ -294,8 +311,9 @@ export async function findProjectFolders(directory, { createsManifest = false } 
         unreadable.push(error);
       });
       if (!patterns) return found;
-      const errors = await unreadableFolderErrors(root, patterns);
-      closed.set(root, errors);
+      for (const [path, error] of await unreadableFolderErrors(root, patterns)) {
+        unreadableFolders.set(path, error);
+      }
       /** @type {Map<string, string>} */
       const outside = new Map();
       rejected.set(root, outside);
@@ -307,10 +325,11 @@ export async function findProjectFolders(directory, { createsManifest = false } 
           if (reason === undefined) found.add(real);
           else outside.set(real, reason);
         } catch (error) {
-          // For example a `.git` that is a link into a folder that this process may not enter.
-          const { code } = /** @type {NodeJS.ErrnoException} */ (error);
-          if (code !== "EACCES") throw error;
-          errors.set(member, unreadableFolderError(member, /** @type {Error} */ (error)));
+          if (!isUnreachableGitEntry(error)) throw error;
+          unreadableFolders.set(
+            member,
+            unreadableFolderError(member, /** @type {Error} */ (error)),
+          );
         }
       }
       return found;
@@ -333,13 +352,6 @@ export async function findProjectFolders(directory, { createsManifest = false } 
   // Each folder holds, or lies in, the folder it was found through, so one of them holds all.
   const root = [...folders].reduce((a, b) => (isPathBelow(b, a) ? b : a));
   const byPath = (/** @type {string} */ a, /** @type {string} */ b) => (a < b ? -1 : 1);
-  // A workspace above that does not list the project says nothing about it, unless the folder that
-  // cannot be read is on the way to the project.
-  const onTheWay = (/** @type {string} */ path) =>
-    [...folders].some((folder) => folder === path || isPathBelow(path, folder));
-  const unreadableFolders = [...closed].flatMap(([above, errors]) =>
-    [...errors].filter(([path]) => folders.has(above) || onTheWay(path)).map(([, error]) => error),
-  );
   const outside = new Map([...folders].flatMap((folder) => [...(rejected.get(folder) ?? [])]));
   return {
     root,
@@ -350,6 +362,6 @@ export async function findProjectFolders(directory, { createsManifest = false } 
       .sort(([a], [b]) => byPath(a, b))
       .map(([folder, reason]) => ({ directory: folder, reason })),
     unreadable,
-    unreadableFolders,
+    unreadableFolders: [...unreadableFolders.values()],
   };
 }

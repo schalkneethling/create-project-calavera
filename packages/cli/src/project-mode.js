@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { BASE_SKILL_PATH } from "./ai/artifacts.js";
 import { LOCK_PATH, STATE_PATH, TRANSACTION_PATH } from "./artifact-lifecycle.js";
 import { entryKind } from "./eject-location.js";
+import { isUnreachableGitEntry } from "./repository-root.js";
 import { normalizeState, stateShowsEarlierApply } from "./state.js";
 import { readJSON } from "./utils/fs.js";
 import { isPlainObject } from "./utils/guards.js";
@@ -93,8 +94,7 @@ export async function findProjectMode(directory = ".", options) {
   if (own.mode === "managed") return own;
 
   const workspace = await findProjectFolders(start, options).catch((cause) => {
-    // For example a `.git` that is a link into a folder that this process may not enter.
-    if (cause.code !== "EACCES") throw cause;
+    if (!isUnreachableGitEntry(cause)) throw cause;
     return { folders: [start], unreadable: [cause], unreadableFolders: [] };
   });
   const { folders, unreadable, unreadableFolders } = workspace;
