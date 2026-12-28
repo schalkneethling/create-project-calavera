@@ -264,6 +264,21 @@ test("a new project through the CLI: the tooling stays, and everything of Calave
     for (const path of [".editorconfig", "knip.json"]) assert.ok(await exists(path), path);
     assert.equal(JSON.parse(await readFile("package.json", "utf8")).scripts.knip, "knip");
     assert.equal(cli("eject", "--dry-run", "--json").status, 0);
+
+    // The recipe is gone, so the next run says why and what to do, and not only ENOENT.
+    for (const args of [
+      ["apply"],
+      ["apply", "--dry-run"],
+      ["update"],
+      ["artifacts", "install"],
+      ["artifacts", "migrate"],
+    ]) {
+      const { status, output } = cli(...args);
+      assert.equal(status, 1);
+      assert.match(output, /There is no recipe at .*calavera\.config\.json/, args.join(" "));
+      assert.match(output, /apply removes the recipe when it is done, and the tooling stays/);
+      assert.match(output, /npm create project-calavera init/);
+    }
   });
 });
 

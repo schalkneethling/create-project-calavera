@@ -275,6 +275,7 @@ import {
   unknownModeError,
   unknownModeReason,
   legacyEntryRefusalHere,
+  readRecipeText,
 } from "./mode-stops.js";
 import { findProjectMode } from "./project-mode.js";
 import {
@@ -3273,7 +3274,7 @@ export async function applyRecipe(options) {
     });
   }
 
-  const text = await readFile(configPath, "utf8");
+  const text = await readRecipeText(configPath);
   const recipe = recipeFromJSON(parseJSON(text, configPath), configPath);
   const added = integrationsToAdd(
     resolveRecipeIntegrations(recipe).map(({ id }) => id),

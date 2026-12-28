@@ -51,6 +51,7 @@ import {
   reportedMode,
   unknownModeError,
   legacyEntryRefusalHere,
+  readRecipeText,
 } from "./mode-stops.js";
 import { phaseLine, unrecordedFileEntries } from "./phase-lines.js";
 import { findProjectMode } from "./project-mode.js";
@@ -1439,7 +1440,7 @@ async function requireManagedProject(command, recipe, config) {
  * @param {() => Promise<ProjectFormatter>} loadFormatter Formats the recipe the migration writes.
  */
 async function migrateRecipe(options, loadFormatter) {
-  const text = await readFile(options.config, "utf8");
+  const text = await readRecipeText(options.config);
   const recipe = /** @type {Record<string, unknown>} */ (parseJSON(text, options.config));
   const items = Array.isArray(recipe.ai) ? recipe.ai : undefined;
   let migrated = 0;
@@ -2232,7 +2233,9 @@ async function commitArtifactCacheBlock(
  * @param {() => Promise<ProjectFormatter>} loadFormatter
  */
 async function installArtifacts(options, updating, registry, loadFormatter) {
-  const recipe = await readJson(options.config);
+  const recipe = /** @type {any} */ (
+    parseJSON(await readRecipeText(options.config), options.config)
+  );
   // #1137: validated first, as apply validates it, so the command refuses every recipe apply
   // refuses, with apply's message, before anything is written or resolved. That includes an
   // unknown id or legacy src, which the message names by its position, and a legacy entry that
