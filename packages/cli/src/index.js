@@ -565,6 +565,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {Change[]} changes
  * @property {WiringChange[]} wiringChanges Each hook block and settings group clean removes because the recipe no longer selects the artifact that wired it, so the dry run shows the exact text.
  * @property {string} message
+ * @property {string} [note] Why clean left what the state lists, and what to run instead, in a project that Calavera does not manage. `message` holds it too.
  * @property {string} [removedPlanPath] The absolute path of the apply plan an earlier dry run left, which clean removed or, in a dry run, would remove (ADR-0024). It is not an entry in `changes`.
  * @property {TemporaryFolderLeftover[]} [temporaryFolderLeftovers] The apply plan, or a temporary plan file, that clean could not remove, with the error's code and the remedy. Clean still finished (ADR-0024).
  *
@@ -8638,13 +8639,12 @@ async function cleanManagedItems(options, outcome, holders) {
   if (!hasState || !managed) {
     const cancelled = asks && holderRemoval ? await refused([holderRemoval]) : undefined;
     if (cancelled) return cancelled;
+    const note = `Calavera does not manage this project, so clean removes nothing that the state lists. To remove Calavera's own files and keep the tooling, run ${calaveraCommand(undefined, CONFIG_FILE, ["eject"])}.`;
     return {
       command: "clean",
       changes: [],
       wiringChanges: [],
-      message: hasState
-        ? `Calavera does not manage this project, so clean removes nothing that the state lists. To remove Calavera's own files and keep the tooling, run ${calaveraCommand(undefined, CONFIG_FILE, ["eject"])}.`
-        : NO_STATE_MESSAGE,
+      ...(hasState ? { message: note, note } : { message: NO_STATE_MESSAGE }),
     };
   }
 

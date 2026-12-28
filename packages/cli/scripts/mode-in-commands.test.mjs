@@ -21,6 +21,7 @@ import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { applyRecipeObject } from "../src/index.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
+import { textHash } from "../src/utils/hash.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
 import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 
@@ -410,5 +411,49 @@ test("apply --tool reads a recipe outside a project that Calavera does not manag
     assert.ok(await exists("knip.json"));
     assert.equal(await exists(RECIPE), false, "the recipe in the project goes like any other");
     assert.equal(await readFile("../team.json", "utf8"), outside);
+  });
+});
+
+test("clean in a project that Calavera does not manage removes a leftover plan, and nothing that the state lists", async () => {
+  const listed = { path: ".editorconfig", hash: textHash("root = true\n") };
+  await inProject(
+    {
+      [STATE]: json({ version: 1, managed: false, managedFiles: [listed] }),
+      ".editorconfig": "root = true\n",
+      ".calavera/apply-plan.json": "{}\n",
+    },
+    async () => {
+      const { ".calavera/apply-plan.json": plan, ...rest } = await snapshotDirectory();
+      assert.ok(plan);
+      const { status, output } = cli("clean", "--yes");
+      assert.equal(status, 0, output);
+      assert.match(output, /Calavera does not manage this project/);
+      assert.deepEqual(await snapshotDirectory(), rest);
+    },
+  );
+});
+
+test("an artifact operation that stopped in another folder of the workspace names that folder and the command", async () => {
+  const { [BROKEN]: _state, ...workspace } = UNKNOWN;
+  const pending = {
+    ...workspace,
+    [RECIPE]: json(recipe),
+    "packages/a/.calavera/artifact-transaction.json": json({ version: 1 }),
+  };
+  await inProject(pending, async (root) => {
+    const before = await snapshotDirectory();
+    for (const args of [
+      ["apply", "--yes"],
+      ["update", "--yes"],
+    ]) {
+      const { status, output } = cli(...args);
+      assert.equal(status, 1, output);
+      assert.ok(
+        output.includes(`an artifact operation stopped partway in ${join(root, "packages/a")}.`),
+        output,
+      );
+      assert.match(output, /Run npm create project-calavera artifacts status in that folder/);
+    }
+    assert.deepEqual(await snapshotDirectory(), before);
   });
 });
