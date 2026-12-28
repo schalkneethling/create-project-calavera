@@ -26,7 +26,12 @@ import { buildRecipe } from "../src/recipe.js";
 import { textHash } from "../src/utils/hash.js";
 import { isCalaveraMcpEntry, pinsUnpublishedVersion } from "../src/utils/mcp-config.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
+import {
+  APPLY_PLAN_PATH,
+  TRANSIENT_IGNORE_PATH,
+  snapshotDirectory,
+  startManaged,
+} from "./project-snapshot.mjs";
 
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const RECIPE = "calavera.config.json";
@@ -854,6 +859,30 @@ test(
     });
   },
 );
+
+test("dry_run_apply with an artifact writes only its plan in a project that Calavera does not manage", async () => {
+  await inProject({ [RECIPE]: json(withSkill), "AGENTS.md": "# Mine\n" }, async () => {
+    const before = await snapshotDirectory();
+    const { result } = await callMcpTool("dry_run_apply", { recipe: withSkill }, registry());
+    assert.equal(result.managed, false);
+    const after = await snapshotDirectory();
+    const plan = JSON.parse(await readFile(APPLY_PLAN_PATH, "utf8"));
+    assert.deepEqual(
+      plan.artifacts.map((/** @type {{ id: string }} */ { id }) => id),
+      [GOAL],
+    );
+    assert.deepEqual(
+      plan.removals.map((/** @type {{ path: string }} */ { path }) => path),
+      [RECIPE],
+    );
+    assert.equal(await readFile(TRANSIENT_IGNORE_PATH, "utf8"), "*\n");
+    for (const path of [".calavera/", ".calavera/tmp/", APPLY_PLAN_PATH, TRANSIENT_IGNORE_PATH]) {
+      assert.ok(Object.hasOwn(after, path), path);
+      delete after[path];
+    }
+    assert.deepEqual(after, before);
+  });
+});
 
 test("only the project's own missing recipe gets the words about the cleanup", async () => {
   await inProject({}, async () => {

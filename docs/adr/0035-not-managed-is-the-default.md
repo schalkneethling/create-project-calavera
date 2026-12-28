@@ -547,6 +547,14 @@ Group N is:
 - **`apply-tool.test.mjs`, 1 test:** "the dry run's apply plan covers the added ids, and an apply whose --tool list differs stops".
 - **`force-option.test.mjs`, 1 test:** "the dry run with force lists every item with both versions, writes only the plan, and apply replaces and records them".
 
+**C8 tests found in the review of the third pull request, waiting for the owner's approval.** All three are dry runs of a project without records. They start managed, and their assertions stay as they are.
+
+- In `artifact-auto-install.test.mjs`: "dry_run_apply through the MCP server resolves artifacts from the registry it was given and passes output validation (#1147)".
+- In `protected-branch-guard-apply.test.mjs`: "dry_run_apply shows the wiring and the warnings, returns the recipe with the value filled in, and writes nothing".
+- In `artifact-cache-gitignore.test.mjs`: "the dry run plans the cache block and says why, and writes nothing".
+
+"dry_run_apply with an artifact writes only its plan in a project that Calavera does not manage" in `mode-in-commands.test.mjs` covers the not-managed start with a comparison of the whole project.
+
 **C8 tests that the rule of ADR-0030 already covers: 31.** They run `apply` first and then read its records. ADR-0024 names 21 of them, ADR-0033 names 2, and a comment beside the test marks the other 8.
 
 "apply-at-ancestor inspects the ancestor again and applies there, leaving the inspected directory untouched" in `manifest-choice.test.mjs`, also in Group 2, does not change. It cannot start managed, because a managed ancestor stops that choice, and its assertions hold in a not-managed run.

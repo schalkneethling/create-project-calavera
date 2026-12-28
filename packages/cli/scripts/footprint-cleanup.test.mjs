@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 
 import { applySummaryLines } from "../src/apply-summary.js";
 import { agentBootstrapTexts, applyRecipeObject, ejectProject, parseArgs } from "../src/index.js";
+import { callMcpTool } from "../src/mcp.js";
 import { OverwritesDeclined } from "../src/overwrites.js";
 import { findProjectMode } from "../src/project-mode.js";
 import { buildRecipe } from "../src/recipe.js";
@@ -1400,6 +1401,65 @@ test("a folder of the workspace that becomes managed during the download stops t
     assert.deepEqual(after, before);
   });
 });
+
+test("a workspace that becomes managed while the question waits stops a run before it creates a package.json there", async (t) => {
+  const { isTTY } = process.stdin;
+  t.after(() => {
+    process.stdin.isTTY = isTTY;
+  });
+  process.stdin.isTTY = true;
+  const files = {
+    "package.json": json({ name: "root", workspaces: ["packages/*"], scripts: {} }),
+    "packages/new/CALAVERA.md": guidance.file,
+  };
+  await inProject(files, async (root) => {
+    const before = await snapshotDirectory();
+    process.chdir("packages/new");
+    try {
+      const run = apply(PLAIN, {
+        config: undefined,
+        manifestChoice: "create-here",
+        json: false,
+        assumeYes: false,
+        confirmOverwrites: async () => {
+          await put(join(root, STATE), MANAGED_STATE);
+          return true;
+        },
+      });
+      await assert.rejects(run, /stopped before writing.*Calavera manages .* now/s);
+    } finally {
+      process.chdir(root);
+    }
+    const after = await snapshotDirectory();
+    for (const path of [STATE, ".calavera/"]) {
+      assert.ok(Object.hasOwn(after, path), path);
+      delete after[path];
+    }
+    // The run makes the folder for its own state before the check that stops it.
+    delete after["packages/new/.calavera/"];
+    assert.deepEqual(after, before);
+  });
+});
+
+for (const managed of [true, false]) {
+  test(`apply_recipe keeps a recipe that a person saves during the download, ${managed ? "" : "not "}managed`, async () => {
+    for (const [found, saved] of [
+      [json(PLAIN), json({ ...PLAIN, integrations: ["knip"] })],
+      [undefined, json(PLAIN)],
+    ]) {
+      await inProject(found === undefined ? {} : { [RECIPE]: found }, async () => {
+        if (managed) await startManaged();
+        await callMcpTool("dry_run_apply", { recipe: SKILL }, registry());
+        const during = registry(() => put(RECIPE, saved));
+        await assert.rejects(
+          callMcpTool("apply_recipe", { recipe: SKILL, noInstall: true }, during),
+          /stopped before writing calavera\.config\.json, because the file changed/,
+        );
+        assert.equal(await readFile(RECIPE, "utf8"), saved);
+      });
+    }
+  });
+}
 
 for (const folder of [`.calavera/packages/${GOAL}`, ".calavera/packages"]) {
   test(`an approved empty ${folder} that the run fills counts as removed`, async () => {

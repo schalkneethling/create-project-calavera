@@ -3390,6 +3390,16 @@ function integrationNoun(ids) {
 }
 
 /**
+ * The recipe's text, or the error code in parentheses, such as `(ENOENT)`, which no recipe holds.
+ *
+ * @param {string} path
+ */
+const recipeTextNow = (path) =>
+  readFile(path, "utf8").catch(
+    (/** @type {NodeJS.ErrnoException} */ error) => `(${error.code ?? "unreadable"})`,
+  );
+
+/**
  * #1568: stops before apply writes the recipe at `path` when its bytes are no longer the bytes
  * apply read, such as after an edit saved while apply waited at a prompt or installed packages, so
  * the edit is kept. Apply may already have written other files, so the stop says so and names the
@@ -3401,10 +3411,7 @@ function integrationNoun(ids) {
 async function assertRecipeUnchangedSinceRead(path, applyOptions) {
   const read = applyOptions.recipeRead;
   if (read === undefined || read.path !== path) return;
-  const now = await readFile(path, "utf8").catch(
-    (/** @type {NodeJS.ErrnoException} */ error) => `(${error.code ?? "unreadable"})`,
-  );
-  if (now === read.text) return;
+  if ((await recipeTextNow(path)) === read.text) return;
   throw new Error(
     `Calavera stopped before writing ${relative(process.cwd(), path)}, because the file changed after apply read it, and apply does not write over an edit. Your edit is kept. Apply may already have written other files in this run: run ${applyOptions.approvalDryRun ?? "the dry run"} to see what is left, then apply again.`,
   );
@@ -4140,6 +4147,14 @@ async function applyRecipeHere(
   const writesRecipe = Boolean(
     applyOptions.writeConfig || (answered && applyOptions.writeConfig !== false),
   );
+  // A recipe that came as an object, as from `apply_recipe`, was not read from the file it replaces,
+  // so what the file holds now, before a download or a question, is what the write compares.
+  if (writesRecipe && applyOptions.recipeRead?.path !== configPath) {
+    applyOptions = {
+      ...applyOptions,
+      recipeRead: { path: configPath, text: await recipeTextNow(configPath) },
+    };
+  }
   // A recipe copied from outside the project lands at the default path (#603).
   const writtenRecipe = writesRecipe
     ? configPath
