@@ -2143,4 +2143,23 @@ test("in-process: a recipe that cannot be copied after --managed --new leaves th
   );
   assert.equal(await recordedMode(target), true);
   assert.equal(await readFile(join(target, "calavera.config.json"), "utf8"), "{}\n");
+
+  // Without --managed, nothing was recorded, and the message says so.
+  const plain = join(workspace.work, "plain");
+  await assert.rejects(
+    newProjectInProcess(
+      workspace,
+      ["--yes", "--config", join(workspace.root, "recipe.json"), "--new", "vite"],
+      {
+        folder: "plain",
+        afterScaffold: () => writeFile(join(plain, "calavera.config.json"), "{}\n"),
+      },
+    ),
+    (/** @type {Error} */ error) => {
+      assert.match(error.message, /Calavera wrote nothing further/);
+      assert.doesNotMatch(error.message, /manages the project/);
+      return true;
+    },
+  );
+  assert.equal(await exists(join(plain, STATE)), false);
 });

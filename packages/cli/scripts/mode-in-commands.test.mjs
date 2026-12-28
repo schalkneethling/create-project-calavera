@@ -14,13 +14,14 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { applyRecipeObject } from "../src/index.js";
 import { callMcpTool } from "../src/mcp.js";
+import { readRecipeText } from "../src/mode-stops.js";
 import { buildRecipe } from "../src/recipe.js";
 import { textHash } from "../src/utils/hash.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
@@ -247,6 +248,8 @@ test("a new project through the CLI: the tooling stays, and everything of Calave
     assert.deepEqual(afterPreview, before);
     assert.match(preview.stdout, /Would write \.editorconfig$/m, "Calavera owns no file here");
 
+    assert.match(cleanup, /apply removes only Calavera's text from this file/);
+
     // The plan holds what the preview listed, so apply asks nothing more.
     const applied = cli("apply", "--no-install", "--json");
     assert.equal(applied.status, 0, applied.output);
@@ -392,6 +395,19 @@ test("an approval of the other mode stops apply before it writes anything", asyn
     );
     assert.deepEqual(await snapshotDirectory(), before);
   });
+
+  // A plan names the folder that made the workspace managed.
+  const workspace = { ...UNKNOWN, [BROKEN]: json({ version: 1, managed: false }) };
+  await inProject({ ...workspace, [RECIPE]: json(recipe) }, async (root) => {
+    assert.equal(cli("apply", "--dry-run").status, 0);
+    await writeFile(BROKEN, json({ version: 1, managed: true }));
+    const { status, output } = cli("apply", "--no-install");
+    assert.equal(status, 1);
+    assert.ok(
+      output.includes(`because it manages ${join(root, "packages/a")} in the same workspace`),
+      output,
+    );
+  });
 });
 
 test("apply --tool reads a recipe outside a project that Calavera does not manage, and copies nothing", async () => {
@@ -488,6 +504,69 @@ test("the tools that apply never write the recipe over a file that is not a reci
     assert.equal(await readFile("tsconfig.json", "utf8"), mine);
     assert.equal(await exists("docs/new.json"), false);
   });
+
+  // A recipe that is there may be written over, once a dry run listed it. So may a default recipe
+  // that cannot be read, because apply removes calavera.config.json by its name.
+  const team = { version: recipe.version, integrations: ["editorconfig"] };
+  const onlyAi = { version: recipe.version, ai: [] };
+  for (const [config, there] of /** @type {[string, string][]} */ ([
+    ["recipes/team.json", json(team)],
+    ["recipes/ai.json", json(onlyAi)],
+    [RECIPE, "{}\n"],
+  ])) {
+    await inProject({ [config]: there }, async () => {
+      const { result } = await callMcpTool("dry_run_apply", { recipe, config });
+      assert.deepEqual(
+        result.removals.map((/** @type {{ path: string }} */ { path }) => path),
+        [config],
+      );
+      await callMcpTool("apply_recipe", { recipe, config, noInstall: true });
+      assert.equal(await exists(config), false);
+      assert.ok(await exists(".editorconfig"));
+    });
+  }
+});
+
+test("a kept script names a command only while the recipe that it reads is there", async () => {
+  const mine = json({ name: "mode", scripts: { knip: "own knip" } });
+  const byHand = /To use Calavera's value, change the script in package\.json yourself\.$/;
+  /** @param {{ projectInspection?: any, findings?: any }} result */
+  const message = ({ projectInspection, findings = projectInspection.findings }) =>
+    findings.find(
+      (/** @type {{ kind: string }} */ { kind }) => kind === "project-owned-package-script",
+    ).message;
+  const run = (/** @type {string[]} */ ...args) =>
+    message(JSON.parse(cli("apply", "--no-install", "--json", ...args).stdout));
+
+  await inProject({ "package.json": mine }, async () => {
+    assert.match(message(await callMcpTool("inspect_project", { recipe })), byHand);
+    // apply_recipe removes the recipe that it writes, so none is left to read afterward.
+    assert.match(message((await callMcpTool("dry_run_apply", { recipe })).result), byHand);
+  });
+  await inProject({ "package.json": mine, [RECIPE]: json(recipe) }, async () => {
+    const command = /npm create project-calavera apply -- --dry-run --force/;
+    assert.match(message(await callMcpTool("inspect_project", { recipe })), command);
+    assert.match(run("--dry-run"), command);
+    assert.match(run("--yes"), byHand);
+  });
+  // A recipe outside the project stays, so the command works after the apply too.
+  await inProject({ "package.json": mine, "../team.json": json(recipe) }, async () => {
+    const command = /apply -- --dry-run --force --config \.\.\/team\.json/;
+    assert.match(run("--dry-run", "--config", "../team.json"), command);
+    assert.match(run("--yes", "--config", "../team.json"), command);
+  });
+});
+
+test("inspect_project takes the mode of the workspace in a folder without a package.json", async () => {
+  const root = {
+    "../package.json": json({ name: "root", workspaces: ["project"] }),
+    [`../${STATE}`]: json({ version: 1, managed: true }),
+  };
+  await inProject(root, async () => {
+    await rm("package.json");
+    // The package.json that apply creates makes the folder a member.
+    assert.equal((await callMcpTool("inspect_project", { recipe })).managed, true);
+  });
 });
 
 test("apply names Calavera's files at the root of the repository only when Calavera does not manage it", async () => {
@@ -547,9 +626,16 @@ test("inspect_project says that apply stops only when apply cannot settle the mo
       assert.doesNotMatch(await message(), /apply stops/);
     },
   );
-  await inProject(UNKNOWN, async () => {
-    assert.match(await message(), /Until then, apply stops before it writes anything/);
-  });
+  const elsewhere = {
+    "package.json": UNKNOWN["package.json"],
+    "packages/a/package.json": UNKNOWN["packages/a/package.json"],
+    "packages/a/.calavera/artifact-transaction.json": journal,
+  };
+  for (const files of [UNKNOWN, elsewhere]) {
+    await inProject(files, async () => {
+      assert.match(await message(), /Until then, apply stops before it writes anything/);
+    });
+  }
 });
 
 test("update says to run update again when Calavera cannot tell whether it manages the project", async () => {
@@ -595,6 +681,11 @@ test(
         await chmod("recipes", 0o755);
       }
       const eject = "eject -- --config recipes/team.json";
+      assert.equal(
+        output.split("To have eject remove it").length,
+        2,
+        "only the recipe needs --config",
+      );
       assert.ok(output.includes(`npm create project-calavera ${eject}`), output);
       assert.equal(cli("eject", "--config", "recipes/team.json", "--yes").status, 0);
       assert.equal(await exists("recipes/team.json"), false);
@@ -626,5 +717,90 @@ test("--init in a folder without a package.json takes the mode of the workspace 
     await rm("package.json");
     assert.equal(cli("--init", "--yes", "--mcp-harness", "skip").status, 0);
     assert.equal(JSON.parse(await readFile(STATE, "utf8")).managed, true);
+  });
+});
+
+test("update in a project that Calavera does not manage names the recipe that --config gave", async () => {
+  await inProject({ "recipes/team.json": json(recipe) }, async () => {
+    const { output } = cli("update", "--config", "recipes/team.json");
+    assert.match(output, /apply -- --dry-run --config recipes\/team\.json, and then apply/);
+  });
+});
+
+test("the summary tells a file that is gone from one that lost only Calavera's text", async () => {
+  await inProject({ [RECIPE]: json(recipe) }, async () => {
+    assert.equal(cli("--init", "--yes", "--mcp-harness", "claude-code").status, 0);
+    const { output } = cli("apply", "--yes", "--no-install");
+    const [, edited] = /Removed only Calavera's text from (.*)$/m.exec(output) ?? [];
+    const [, whole = ""] = /^ +Removed (calavera\.config\.json.*)$/m.exec(output) ?? [];
+    assert.equal(edited, ".mcp.json", output);
+    assert.ok(whole.includes("CALAVERA.md"), output);
+    assert.ok(!whole.includes(".mcp.json"), output);
+  });
+});
+
+test("artifacts status and doctor say what a folder without records, or with those of an unfinished run, needs", async () => {
+  const lines = () => [cli("artifacts", "status").output, cli("doctor").output];
+  const unfinished = { [STATE]: json({ version: 1, managed: false }) };
+  for (const [files, expected] of /** @type {[Record<string, string>, RegExp][]} */ ([
+    [{}, /exists here, so Calavera does not manage this project\. That is expected after an apply/],
+    [UNKNOWN, /exists here\. Calavera cannot tell .* and then run this command again\./],
+    [
+      { ...UNKNOWN, [BROKEN]: json({ version: 1, managed: true }) },
+      /exists here, but Calavera manages .*packages\/a in the same workspace\. Run this command there/,
+    ],
+    [unfinished, /an apply did not finish here.* Run npm create project-calavera eject to remove/],
+    [
+      { ...unfinished, [RECIPE]: json(recipe) },
+      /Run npm create project-calavera apply -- --dry-run and then apply to finish it, or run npm create project-calavera eject/,
+    ],
+  ])) {
+    await inProject(files, async () => {
+      for (const output of lines()) assert.match(output, expected);
+    });
+  }
+});
+
+test("the approval boundary and configWritten of the tools follow the mode", async () => {
+  const removes = /removes Calavera's own files.*Show the user every entry in removals/;
+  await inProject({ [RECIPE]: json(recipe) }, async () => {
+    const { approvalBoundary } = await callMcpTool("dry_run_apply", { recipe });
+    assert.match(approvalBoundary, removes);
+    assert.match(
+      approvalBoundary,
+      /which records the artifact versions it resolved and the items apply_recipe removes, and/,
+    );
+    const applied = await callMcpTool("apply_recipe", { recipe, noInstall: true });
+    assert.equal(applied.configWritten, null);
+  });
+  await inProject({}, async () => {
+    // Nothing is there to approve, and apply_recipe still removes what it writes.
+    const { approvalBoundary } = await callMcpTool("dry_run_apply", { recipe });
+    assert.match(approvalBoundary, /removes Calavera's own files, those it writes itself included/);
+    assert.doesNotMatch(approvalBoundary, /every entry in removals/);
+  });
+  await inProject({}, async () => {
+    await startManaged();
+    const { approvalBoundary } = await callMcpTool("dry_run_apply", { recipe });
+    assert.doesNotMatch(approvalBoundary, /removes/);
+    const input = { recipe, noInstall: true };
+    assert.equal((await callMcpTool("apply_recipe", input)).configWritten, resolve(RECIPE));
+    const unwritten = await callMcpTool("apply_recipe", { ...input, writeConfig: false });
+    assert.equal(unwritten.configWritten, null);
+  });
+});
+
+test("the stops about a recipe that is missing and a mode that is unknown keep the cause", async () => {
+  await inProject({}, async () => {
+    await assert.rejects(readRecipeText(RECIPE), (/** @type {any} */ { cause }) => {
+      assert.equal(cause.code, "ENOENT");
+      return true;
+    });
+  });
+  await inProject(UNKNOWN, async () => {
+    await assert.rejects(
+      callMcpTool("dry_run_apply", { recipe }),
+      (/** @type {Error} */ { cause }) => cause instanceof Error,
+    );
   });
 });

@@ -2979,8 +2979,8 @@ async function keepsRecipeForCommand(recipe, applyOptions, writtenRecipe) {
  * A dry run's command replaces the apply it previews, so it runs where the person ran the dry run,
  * with the recipe file they named and their manifest choice. The command of a completed apply runs
  * in the project apply wrote, with the recipe file apply wrote or else the one it read, and without
- * the manifest choice: a completed apply-at-ancestor has made the ancestor a managed project, where
- * apply-at-ancestor stops, and a completed create-here has written package.json, so no choice
+ * the manifest choice: a completed apply-at-ancestor has recorded a state in an ancestor that Calavera
+ * manages, where apply-at-ancestor stops, and a completed create-here has written package.json, so no choice
  * applies. A dry run that writes the recipe on the apply it approves, as `dry_run_apply` does by
  * default, gives the command of that completed apply, because its recipe exists only once
  * `apply_recipe` has written it.
