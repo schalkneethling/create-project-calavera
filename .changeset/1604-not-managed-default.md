@@ -4,7 +4,7 @@
 
 **Calavera no longer stays in your project unless you ask.** `apply` installs the tooling your recipe selects and then removes Calavera's own files: the recipe, `.calavera/`, `CALAVERA.md`, the MCP registration, and the marker comments. The tooling is yours from then on. The dry run lists every removal, and `apply` asks before it removes anything that was there before (#1604, ADR-0035).
 
-**Projects Calavera already manages stay managed.** This covers every project whose `.calavera/state.json` records a profile or installed tooling, or whose `.calavera/artifacts.lock.json` has an entry. Commit both files: in a clone without them, Calavera cannot know. Run `apply --dry-run` after you upgrade. When it has a "Cleanup" group, Calavera does not manage the project. A project you set up with `--init` or `init` and never applied is not managed. If you ran `eject --yes` with 7.x and it left files for an interactive run, run `eject` once more.
+**Projects Calavera already manages stay managed.** This covers every project whose `.calavera/state.json` records a profile or installed tooling, or whose `.calavera/artifacts.lock.json` has an entry. Commit both files: in a clone without them, Calavera cannot know. Run `apply --dry-run` after you upgrade, and check the line that says whether Calavera manages the project. A project you set up with `--init` or `init` and never applied is not managed. If you ran `eject --yes` with 7.x and it left files for an interactive run, run `eject` once more.
 
 **To start a project that Calavera manages,** run `--managed --new`, in that order. No command brings an existing project under management.
 

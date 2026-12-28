@@ -106,3 +106,13 @@ export async function readRecipeText(path) {
     );
   }
 }
+
+/**
+ * A relative folder for a sentence. One such as `..` is quoted, so that a period or a comma after it
+ * does not read as part of the path.
+ *
+ * @param {string} folder
+ */
+export function folderInSentence(folder) {
+  return folder.endsWith(".") ? `"${folder}"` : folder;
+}

@@ -34,6 +34,7 @@ import { IGNORE_NAME, TRANSIENT_ROOT } from "./transient-folder.js";
 import { hookGroupChangeLine, settingsLayoutLine } from "./hook-group-lines.js";
 import { DETAIL, ITEM, info, pushGroup, tense, warn } from "./summary-lines.js";
 import { temporaryFolderLeftoverLine } from "./utils/cleanup.js";
+import { folderInSentence } from "./mode-stops.js";
 import { OVERWRITE_FINDINGS, overwriteLines } from "./overwrites.js";
 import { quoteScriptValue } from "./utils/text.js";
 import { VARLOCK_POINTER, varlockSummaryPointer } from "./varlock.js";
@@ -262,18 +263,22 @@ export function removalLines(removals) {
   ];
 }
 
+/**
+ * ADR-0035, Decision 2: one managed folder decides for the whole workspace, so the line names it.
+ *
+ * @param {string | undefined} managedBy
+ */
+function managedLine(managedBy) {
+  if (managedBy === undefined) return "Calavera manages this project.";
+  return `Calavera manages this project, because it manages ${folderInSentence(relative(process.cwd(), managedBy))}, and one workspace has one mode.`;
+}
+
 /** @param {ApplyResult} result @returns {SummaryLine[]} */
 function projectLines(result) {
   return [
     info(`${ITEM}Package manager: ${result.packageManager}`),
-    // ADR-0035, Decision 2: one managed folder decides for the whole workspace.
-    ...(result.managedBy === undefined
-      ? []
-      : [
-          info(
-            `${ITEM}Calavera manages this project, because it manages ${relative(process.cwd(), result.managedBy) || "this folder"}, and one workspace has one mode.`,
-          ),
-        ]),
+    // For a project that Calavera does not manage, the Cleanup group says so.
+    ...(result.managed === false ? [] : [info(`${ITEM}${managedLine(result.managedBy)}`)]),
     ...result.vitePlus.lines.map((line) => info(`${ITEM}${line}`)),
     ...findingLines(
       result.projectInspection.findings.filter(

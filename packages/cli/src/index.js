@@ -270,6 +270,7 @@ import {
 import { BOOTSTRAP_SKILL_ID } from "./ai/catalog.js";
 import { runnerCommand } from "./project-local-commands.js";
 import {
+  folderInSentence,
   notManagedError,
   reportedMode,
   unknownModeError,
@@ -5400,8 +5401,7 @@ async function footprintElsewhere(root) {
   for (const { directory, paths } of elsewhere) {
     // The root of the repository can be a project of its own, whose records must stay.
     if ((await findProjectMode(resolve(root, directory))).mode !== "not-managed") continue;
-    // So that the period after "../.." does not read as part of the path.
-    const path = directory.endsWith(".") ? `"${directory}"` : directory;
+    const path = folderInSentence(directory);
     notes.push({
       path,
       reason: `Calavera's files are here too: ${paths.join(", ")}. apply removes only those of the folder it runs in, so run eject in ${path} to remove them.`,

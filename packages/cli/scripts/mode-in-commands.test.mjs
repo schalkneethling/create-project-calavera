@@ -519,6 +519,15 @@ test("the dry run names the folder that makes the workspace managed", async () =
       /Calavera manages this project, because it manages packages\/a, and one workspace has one mode\./,
     );
   });
+
+  // From a folder below, the root is named by its relative path, which is quoted.
+  const root = {
+    "../package.json": json({ name: "root", workspaces: ["project"] }),
+    [`../${STATE}`]: json({ version: 1, managed: true }),
+  };
+  await inProject({ ...root, [RECIPE]: json(recipe) }, async () => {
+    assert.match(cli("apply", "--dry-run").output, /because it manages "\.\.", and one/);
+  });
 });
 
 test("inspect_project says that apply stops only when apply cannot settle the mode itself", async () => {
@@ -591,3 +600,17 @@ test(
     });
   },
 );
+
+test("the dry run of a managed project says that Calavera manages it, and another one says that it does not", async () => {
+  await inProject(
+    { [RECIPE]: json(recipe), [STATE]: json({ version: 1, managed: true }) },
+    async () => {
+      assert.match(cli("apply", "--dry-run").output, /^ +Calavera manages this project\.$/m);
+    },
+  );
+  await inProject({ [RECIPE]: json(recipe) }, async () => {
+    const { output } = cli("apply", "--dry-run");
+    assert.doesNotMatch(output, /Calavera manages this project/);
+    assert.match(output, /Calavera does not manage this project/);
+  });
+});
