@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { agentBootstrap, applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
+import { textHash } from "../src/utils/hash.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
 import { createTemporaryFixture } from "./vite-plus-fixtures.mjs";
 
@@ -88,6 +89,64 @@ const WRITERS = [
   ],
   ["--init", bootstrap],
 ];
+
+// Nothing was recorded before, so everything in this state comes from this one run. The files are read
+// from disk, because a record that differs from the file reads as an edit by the person.
+test("a first apply without a state records what it wrote", async () => {
+  const guard = "skill-protected-branch-guard";
+  const recipe = {
+    ...buildRecipe("default", ["editorconfig", "knip", "stylelint"], "npm"),
+    ai: [{ id: guard, inputs: { protectedBranch: "main" } }],
+  };
+  await inProject({}, async () => {
+    const services = stubRegistry(new Map([[guard, "0.1.0"]]));
+    await applyRecipeObject(
+      recipe,
+      { json: true, noInstall: true, assumeYes: true, config: RECIPE },
+      /** @type {any} */ (services),
+    );
+    const state = await readState();
+
+    const files = [".editorconfig", ".stylelintrc.json", "knip.json"];
+    assert.deepEqual(state.files, files);
+    assert.deepEqual(
+      state.managedFiles,
+      await Promise.all(
+        files.map(async (path) => ({ path, hash: textHash(await readFile(path, "utf8")) })),
+      ),
+    );
+
+    const script = "node .agents/skills/protected-branch-guard/scripts/guard.mjs";
+    assert.deepEqual(state.aiWiring, [
+      {
+        artifact: guard,
+        viteHooks: {
+          "pre-commit": `${script} commit main`,
+          "prepare-commit-msg": `${script} commit main`,
+          "pre-push": `${script} pre-push main`,
+        },
+        claudeCode: JSON.parse(await readFile(".claude/settings.json", "utf8")).hooks,
+      },
+    ]);
+
+    const [start, ...lines] = (await readFile(".gitignore", "utf8")).trimEnd().split("\n");
+    assert.equal(start, "# calavera:artifact-cache:start");
+    assert.equal(lines.pop(), "# calavera:artifact-cache:end");
+    assert.deepEqual(state.gitignoreBlocks, [{ integration: "artifact-cache", lines }]);
+
+    const { scripts } = JSON.parse(await readFile("package.json", "utf8"));
+    assert.deepEqual(Object.keys(scripts), ["lint:styles", "lint:styles:fix", "knip", "quality"]);
+    assert.deepEqual(
+      state.packageScripts,
+      Object.fromEntries(
+        Object.entries(scripts).map(([name, value]) => [
+          name,
+          { owner: "calavera", calaveraValue: value },
+        ]),
+      ),
+    );
+  });
+});
 
 /** The state of a project that a release without the mode field applied. */
 const EARLIER = { version: 1, profile: "minimal" };

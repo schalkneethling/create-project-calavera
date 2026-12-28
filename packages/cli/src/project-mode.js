@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { BASE_SKILL_PATH } from "./ai/artifacts.js";
 import { LOCK_PATH, STATE_PATH, TRANSACTION_PATH } from "./artifact-lifecycle.js";
 import { entryKind } from "./eject-location.js";
+import { isUnreachableGitEntry } from "./repository-root.js";
 import { normalizeState, stateShowsEarlierApply } from "./state.js";
 import { readJSON } from "./utils/fs.js";
 import { isPlainObject } from "./utils/guards.js";
@@ -92,7 +93,11 @@ export async function findProjectMode(directory = ".", options) {
   // No other folder can change this answer.
   if (own.mode === "managed") return own;
 
-  const { folders, unreadable, unreadableFolders } = await findProjectFolders(start, options);
+  const workspace = await findProjectFolders(start, options).catch((cause) => {
+    if (!isUnreachableGitEntry(cause)) throw cause;
+    return { folders: [start], unreadable: [cause], unreadableFolders: [] };
+  });
+  const { folders, unreadable, unreadableFolders } = workspace;
   const others = await Promise.all(folders.filter((folder) => folder !== start).map(folderMode));
   const modes = [own, ...others];
   /** @type {ProjectMode[]} */

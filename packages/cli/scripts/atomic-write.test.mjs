@@ -58,42 +58,79 @@ test("a missing file is created, with its folder", async () => {
   });
 });
 
-for (const exists of [true, false]) {
-  test(`a link to a file that ${exists ? "exists" : "is missing"} stays, and its target gets the text`, async () => {
+test("a link to a file stays, and its target gets the text, also from a linked folder", async () => {
+  await inFolder(async (folder) => {
+    await mkdir(join(folder, "real/records"), { recursive: true });
+    await writeFile(join(folder, "real/last.json"), "old");
+    await symlink("real/records", join(folder, "linked"));
+    // The file system leaves the real folder with `..`, not the link that led to it.
+    await symlink("../last.json", join(folder, "real/records/state.json"));
+    await replaceText(join(folder, "linked/state.json"), "new");
+    assert.equal(await readlink(join(folder, "real/records/state.json")), "../last.json");
+    assert.equal(await readFile(join(folder, "real/last.json"), "utf8"), "new");
+    assert.deepEqual(await readdir(join(folder, "real")), ["last.json", "records"]);
+    assert.deepEqual(await readdir(join(folder, "real/records")), ["state.json"]);
+  });
+});
+
+for (const { name, target, code } of [
+  { name: "a missing file", target: "missing.json", code: "ENOENT" },
+  { name: "a file in a missing folder", target: "missing/state.json", code: "ENOENT" },
+  { name: "a path below a file", target: "file/state.json", code: "ENOTDIR" },
+]) {
+  test(`a link to ${name} stops the write, and the error names the link and what to do`, async () => {
     await inFolder(async (folder) => {
-      const path = join(folder, "state.json");
-      await mkdir(join(folder, "records"));
-      if (exists) await writeFile(join(folder, "records/state.json"), "old");
-      await symlink("records/state.json", path);
-      await replaceText(path, "new");
-      assert.equal(await readlink(path), "records/state.json");
-      assert.equal(await readFile(join(folder, "records/state.json"), "utf8"), "new");
-      assert.deepEqual(await readdir(join(folder, "records")), ["state.json"]);
+      await writeFile(join(folder, "file"), "old");
+      await symlink(target, join(folder, "state.json"));
+      await assert.rejects(
+        replaceText(join(folder, "state.json"), "new"),
+        (/** @type {any} */ error) => {
+          assert.equal(error.code, code);
+          assert.equal(error.cause.code, code);
+          assert.match(error.message, /state\.json, because it leads to /);
+          assert.ok(error.message.includes(target), error.message);
+          assert.match(
+            error.message,
+            /Put that file back, or delete the link, then run the command/,
+          );
+          return true;
+        },
+      );
+      assert.deepEqual((await readdir(folder)).sort(), ["file", "state.json"]);
+      assert.equal(await readFile(join(folder, "file"), "utf8"), "old");
     });
   });
 }
 
-test("a chain of links that dangles creates the file at its end, also from a linked folder", async () => {
-  await inFolder(async (folder) => {
-    await mkdir(join(folder, "real/records"), { recursive: true });
-    await symlink("real/records", join(folder, "linked"));
-    await symlink("../second", join(folder, "real/records/state.json"));
-    await symlink("records/last.json", join(folder, "real/second"));
-    await replaceText(join(folder, "linked/state.json"), "new");
-    assert.equal(await readFile(join(folder, "real/records/last.json"), "utf8"), "new");
-    assert.equal(await readlink(join(folder, "real/second")), "records/last.json");
-    assert.deepEqual((await readdir(join(folder, "real/records"))).sort(), [
-      "last.json",
-      "state.json",
-    ]);
-  });
-});
-
 test("a link that leads to itself is an error", async () => {
   await inFolder(async (folder) => {
     await symlink("state.json", join(folder, "state.json"));
-    await assert.rejects(replaceText(join(folder, "state.json"), "new"), { code: "ELOOP" });
+    await assert.rejects(replaceText(join(folder, "state.json"), "new"), {
+      code: "ELOOP",
+      message: /state\.json, because it leads to state\.json, and no file is there \(ELOOP\)\. Put/,
+    });
     assert.equal(await readlink(join(folder, "state.json")), "state.json");
+  });
+});
+
+test("a link into a folder that cannot be entered is not reported as a missing file", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    return t.skip("needs POSIX permissions");
+  }
+  await inFolder(async (folder) => {
+    await mkdir(join(folder, "locked"));
+    await writeFile(join(folder, "locked/state.json"), "old");
+    await symlink("locked/state.json", join(folder, "state.json"));
+    await chmod(join(folder, "locked"), 0o000);
+    try {
+      await assert.rejects(replaceText(join(folder, "state.json"), "new"), {
+        code: "EACCES",
+        message: /^EACCES/,
+      });
+    } finally {
+      await chmod(join(folder, "locked"), 0o755);
+    }
+    assert.equal(await readFile(join(folder, "locked/state.json"), "utf8"), "old");
   });
 });
 

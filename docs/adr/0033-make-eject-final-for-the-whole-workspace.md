@@ -244,17 +244,18 @@ Everything else that `eject` cannot remove is kept and reported, and does not st
 
 `eject --json` changes shape, because a flat list cannot say which folder an item is in:
 
-| Field                                                               | Before                                                                  | After                                                                         |
-| ------------------------------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `items`, `reported`, `kept`, `packageJson`, `rolledBackTransaction` | At the top level                                                        | In each entry of `folders`                                                    |
-| `folders`                                                           | None                                                                    | `[{ directory, items, reported, kept, packageJson, rolledBackTransaction? }]` |
-| `directory`                                                         | None                                                                    | Relative to the root of the project; `.` for the root                         |
-| `outcome: "left"` and `keptRecord` on an item                       | What `--yes` leaves                                                     | Removed                                                                       |
-| `matchesRecords` on an item                                         | Whether `--yes` removes it                                              | Removed; `edits` says whether the item was edited                             |
-| `kind: "artifact-cache-block"`                                      | The block                                                               | Replaced by `gitignore`, one item for all edits of the file                   |
-| `kind`                                                              | None                                                                    | Gains `hook-script`, `empty-folder`, `transaction-lock`, and `calavera-link`  |
-| `elsewhere`                                                         | Every other folder of the workspace, and the root of the Git repository | Only folders outside the project, each with a `reason`                        |
-| `ignoreChanges` in `apply` and `dry_run_apply`                      | `lines`                                                                 | Gains `skippedLines`, each with the negation, if any                          |
+| Field                                                               | Before                                                                  | After                                                                                     |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `items`, `reported`, `kept`, `packageJson`, `rolledBackTransaction` | At the top level                                                        | In each entry of `folders`                                                                |
+| `folders`                                                           | None                                                                    | `[{ directory, items, reported, kept, packageJson, rolledBackTransaction? }]`             |
+| `directory`                                                         | None                                                                    | Relative to the root of the project; `.` for the root                                     |
+| `outcome: "left"` and `keptRecord` on an item                       | What `--yes` leaves                                                     | Removed                                                                                   |
+| `matchesRecords` on an item                                         | Whether `--yes` removes it                                              | Removed; `edits` says whether the item was edited                                         |
+| `kind: "artifact-cache-block"`                                      | The block                                                               | Replaced by `gitignore`, one item for all edits of the file                               |
+| `kind`                                                              | None                                                                    | Gains `hook-script`, `empty-folder`, `transaction-lock`, and `calavera-link`              |
+| `elsewhere`                                                         | Every other folder of the workspace, and the root of the Git repository | Only folders outside the project, each with a `reason`                                    |
+| `keptFolders`                                                       | None                                                                    | `[{ directory, reason }]`, the folders that `eject` could not read (ADR-0035, Decision 2) |
+| `ignoreChanges` in `apply` and `dry_run_apply`                      | `lines`                                                                 | Gains `skippedLines`, each with the negation, if any                                      |
 
 `package.json` is still never written. Its scripts that run Calavera and its development dependency are reported for each folder. `--help` says that `eject --yes` removes everything `eject --dry-run` lists.
 
