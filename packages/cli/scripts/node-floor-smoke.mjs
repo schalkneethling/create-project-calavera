@@ -102,7 +102,7 @@ await smoke("create-project-calavera --init --dry-run --json writes nothing", as
 });
 
 await smoke(
-  "create-project-calavera apply --dry-run --json on a Vite+ library writes nothing",
+  "create-project-calavera apply --dry-run --json on a Vite+ library writes only its plan",
   async () => {
     await inTemporaryDirectory(async (directory) => {
       await cp(libraryFixture, directory, { recursive: true });
@@ -123,7 +123,14 @@ await smoke(
       assert.ok(
         result.changes.some(({ type, path }) => type === "write" && path === ".editorconfig"),
       );
-      assert.deepEqual((await readdir(directory)).sort(), before);
+      // The plan holds what apply removes at its end, because Calavera does not manage this project
+      // (ADR-0035, Decision 7).
+      assert.deepEqual((await readdir(directory)).sort(), [".calavera", ...before]);
+      assert.deepEqual(await readdir(join(directory, ".calavera")), ["tmp"]);
+      assert.deepEqual((await readdir(join(directory, ".calavera", "tmp"))).sort(), [
+        ".gitignore",
+        "apply-plan.json",
+      ]);
     });
   },
 );

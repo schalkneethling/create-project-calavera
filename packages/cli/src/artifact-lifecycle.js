@@ -1527,12 +1527,15 @@ async function artifactStatus(
   /** @param {string[]} positionals @param {string[]} [flags] */
   const command = (positionals, flags) =>
     artifactCommand(recipe, options.config, positionals, flags);
-  // The writing `artifacts` commands stop in a project that Calavera does not manage, so the report
-  // names none there (ADR-0035, Decision 4).
-  const namesWriters = phase.mode?.mode !== "not-managed";
+  // The writing `artifacts` commands work only in a project that Calavera manages, so the report names
+  // them only there (ADR-0035, Decision 4). While the mode is unknown apply stops too, so it names no
+  // command, and the phase line says what settles the mode.
+  const namesWriters = phase.mode?.mode === "managed";
   const install = namesWriters
     ? command(["install"])
-    : calaveraCommand(recipe, options.config, ["apply"], ["--dry-run"]);
+    : phase.mode?.mode === "unknown"
+      ? null
+      : calaveraCommand(recipe, options.config, ["apply"], ["--dry-run"]);
   const state = await readState();
   const lockEntries = phase.artifacts.filter(({ lockEntry }) => lockEntry !== null);
   // #960: checking for updates resolves every lock entry and unlocked selection through the cache.

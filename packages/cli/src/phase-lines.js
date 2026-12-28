@@ -71,7 +71,10 @@ export function phaseLine(
   const isUnfinishedRun = result.mode?.mode === "not-managed" && result.mode.reason === "recorded";
   const message = isUnfinishedRun
     ? unfinishedRunMessage(result, run, calaveraCommand(recipe, config, ["apply"], ["--dry-run"]))
-    : messages[result.phase]();
+    : result.mode?.mode === "unknown" && result.phase !== "unmanaged"
+      ? // Every command that the phase's own line names would stop.
+        `The phase is ${result.phase}. ${unknownModeReason(result.mode, "run this command again")}`
+      : messages[result.phase]();
   return { level, message: `${message}${notChecked}` };
 }
 

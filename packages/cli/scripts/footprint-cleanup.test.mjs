@@ -714,6 +714,17 @@ test("an approved item that is gone when the cleanup starts counts as removed", 
   });
 });
 
+test("a shared file whose entry is gone when the cleanup starts is not reported as removed", async (t) => {
+  await inProject(BOOTSTRAPPED, async () => {
+    const others = json({ mcpServers: { other: { command: "other" } } });
+    beforeCleanup(t, () => writeFile(".mcp.json", others));
+    const result = await apply(PLAIN);
+    assert.equal(await readFile(".mcp.json", "utf8"), others);
+    assert.match(text(result), /Removed only Calavera's text from .*\.mcp\.json/);
+    assert.doesNotMatch(text(result), /Removed (?!only).*\.mcp\.json/);
+  });
+});
+
 test(
   "an item that Calavera cannot read is shown as kept, and stays with the state",
   { skip: process.platform === "win32" || process.getuid?.() === 0 ? "needs POSIX modes" : false },

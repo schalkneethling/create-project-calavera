@@ -24,6 +24,7 @@ import { callMcpTool } from "../src/mcp.js";
 import { readRecipeText } from "../src/mode-stops.js";
 import { buildRecipe } from "../src/recipe.js";
 import { textHash } from "../src/utils/hash.js";
+import { isCalaveraMcpEntry, pinsUnpublishedVersion } from "../src/utils/mcp-config.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
 import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 
@@ -803,4 +804,80 @@ test("the stops about a recipe that is missing and a mode that is unknown keep t
       (/** @type {Error} */ { cause }) => cause instanceof Error,
     );
   });
+});
+
+test("artifacts status and doctor name no command that stops while the mode is unknown", async () => {
+  await inProject({ ...UNKNOWN, [RECIPE]: json(withSkill) }, async () => {
+    for (const command of [["artifacts", "status"], ["artifacts", "doctor"], ["doctor"]]) {
+      const { output } = cli(...command);
+      assert.match(output, /Calavera cannot tell whether it manages this project/, output);
+      assert.match(output, /and then run this command again\./, output);
+      assert.doesNotMatch(output, /calavera (artifacts (install|update)|apply)\b/, output);
+    }
+    const { artifacts } = JSON.parse(cli("artifacts", "status", "--json").stdout);
+    assert.deepEqual(
+      artifacts.map((/** @type {any} */ { id, installCommand }) => [id, installCommand]),
+      [[GOAL, null]],
+    );
+  });
+
+  // The remedy for a leftover lock, which deletes it, does not fit: the project can be managed.
+  const files = {
+    ...UNKNOWN,
+    [RECIPE]: json(withSkill),
+    [STATE]: json({ version: 1, managed: false }),
+    ".calavera/artifacts.lock.json": json({ version: 1, artifacts: [{ id: GOAL }] }),
+  };
+  await inProject(files, async () => {
+    const { output } = cli("artifacts", "status");
+    assert.match(output, /Restore the lock from version control\.$/m, output);
+    assert.doesNotMatch(output, /Delete that file|artifacts install/, output);
+  });
+});
+
+test(
+  "a recipe outside the project does not need the one inside it, which apply would not replace",
+  needsModes,
+  async () => {
+    const files = { "../team.json": json(recipe), [RECIPE]: json(recipe) };
+    await inProject(files, async () => {
+      await chmod(RECIPE, 0o000);
+      try {
+        const { status, output } = cli("apply", "--config", "../team.json", "--dry-run");
+        assert.equal(status, 0, output);
+        const init = cli("--init", "--yes", "--mcp-harness", "skip", "--config", "../team.json");
+        assert.equal(init.status, 0, init.output);
+        assert.match(init.output, /apply -- --dry-run --config \.\.\/team\.json/);
+      } finally {
+        await chmod(RECIPE, 0o644);
+      }
+    });
+  },
+);
+
+test("only the project's own missing recipe gets the words about the cleanup", async () => {
+  await inProject({}, async () => {
+    assert.match(cli("apply", "--dry-run").output, /There is no recipe at/);
+    const { output } = cli("apply", "--dry-run", "--config", `recipes/${RECIPE}`);
+    assert.match(output, /ENOENT/);
+    assert.doesNotMatch(output, /There is no recipe at/);
+  });
+});
+
+test("init --apply --no-install ends with the command that installs the packages", async () => {
+  await inProject({}, async () => {
+    const { status, output } = cli("init", "--yes", "--tool", "knip", "--apply", "--no-install");
+    assert.equal(status, 0, output);
+    assert.match(output, /Next:\s+Install the development dependencies with: npm install .*knip/);
+    assert.ok(output.lastIndexOf("\nNext:") > output.lastIndexOf("\nCleanup:"), output);
+  });
+});
+
+test("an MCP entry nested too deep to compare is a local edit, not a crash", async () => {
+  const depth = 200_000;
+  const text = `{"mcpServers":{"calavera":{"command":"npx","x":${"[".repeat(depth)}${"]".repeat(depth)}}}}`;
+  const entry = JSON.parse(text).mcpServers.calavera;
+  // JSON.stringify throws a RangeError for it on Node.js 24, and not on every later version.
+  assert.equal(isCalaveraMcpEntry(entry, [{ command: "npx" }]), false);
+  assert.equal(pinsUnpublishedVersion(entry, [{ command: "npx" }]), false);
 });

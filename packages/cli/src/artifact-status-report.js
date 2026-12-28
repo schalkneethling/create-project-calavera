@@ -18,7 +18,7 @@ import { isPlainObject } from "./utils/guards.js";
  * @property {boolean} updateAvailable
  * @property {string | null} releaseNotesUrl
  * @property {string | null} updateCommand
- * @property {string | null} installCommand The `artifacts install` command, for a selection without a lock entry, which it installs, and for a lock entry that the phase function classifies as not selected and `missing`, which it drops when it can also install the recipe's selections (#1111). In a project that Calavera does not manage, the `apply --dry-run` command for a selection without a lock entry (ADR-0035, Decision 4). Null otherwise.
+ * @property {string | null} installCommand The `artifacts install` command, for a selection without a lock entry, which it installs, and for a lock entry that the phase function classifies as not selected and `missing`, which it drops when it can also install the recipe's selections (#1111). In a project that Calavera does not manage, the `apply --dry-run` command for a selection without a lock entry, and null while Calavera cannot tell whether it manages the project (ADR-0035, Decision 4). Null otherwise.
  * @property {UpdateCheckFailure | null} updateCheckFailure Why `--check-updates` could not look up this artifact's channel, or null when the lookup succeeded or did not run (#993).
  * @property {{ name: string, reason: string }} condition The artifact's condition and its reason, from the phase function (ADR-0020, Decision 3). It decides the artifact's level in both doctors.
  * @property {{ path: string, comparedVersion: string | null, matches: boolean | null, notCompared: string | null, reason: string }[]} unrecordedFiles Each output of a selection without a lock entry that already exists without a state record, compared offline against the artifact cache, with the note's words (ADR-0020, Decision 3). Always present, and empty for a lock entry.
@@ -255,11 +255,13 @@ export function formatArtifactStatus(result) {
 
   // ADR-0035, Decision 4: `artifacts install` and `artifacts update` stop in such a project.
   const notManaged = result.managed === false;
-  const notSelected = notManaged
-    ? "  Not selected: the recipe no longer selects this artifact."
-    : result.artifacts.some(({ selected }) => selected)
-      ? NOT_SELECTED
-      : NOTHING_SELECTED;
+  const isModeUnknown = result.managed === null;
+  const notSelected =
+    notManaged || isModeUnknown
+      ? "  Not selected: the recipe no longer selects this artifact."
+      : result.artifacts.some(({ selected }) => selected)
+        ? NOT_SELECTED
+        : NOTHING_SELECTED;
   /**
    * The note under a lock entry the recipe no longer selects. A leftover entry's note is a
    * warning, as its line is, so the two stay together on stderr (#1111).
@@ -329,8 +331,10 @@ export function formatArtifactStatus(result) {
       }
       if (present) {
         info(`  ${artifact.condition.reason}`);
-        if (!notManaged) info(`  Record it in the lock: ${artifact.installCommand}`);
-      } else {
+        if (!notManaged && !isModeUnknown) {
+          info(`  Record it in the lock: ${artifact.installCommand}`);
+        }
+      } else if (artifact.installCommand !== null) {
         info(`  Install: ${artifact.installCommand}${notManaged ? ", and then apply" : ""}`);
       }
       unrecordedNotes(artifact);
@@ -358,7 +362,7 @@ export function formatArtifactStatus(result) {
         `  Release notes: ${artifact.releaseNotesUrl ?? "none, because the package metadata names no GitHub repository and package directory to link to"}`,
       );
       info(
-        `  Update: ${artifact.updateCommand ?? (notManaged ? "Calavera does not manage this project, so artifacts update does not work here" : "the recipe does not select this artifact, so artifacts update cannot update it")}`,
+        `  Update: ${artifact.updateCommand ?? (notManaged ? "Calavera does not manage this project, so artifacts update does not work here" : isModeUnknown ? "none until Calavera can tell whether it manages this project" : "the recipe does not select this artifact, so artifacts update cannot update it")}`,
       );
     } else {
       const current = result.offline ? "" : ", up to date";
@@ -441,7 +445,7 @@ export function artifactDoctorVerdict(result) {
     const several = notInstalled.length > 1;
     lines.push({
       level: "warn",
-      message: `Selected ${several ? "artifacts" : "artifact"} not installed yet: ${ids}. Run ${one.installCommand}, ${result.managed === false ? "and then" : "or"} apply, to install ${several ? "them" : "it"}.`,
+      message: `Selected ${several ? "artifacts" : "artifact"} not installed yet: ${ids}.${one.installCommand === null ? "" : ` Run ${one.installCommand}, ${result.managed === false ? "and then" : "or"} apply, to install ${several ? "them" : "it"}.`}`,
     });
   }
   // #993: a failed update check is not a problem with the installed files, so it leaves `ok` and

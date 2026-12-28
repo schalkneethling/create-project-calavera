@@ -204,14 +204,21 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
       warn(`${ITEM}${temporaryFolderLeftoverLine(leftover)}`),
     ),
   ]);
-  // Last, because after the cleanup nothing in the project names the packages.
-  if (result.managed === false && result.laterInstallCommand !== undefined) {
-    pushGroup(lines, "Next", [
-      info(`${ITEM}Install the development dependencies with: ${result.laterInstallCommand}`),
-    ]);
-  }
+  pushGroup(lines, "Next", laterInstallLines(result));
 
   return lines;
+}
+
+/**
+ * The command for the packages that a run with `--no-install` left out. A summary ends with it,
+ * because after the cleanup nothing in the project names the packages (ADR-0035, Decision 5).
+ *
+ * @param {ApplyResult} result
+ * @returns {SummaryLine[]}
+ */
+export function laterInstallLines({ managed, laterInstallCommand }) {
+  if (managed !== false || laterInstallCommand === undefined) return [];
+  return [info(`${ITEM}Install the development dependencies with: ${laterInstallCommand}`)];
 }
 
 /**

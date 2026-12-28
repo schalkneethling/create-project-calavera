@@ -158,9 +158,9 @@ export async function deriveProjectPhase({
   const state = await readState();
   const lock = await readLock();
   const mode = await findProjectMode();
-  // The writing `artifacts` commands stop in a project that Calavera does not manage, so no reason
-  // names one there (ADR-0035, Decision 4).
-  const namesInstall = mode.mode !== "not-managed";
+  // The writing `artifacts` commands work only in a project that Calavera manages, so a reason names
+  // them only there (ADR-0035, Decision 4).
+  const namesInstall = mode.mode === "managed";
   const baseSkillRecorded = state.aiArtifacts.some(({ path }) => path === BASE_SKILL_PATH);
 
   /** @type {ProjectRecords} */
@@ -180,7 +180,7 @@ export async function deriveProjectPhase({
   /** @type {ClassifiedArtifact[]} */
   const artifacts = [];
   for (const [index, entry] of lock.artifacts.entries()) {
-    assertLockEntryShape(entry, index, namesInstall);
+    assertLockEntryShape(entry, index, mode.mode);
     const outputs = await artifactOutputs(entry.type, entry.destination, entry.target, hashes);
     const selected = recipeFound ? selectedIds.has(entry.id) : null;
     artifacts.push({
@@ -258,10 +258,10 @@ export async function deriveProjectPhase({
  *
  * @param {unknown} entry
  * @param {number} index
- * @param {boolean} namesInstall Whether `artifacts install` works in this project.
+ * @param {import("./project-mode.js").ProjectMode["mode"]} mode
  * @returns {asserts entry is ArtifactLockEntry}
  */
-function assertLockEntryShape(entry, index, namesInstall) {
+function assertLockEntryShape(entry, index, mode) {
   const problem = !isPlainObject(entry)
     ? "is not an object"
     : typeof entry.id !== "string" || !ARTIFACT_ID.test(entry.id)
@@ -278,8 +278,13 @@ function assertLockEntryShape(entry, index, namesInstall) {
                 ? "has a destination outside the artifact output folders"
                 : undefined;
   if (problem !== undefined) {
+    const remedy = {
+      managed: "Restore the lock from version control, or run artifacts install to write it again.",
+      "not-managed": LEFTOVER_LOCK_REMEDY,
+      unknown: "Restore the lock from version control.",
+    }[mode];
     throw new Error(
-      `${LOCK_PATH} artifacts[${index}] ${problem}, so Calavera cannot check it. ${namesInstall ? "Restore the lock from version control, or run artifacts install to write it again." : LEFTOVER_LOCK_REMEDY}`,
+      `${LOCK_PATH} artifacts[${index}] ${problem}, so Calavera cannot check it. ${remedy}`,
     );
   }
 }

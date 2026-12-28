@@ -305,9 +305,12 @@ async function reasonStillThere(root, { kind, path }, plan) {
   const noted = footprintNotes(plan).find((note) => note.path === path);
   if (noted !== undefined) return noted.reason;
   if (SHARED_KINDS.has(kind)) return undefined;
-  const found = await entryKind(resolve(root, path)).catch(() => "other");
-  return found === undefined ? undefined : CHANGED;
+  return (await isThere(root, path)) ? CHANGED : undefined;
 }
+
+/** @param {string} root @param {string} path */
+const isThere = async (root, path) =>
+  (await entryKind(resolve(root, path)).catch(() => "other")) !== undefined;
 
 /**
  * The records that the list keeps and reports, such as a folder in place of the lock.
@@ -434,7 +437,10 @@ async function removeApproved(root, plan, { approved, writes, refuseManaged }) {
       !plan.kept.some((other) => isPathInside(path, other)),
   );
   const gone = unlisted.filter((item) => !filled.includes(item));
+  /** The files that are still there and have lost only Calavera's text. */
+  const edited = new Set();
   for (const item of gone) {
+    if (SHARED_KINDS.has(item.kind) && (await isThere(root, item.path))) edited.add(item.path);
     const reason = await reasonStillThere(root, item, plan);
     if (reason !== undefined) kept.push({ kind: item.kind, path: item.path, reason });
   }
@@ -452,7 +458,7 @@ async function removeApproved(root, plan, { approved, writes, refuseManaged }) {
   const isStateGone = outcome.removed.some(({ kind }) => kind === "state");
   for (const item of filled) {
     if (outcome.failed.some((failure) => failure.item.path === item.path)) continue;
-    if ((await entryKind(resolve(root, item.path)).catch(() => "other")) === undefined) {
+    if (!(await isThere(root, item.path))) {
       gone.push(item);
     } else if (isStateGone) {
       // Everything of Calavera's is gone, so what the folder holds arrived during the removal.
@@ -472,7 +478,12 @@ async function removeApproved(root, plan, { approved, writes, refuseManaged }) {
       })),
       ...gone
         .filter(({ path }) => !keptPaths.has(path))
-        .map(({ kind, path }) => ({ kind, path, outcome: /** @type {const} */ ("removed") })),
+        .map(({ kind, path }) => ({
+          kind,
+          path,
+          outcome: /** @type {const} */ ("removed"),
+          ...(edited.has(path) ? { action: /** @type {const} */ ("edit") } : {}),
+        })),
       ...kept.map((item) => ({ ...item, outcome: /** @type {const} */ ("kept") })),
       ...outcome.skipped.map(({ item: { kind, path }, reason }) => ({
         kind,

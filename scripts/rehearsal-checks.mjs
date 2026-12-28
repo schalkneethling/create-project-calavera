@@ -574,6 +574,20 @@ function groupOf(line, group) {
 }
 
 /**
+ * The paths that an item of the Cleanup group names: "AGENTS.md (unedited)" in a dry run, and
+ * "Removed AGENTS.md, CALAVERA.md" or "Kept AGENTS.md: it changed." after the run.
+ *
+ * @param {string} item
+ */
+function removalPaths(item) {
+  const removed = /^Removed (?:only Calavera's text from )?(.+)$/.exec(item);
+  if (removed) return removed[1].split(", ");
+  const [, path] =
+    /^(?:Kept|Could not remove) (.+?): /.exec(item) ?? /^(.+) \([^()]+\)$/.exec(item) ?? [];
+  return path === undefined ? [] : [path];
+}
+
+/**
  * The removals of a run that the Cleanup group of its output does not name (ADR-0035, Decision 7).
  *
  * @param {string} output
@@ -581,15 +595,15 @@ function groupOf(line, group) {
  */
 export function cleanupViolations(output, removals) {
   let group = "";
-  const cleanup = output
-    .split("\n")
-    .filter((line) => {
+  const named = new Set(
+    output.split("\n").flatMap((line) => {
       group = groupOf(line, group);
-      return group === "Cleanup:";
-    })
-    .join("\n");
+      // An item has an indent of two spaces, and what the output says about it, or quotes from it, more.
+      return group === "Cleanup:" && /^ {2}\S/.test(line) ? removalPaths(line.trim()) : [];
+    }),
+  );
   return [...new Set(removals.map(({ path }) => path))]
-    .filter((path) => !cleanup.includes(path))
+    .filter((path) => !named.has(path))
     .map((path) => `${path} is not under Cleanup`);
 }
 
@@ -1960,12 +1974,15 @@ async function ejectPlan(context) {
  * @param {string} project
  * @param {string[]} scaffoldScripts The scripts that Vite+ wrote.
  * @param {string} when What ran before, as the failure names it.
+ * @param {string[]} [planned] The scripts that the dry run listed, which must still be there.
  */
-async function assertToolchainRuns(context, project, scaffoldScripts, when) {
-  const scripts = Object.keys(
+export async function assertToolchainRuns(context, project, scaffoldScripts, when, planned = []) {
+  const present = Object.keys(
     JSON.parse(await readFile(join(project, "package.json"), "utf8")).scripts ?? {},
-  ).filter((name) => !scaffoldScripts.includes(name));
-  for (const args of [["exec", "vp", "check"], ...scripts.map((name) => ["run", name])]) {
+  );
+  const scripts = new Set([...planned, ...present]);
+  for (const name of scaffoldScripts) scripts.delete(name);
+  for (const args of [["exec", "vp", "check"], ...[...scripts].map((name) => ["run", name])]) {
     const result = await context.run("pnpm", args, { cwd: project, timeout: 5 * 60_000 });
     if (result.exitCode !== 0) {
       throw new CheckFailure({
@@ -2037,7 +2054,13 @@ const plainChecks = [
         });
       }
       await assertNextStepsRun(context, project, apply.output, "not-managed-apply");
-      await assertToolchainRuns(context, project, scaffoldScripts, "after a not-managed apply");
+      await assertToolchainRuns(
+        context,
+        project,
+        scaffoldScripts,
+        "after a not-managed apply",
+        report.scriptChanges.map((/** @type {{ script: string }} */ { script }) => script),
+      );
     },
   },
 ];

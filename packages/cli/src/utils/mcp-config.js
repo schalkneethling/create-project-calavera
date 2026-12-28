@@ -240,6 +240,21 @@ export function createCursorMcpJsonConfig(launchCommand) {
 }
 
 /**
+ * The JSON of `value`, or undefined for one nested too deep for `JSON.stringify`. No release wrote
+ * such an entry, and `JSON.parse` reads it, so it is compared as an edit instead of stopping the run.
+ *
+ * @param {unknown} value A value parsed from JSON or TOML.
+ */
+function jsonText(value) {
+  try {
+    return JSON.stringify(value);
+  } catch (error) {
+    if (error instanceof RangeError) return undefined;
+    throw error;
+  }
+}
+
+/**
  * The value with the version it pins in `create-project-calavera@<version>` replaced by the
  * placeholder `findEarlierGuidance` uses, or undefined when it already holds the placeholder,
  * which no release wrote.
@@ -247,7 +262,8 @@ export function createCursorMcpJsonConfig(launchCommand) {
  * @param {unknown} value A value parsed from JSON or TOML.
  */
 function withPinNormalized(value) {
-  const pinned = normalizePinnedVersion(JSON.stringify(value));
+  const text = jsonText(value);
+  const pinned = text === undefined ? undefined : normalizePinnedVersion(text);
   return pinned === undefined ? undefined : JSON.parse(pinned.normalized);
 }
 
@@ -313,7 +329,9 @@ export function writtenVersion(entries) {
  * @param {unknown[]} entries From `calaveraMcpEntries`.
  */
 export function isCalaveraMcpEntry(entry, entries) {
-  const published = normalizePublishedPin(JSON.stringify(entry), writtenVersion(entries));
+  const text = jsonText(entry);
+  if (text === undefined) return false;
+  const published = normalizePublishedPin(text, writtenVersion(entries));
   if (published === undefined) return false;
   const normalized = JSON.parse(published);
   return entries.some((candidate) => isDeepStrictEqual(normalized, withPinNormalized(candidate)));

@@ -38,6 +38,7 @@ import {
   watchDeveloperState,
 } from "./rehearse-cli-experience.mjs";
 import {
+  assertToolchainRuns,
   cleanupViolations,
   APP_FIXTURE,
   assertDryRunWroteOnlyPlan,
@@ -1147,6 +1148,32 @@ test("the Cleanup group goes on after the text of a shared file, and nothing in 
   assert.deepEqual(cleanupViolations(output, [{ path: "docs/after.md" }]), [
     "docs/after.md is not under Cleanup",
   ]);
+  // So is one that only the text of a file, or a longer path, holds.
+  for (const path of ["Mine", "rabbit.yaml", "AGENTS"]) {
+    assert.deepEqual(cleanupViolations(output, [{ path }]), [`${path} is not under Cleanup`]);
+  }
+  const finished = [
+    "Cleanup:",
+    "  Kept docs/kept.md: it changed.",
+    "  Could not remove docs/failed.md: busy.",
+    "  Removed calavera.config.json, .agents/skills/calavera",
+    "  Removed only Calavera's text from .mcp.json, .gitignore",
+  ].join("\n");
+  const paths = [
+    "docs/kept.md",
+    "docs/failed.md",
+    "calavera.config.json",
+    ".agents/skills/calavera",
+    ".mcp.json",
+    ".gitignore",
+  ];
+  assert.deepEqual(
+    cleanupViolations(
+      finished,
+      paths.map((path) => ({ path })),
+    ),
+    [],
+  );
 });
 
 test("the script-name mask covers only the summary's script lines, not other script prose (#1144)", () => {
@@ -2664,6 +2691,23 @@ test("the app probe check fails when the hook leaves a dot folder's file as it w
     assert.match(error.message, /did not process: \.calavera\/calavera-hook-probe\.json$/);
     return true;
   });
+});
+
+test("the toolchain check runs a script that the dry run planned, also when apply left it out", async () => {
+  await writeFile(join(scratch, "package.json"), JSON.stringify({ scripts: { dev: "vp dev" } }));
+  /** @type {string[]} */
+  const calls = [];
+  const context = {
+    run: async (/** @type {string} */ _command, /** @type {string[]} */ args) => {
+      calls.push(args.join(" "));
+      return { exitCode: args.includes("knip") ? 1 : 0, output: "no script", display: "pnpm" };
+    },
+  };
+  await assert.rejects(
+    assertToolchainRuns(/** @type {any} */ (context), scratch, ["dev"], "after", ["knip"]),
+    /pnpm run knip/,
+  );
+  assert.deepEqual(calls, ["exec vp check", "run knip"]);
 });
 
 test("the app vp check check fails when vp check does, and names its output", async () => {

@@ -10,6 +10,7 @@ import {
   cleanupLines,
   completedApplyFindingLines,
   completedHeadline,
+  laterInstallLines,
 } from "./apply-summary.js";
 import { overwriteLines } from "./overwrites.js";
 import { ITEM, info, pushGroup, warn } from "./summary-lines.js";
@@ -192,6 +193,7 @@ export function initSummaryLines(result) {
       ),
     );
     pushGroup(lines, "Cleanup", cleanupLines(applyResult));
+    pushGroup(lines, "Next", laterInstallLines(applyResult));
   }
 
   return lines;

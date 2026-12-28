@@ -3442,15 +3442,15 @@ async function isInWorkingDirectory(path) {
  * @returns {Promise<RecipeCopy>}
  */
 async function planRecipeCopy(source, command, copies) {
-  const check = await checkRecipeCopy(source, () => readFile(source), command);
+  const check = await checkRecipeCopy(source, () => readFile(source), command, copies);
 
-  if (check.refusal && (copies || check.refusal.kind === "no-project-root")) {
+  if (check.refusal) {
     throw new Error(
       `${command} refused: ${check.refusal.reason} ${check.refusal.remedy} Calavera stopped before writing anything.`,
     );
   }
 
-  return check.copy ?? { source, bytes: await readFile(source), unchanged: false };
+  return check.copy;
 }
 
 /**
@@ -3464,9 +3464,10 @@ async function planRecipeCopy(source, command, copies) {
  * @param {string} source Absolute recipe path.
  * @param {() => Promise<Buffer>} readSource Reads the recipe, after the package.json check.
  * @param {string} command The command the reason and the remedy name.
+ * @param {boolean} copies False when nothing is copied, so what is at calavera.config.json is not read.
  * @returns {Promise<{ copy: RecipeCopy, refusal?: undefined } | { refusal: { kind: "no-project-root" | "not-a-file" | "differs", reason: string, remedy: string }, copy?: undefined }>}
  */
-async function checkRecipeCopy(source, readSource, command) {
+async function checkRecipeCopy(source, readSource, command, copies) {
   const directory = process.cwd();
 
   if (!(await fileExists(join(directory, "package.json")))) {
@@ -3480,6 +3481,7 @@ async function checkRecipeCopy(source, readSource, command) {
   }
 
   const bytes = await readSource();
+  if (!copies) return { copy: { source, bytes, unchanged: false } };
   const target = join(directory, CONFIG_FILE);
   // lstat does not follow links. A link of any kind, dangling or not, would make the copy, or a
   // later rewrite of the recipe, land wherever it points, possibly outside the project, and a
@@ -6718,15 +6720,16 @@ async function configRecipeNextSteps({ name, source, bytes }, packageManager) {
     ];
   }
 
+  // ADR-0035, Decision 5: only a project that Calavera manages gets a copy.
+  const copies = (await findProjectMode()).mode === "managed";
   const check = await checkRecipeCopy(
     source,
     async () => bytes ?? (await readFile(source)),
     "apply",
+    copies,
   );
-  // ADR-0035, Decision 5: only a project that Calavera manages gets a copy.
-  const copies = (await findProjectMode()).mode === "managed";
 
-  if (check.refusal === undefined || (!copies && check.refusal.kind !== "no-project-root")) {
+  if (check.refusal === undefined) {
     return [
       heading,
       `  Preview it, then apply it after you approve the preview${copies ? `. apply copies it into ${join(directory, CONFIG_FILE)}` : ""}:`,
