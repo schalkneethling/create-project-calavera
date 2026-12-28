@@ -276,6 +276,18 @@ test("a run that is not managed leaves the project that a managed run and eject 
   assert.equal(Object.hasOwn(trees[1] ?? {}, ".calavera/"), false);
 });
 
+test("a person's file in .calavera/ stays after apply, and is not on the list of removals", async () => {
+  await inProject({}, async () => {
+    await put(".calavera/notes.txt", "mine\n");
+    for (const result of [await dryRun(FULL), await apply(FULL)]) {
+      assert.equal(result.managed, false);
+      assert.ok(!result.removals?.some(({ path }) => path === ".calavera/notes.txt"));
+    }
+    assert.equal(await readFile(".calavera/notes.txt", "utf8"), "mine\n");
+    assert.deepEqual(await fsPromises.readdir(".calavera"), ["notes.txt"]);
+  });
+});
+
 test("the dry run lists what is in the project, writes only the plan, and apply removes that and keeps the person's lines", async () => {
   await inProject(BOOTSTRAPPED, async () => {
     const before = await snapshotDirectory();
