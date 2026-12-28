@@ -343,6 +343,8 @@ In MCP, each remedy names the tool in place of the command.
 | The list of removals stops in step 4, on a broken marker, a path it cannot inspect, or a formatter that fails                        | The remedy of ADR-0033, Decision 8, and then apply again                                                                                               |
 | There is no plan, the run would remove something, it cannot ask, and `--yes` is not given                                            | Run the dry run and then apply, or add `--yes`                                                                                                         |
 | `apply_recipe` would remove something and there is no plan                                                                           | Call `dry_run_apply` and show the result to the user                                                                                                   |
+| A not-managed run would write its recipe over a file that is not a Calavera recipe, which `apply_recipe` can do through `config`     | Pass another path, or `writeConfig: false`. The cleanup would remove that file as the recipe, and no list could name it before                         |
+| `apply` or `update` finds no `calavera.config.json`                                                                                  | Compose a recipe with `init`, or pass `--config`. The error says that a not-managed `apply` removes the recipe when it is done                         |
 
 The stops of ADR-0031, Decision 6, stay as they are.
 
