@@ -1591,6 +1591,90 @@ test("a symbolic link that a person adds to a package folder the run wrote is no
   });
 });
 
+test("an empty folder that a person adds to a package folder the run wrote is kept", async (t) => {
+  await inProject({}, async () => {
+    const folder = `.calavera/packages/${GOAL}/0.1.0`;
+    beforeCleanup(t, () => mkdir(`${folder}/mine`));
+    const result = await apply(SKILL);
+    assert.deepEqual(withOutcome(result, "kept"), [LOCK, folder, STATE]);
+    assert.ok(await exists(`${folder}/mine`));
+  });
+});
+
+for (const folder of [".calavera/.staging", ".calavera/.transactions", ".agents/skills/calavera"]) {
+  test(`a file saved in ${folder}/ while the cleanup deletes the cache is not lost`, async (t) => {
+    await inProject({}, async () => {
+      if (folder.startsWith(".agents")) await apply(recipeWith([BASE]), { managed: true });
+      else await put(`${folder}/old/file.txt`, "old\n");
+      if (await exists(STATE)) {
+        const state = JSON.parse(await readFile(STATE, "utf8"));
+        await writeFile(STATE, json({ ...state, managed: false }));
+      }
+      const { recipe } = await dryRun(SKILL);
+      let done = false;
+      mockFs(t, "rm", async (original, path, ...rest) => {
+        await original(path, ...rest);
+        if (!isPath(path, ".calavera/cache")) return;
+        done = true;
+        await writeFile(`${folder}/mine.txt`, "mine\n");
+      });
+      const result = await apply(recipe);
+      assert.ok(done);
+      assert.deepEqual(withOutcome(result, "failed"), [folder]);
+      assert.equal(await readFile(`${folder}/mine.txt`, "utf8"), "mine\n");
+      assert.ok(withOutcome(result, "kept").includes(STATE));
+    });
+  });
+}
+
+test("an approved empty folder that a person fills during the removal is left to them, and the cleanup is finished", async (t) => {
+  await inProject({}, async () => {
+    const folder = `.calavera/packages/${GOAL}`;
+    await mkdir(folder, { recursive: true });
+    mockFs(t, "rm", async (original, path, ...rest) => {
+      await original(path, ...rest);
+      if (isPath(path, ".calavera/cache")) await writeFile(`${folder}/mine.txt`, "mine\n");
+    });
+    const result = await apply(SKILL);
+    assert.equal(await readFile(`${folder}/mine.txt`, "utf8"), "mine\n");
+    assert.equal(await exists(STATE), false);
+    assert.deepEqual([...withOutcome(result, "kept"), ...withOutcome(result, "failed")], []);
+    assert.equal(withOutcome(result, "removed").includes(folder), false);
+    assert.ok(result.footprintNotes?.some(({ path }) => path === folder));
+  });
+});
+
+test("a managed state that arrives right before the run writes its mode stops the run and stays", async (t) => {
+  const { isTTY } = process.stdin;
+  t.after(() => {
+    process.stdin.isTTY = isTTY;
+  });
+  process.stdin.isTTY = true;
+  await inProject({ "CALAVERA.md": guidance.file }, async () => {
+    // Once the person has answered, the next folder the run makes is the one for the state.
+    let answered = false;
+    mockFs(t, "mkdir", async (original, path, ...rest) => {
+      const made = await original(path, ...rest);
+      if (answered && isPath(path, ".calavera")) {
+        answered = false;
+        await writeFile(STATE, MANAGED_STATE);
+      }
+      return made;
+    });
+    const run = apply(PLAIN, {
+      json: false,
+      assumeYes: false,
+      confirmOverwrites: async () => {
+        answered = true;
+        return true;
+      },
+    });
+    await assert.rejects(run, /stopped before writing.*Calavera manages .* now/s);
+    assert.equal(await readFile(STATE, "utf8"), MANAGED_STATE);
+    assert.equal(await exists(CONFIG), false);
+  });
+});
+
 test("a file saved in a package folder while the cleanup deletes the cache is not lost", async (t) => {
   await inProject({}, async () => {
     const folder = `.calavera/packages/${GOAL}/0.1.0`;

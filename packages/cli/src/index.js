@@ -5105,7 +5105,20 @@ async function projectFootprint({ applyOptions, previousState, recordsRead, load
      */
     recordMode: async () => {
       if (modeRecorded) return checkRecords();
+      const notRecorded = (/** @type {unknown} */ error) =>
+        new OverwriteStop(
+          `Calavera stopped before writing anything, because it could not record in ${STATE_FILE} that it does not manage this project. ${error instanceof Error ? error.message : String(error)} Fix the cause, then run apply again.`,
+          { cause: error },
+        );
+      let text;
+      try {
+        text = await formatStateText(previousState, false, loadFormatter);
+        await mkdir(dirname(STATE_FILE), { recursive: true });
+      } catch (error) {
+        throw notRecorded(error);
+      }
       // The cleanup reads the mode that this writes, so it would not see that the project is managed.
+      // The check comes last, because formatting the state takes time.
       const arrived = await reasonRecordsArrived(root, recordsRead);
       if (arrived !== undefined) {
         throw new OverwriteStop(
@@ -5113,16 +5126,11 @@ async function projectFootprint({ applyOptions, previousState, recordsRead, load
         );
       }
       try {
-        const text = await formatStateText(previousState, false, loadFormatter);
-        await mkdir(dirname(STATE_FILE), { recursive: true });
         await replaceText(STATE_FILE, text);
-        wrote(STATE_FILE, text);
       } catch (error) {
-        throw new OverwriteStop(
-          `Calavera stopped before writing anything, because it could not record in ${STATE_FILE} that it does not manage this project. ${error instanceof Error ? error.message : String(error)} Fix the cause, then run apply again.`,
-          { cause: error },
-        );
+        throw notRecorded(error);
       }
+      wrote(STATE_FILE, text);
       modeRecorded = true;
     },
     dryRunReport: () => ({

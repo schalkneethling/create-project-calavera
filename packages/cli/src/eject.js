@@ -2568,7 +2568,8 @@ async function removeItem(root, item, words) {
   }
   const target = resolve(root, item.path);
   // The steps before this one can take a while, so a line saved in the meantime would be lost.
-  const isCompared = !item.wholeFolder || item.kind === "package-folder";
+  // The cache holds only copies. Package folders are staged in `.calavera/tmp/`, so it does change.
+  const isCompared = !item.wholeFolder || (item.kind !== "cache" && item.path !== TRANSIENT_ROOT);
   if (isCompared && (await changedSinceList(root, item))) {
     throw new Error(`${item.path} changed after ${words.command} listed it.`);
   }

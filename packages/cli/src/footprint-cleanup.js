@@ -4,7 +4,7 @@
 // and at the end of apply it lists the footprint again and removes only what the person approved or
 // what the run itself wrote. `eject.js` makes both lists and does the removal.
 import { readFile, readdir, rmdir } from "node:fs/promises";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import { REMOVAL_KINDS } from "./apply-plan.js";
@@ -235,8 +235,12 @@ async function holdsWhatRunWrote(root, item, writes) {
     if (hash === undefined || item.wholeFolder !== true) return false;
     const folder = resolve(root, item.path);
     const entries = await readdir(folder, { recursive: true, withFileTypes: true });
-    // The hash covers only files. The run writes nothing else, so a link is the person's.
-    const holdsOnlyFiles = entries.every((entry) => entry.isFile() || entry.isDirectory());
+    // The hash covers only files. The run writes no link and no empty folder, so one is the person's.
+    const filled = new Set(entries.map((entry) => entry.parentPath));
+    const holdsOnlyFiles = entries.every(
+      (entry) =>
+        entry.isFile() || (entry.isDirectory() && filled.has(join(entry.parentPath, entry.name))),
+    );
     return holdsOnlyFiles && (await packageCopyHash(folder)) === hash;
   }
   const written = writes.texts.get(item.path);
@@ -443,10 +447,15 @@ async function removeApproved(root, plan, { approved, writes, refuseManaged }) {
 
   await refuseManaged();
   const outcome = await removeItems({ root, items: unchanged }, AFTER_INSTALL, kept);
+  const notes = footprintNotes(plan);
+  const isStateGone = outcome.removed.some(({ kind }) => kind === "state");
   for (const item of filled) {
     if (outcome.failed.some((failure) => failure.item.path === item.path)) continue;
     if ((await entryKind(resolve(root, item.path)).catch(() => "other")) === undefined) {
       gone.push(item);
+    } else if (isStateGone) {
+      // Everything of Calavera's is gone, so what the folder holds arrived during the removal.
+      notes.push({ path: item.path, reason: "It holds something that is not Calavera's." });
     } else {
       kept.push({ kind: item.kind, path: item.path, reason: "It holds something that stays." });
     }
@@ -471,7 +480,7 @@ async function removeApproved(root, plan, { approved, writes, refuseManaged }) {
         reason: error.message,
       })),
     ],
-    notes: footprintNotes(plan).filter(({ path }) => !keptPaths.has(path)),
+    notes: notes.filter(({ path }) => !keptPaths.has(path)),
   };
 }
 
