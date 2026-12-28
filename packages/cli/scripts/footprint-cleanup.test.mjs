@@ -828,9 +828,10 @@ test("an apply at the ancestor can run again after it stopped partway, and never
   await inProject({ "packages/a/calavera.config.json": json(PLAIN) }, async (root) => {
     const run = () => {
       process.chdir(join(root, "packages/a"));
-      return apply(PLAIN, { manifestChoice: "apply-at-ancestor" }).finally(() =>
-        process.chdir(root),
-      );
+      return apply(PLAIN, {
+        config: resolve(RECIPE),
+        manifestChoice: "apply-at-ancestor",
+      }).finally(() => process.chdir(root));
     };
     const restore = mockFs(t, "writeFile", (original, path, ...rest) =>
       typeof path === "string" && basename(path) === "package.json"
@@ -850,6 +851,60 @@ test("an apply at the ancestor can run again after it stopped partway, and never
     assert.deepEqual(withOutcome(result, "kept"), []);
     assert.equal(await exists(".calavera"), false);
     assert.ok(await exists("packages/a/calavera.config.json"), "the recipe here stays");
+  });
+});
+
+test("the summary shows what the cleanup removes, what stayed with its reason, and what is left to the person", async (t) => {
+  const cleanup = (/** @type {ApplyResult} */ result) => {
+    const [, ...lines] = text(result).split("Cleanup:\n");
+    assert.equal(lines.length, 1, "one group");
+    return lines[0]?.split(/\n(?=\S)/)[0] ?? "";
+  };
+  await inProject(
+    { "AGENTS.md": `# Mine\n\n${guidance.section}`, "CALAVERA.md": "mine\n" },
+    async () => {
+      const planned = await dryRun(PLAIN);
+      assert.match(
+        text(planned),
+        /which the next apply uses to remove only the items under Cleanup, and/,
+      );
+      assert.match(
+        cleanup(planned),
+        /does not manage this project, so apply removes its own files at its end, those it writes in this run included\./,
+      );
+      assert.match(
+        cleanup(planned),
+        /AGENTS\.md[^]*apply removes only Calavera's text from this file/,
+      );
+      assert.doesNotMatch(cleanup(planned), /Removed|Kept|Could not/);
+      beforeCleanup(t, () => fsPromises.appendFile("AGENTS.md", "late\n"));
+      const done = await apply(planned.recipe);
+      assert.match(text(done), /Calavera apply complete\./);
+      assert.match(cleanup(done), /so apply removed its own files\.\n +Removed /);
+      assert.doesNotMatch(cleanup(done), /Kept/);
+    },
+  );
+  await inProject({ ".mcp.json": MCP.slice(0, -5) }, async () => {
+    beforeCleanup(t, () => put("CALAVERA.md", guidance.file));
+    const result = await apply(PLAIN);
+    assert.match(text(result), /the tooling is in place, but the cleanup is not finished/);
+    assert.match(cleanup(result), /Kept CALAVERA\.md: It appeared while apply was working/);
+    assert.match(cleanup(result), /Left for you: \.mcp\.json\. .*run eject/);
+    assert.doesNotMatch(cleanup(result), /Removed/);
+  });
+});
+
+test("a run that starts with a lock removes what it restores and what it writes again", async () => {
+  await inProject({}, async () => {
+    await apply(SKILL, { managed: true });
+    await rm(CODE_RABBIT);
+    await rm(".calavera/packages", { recursive: true });
+    await writeFile(STATE, json({ ...JSON.parse(await readFile(STATE, "utf8")), managed: false }));
+    const planned = await dryRun(SKILL);
+    const result = await apply(planned.recipe);
+    assert.deepEqual(withOutcome(result, "kept"), []);
+    assert.equal(await exists(CODE_RABBIT), false);
+    assert.equal(await exists(".calavera"), false);
   });
 });
 

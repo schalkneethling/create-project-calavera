@@ -73,6 +73,10 @@ test("the dry run shows a digest for what is approved, and says what stays", () 
     ],
   );
   assert.equal(listed.at(-1)?.reason, "Calavera cannot read it.");
+  const [hook] = listedRemovals([
+    item({ kind: "hook-script", path: ".vite-hooks/pre-push", contents: "TOKEN=secret\n" }),
+  ]);
+  assert.equal("contents" in /** @type {object} */ (hook), false, "the text can hold a token");
   assert.equal("digest" in /** @type {object} */ (listed[1]), false);
   assert.deepEqual(
     listedRemovals([item({ kind: "transient", path: ".calavera/tmp" })]),

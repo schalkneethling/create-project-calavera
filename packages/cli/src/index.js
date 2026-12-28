@@ -5119,19 +5119,16 @@ async function projectFootprint({ applyOptions, previousState, loadFormatter }) 
 
 /**
  * The recipe that `--config` names, when it lies in the project and has another name than the default,
- * which the list of the footprint has anyway. A recipe outside stays the person's, and so does the
- * one in the directory where they ran an apply at its ancestor (ADR-0035, Decision 5).
+ * which the list of the footprint has anyway. A recipe outside stays the person's (ADR-0035, Decision
+ * 5). Under `apply-at-ancestor`, `config` already names the ancestor's own recipe, so the one in the
+ * directory where the person ran the command stays too.
  *
  * @param {string} root
  * @param {Partial<CliOptions>} applyOptions
  * @returns {Promise<{ recipePath?: string, note?: import("./footprint-cleanup.js").FootprintNote }>}
  */
-async function footprintRecipe(root, { config, commandOrigin }) {
-  if (
-    config === undefined ||
-    commandOrigin?.manifestChoice === "apply-at-ancestor" ||
-    !(await isInWorkingDirectory(resolve(root, config)))
-  ) {
+async function footprintRecipe(root, { config }) {
+  if (config === undefined || !(await isInWorkingDirectory(resolve(root, config)))) {
     return {};
   }
   const { folders } = await findProjectFolders(root);
