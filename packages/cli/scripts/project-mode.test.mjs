@@ -509,6 +509,86 @@ for (const [name, start, locked, mode, files] of UNREADABLE_FOLDERS) {
   });
 }
 
+/**
+ * Each way in which a folder belongs to a managed workspace: what makes it a member, the folder of the
+ * managed record, and where the mode is read.
+ *
+ * @type {[name: string, record: string, files: Record<string, unknown>, starts: string[]][]}
+ */
+const WAYS_TO_BELONG = [
+  ["a package.json", "packages/a", { "packages/a/package.json": {}, [STATE]: MANAGED }, [".", "b"]],
+  ["only a state", "packages/a", { [STATE]: MANAGED }, [".", "b"]],
+  ["only a lock", "packages/a", { [LOCK]: LOCK_WITH_ENTRY }, [".", "b"]],
+  [
+    "a recipe",
+    "packages/a",
+    { "packages/a/calavera.config.json": {}, [STATE]: MANAGED },
+    [".", "b"],
+  ],
+  ["the workspace itself", ".", { [STATE]: MANAGED }, ["b", "new"]],
+];
+
+for (const [name, record, files, starts] of WAYS_TO_BELONG) {
+  test(`a managed folder that belongs to the workspace through ${name} never reads as not managed when a folder on the way to it is closed`, async (t) => {
+    if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
+    const tree = {
+      "package.json": { workspaces: ["packages/*"] },
+      "packages/b/package.json": {},
+      "packages/new/notes.txt": "",
+      ...Object.fromEntries(
+        Object.entries(files).map(([path, value]) => [
+          path.startsWith(".calavera/") ? join(record, path) : path,
+          value,
+        ]),
+      ),
+    };
+    await inProject(tree, async (root) => {
+      // `packages/new` gets its package.json from the run, which makes it a member.
+      const options = { createsManifest: true };
+      for (const start of starts.map((folder) => (folder === "." ? "." : `packages/${folder}`))) {
+        const directory = join(root, start);
+        assert.equal((await findProjectMode(directory, options)).mode, "managed");
+        for (const closed of new Set([".", "packages", record, join(record, ".calavera")])) {
+          for (const permissions of [0o000, 0o111, 0o444]) {
+            await chmod(join(root, closed), permissions);
+            const mode = await findProjectMode(directory, options).then(
+              (found) => found.mode,
+              // The folder of the run is below the closed one.
+              ({ code }) => code,
+            );
+            await chmod(join(root, closed), 0o755);
+            assert.ok(
+              ["managed", "unknown", "EACCES"].includes(mode),
+              `${mode} in ${start} with ${closed} at ${permissions.toString(8)}`,
+            );
+          }
+        }
+      }
+    });
+  });
+}
+
+test("a folder that two workspace roots list and that cannot be read is returned once", async (t) => {
+  if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
+  const files = {
+    "package.json": { workspaces: ["packages/*", "packages/a/sub/*"] },
+    "packages/a/package.json": { workspaces: ["sub/*"] },
+    "packages/a/sub/x/package.json": {},
+  };
+  await inProject(files, async (root) => {
+    await chmod(join(root, "packages/a/sub"), 0o000);
+    try {
+      const { unreadableFolders } = await findProjectFolders(root);
+      assert.deepEqual(
+        unreadableFolders.map(({ directory }) => directory),
+        [join(root, "packages/a/sub")],
+      );
+    } finally {
+      await chmod(join(root, "packages/a/sub"), 0o755);
+    }
+  });
+});
+
 test("an unreadable folder counts too when the pattern spells it with other capitals", async (t) => {
   if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
   const files = { ...WORKSPACE, "package.json": { workspaces: ["Packages/*"] }, [STATE]: MANAGED };

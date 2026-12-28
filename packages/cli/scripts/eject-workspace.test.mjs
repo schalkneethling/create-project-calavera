@@ -1782,6 +1782,83 @@ test("a member that a link leads to is outside, and its folder stays as it is", 
   );
 });
 
+/**
+ * A member that the search for the project cannot read, and how to make it readable again.
+ *
+ * @type {[name: string, code: string, close: (outside: string) => Promise<() => Promise<unknown>>][]}
+ */
+const MEMBERS_THAT_CANNOT_BE_READ = [
+  [
+    "a .git link into a locked folder",
+    "EACCES",
+    async (outside) => {
+      await write(join(outside, "locked/git"), "");
+      await symlink(join(outside, "locked/git"), "packages/a/.git");
+      await chmod(join(outside, "locked"), 0o000);
+      return async () => {
+        await chmod(join(outside, "locked"), 0o755);
+        await unlink("packages/a/.git");
+      };
+    },
+  ],
+  [
+    "a .git link that points to itself",
+    "ELOOP",
+    async () => {
+      await symlink(".git", "packages/a/.git");
+      return () => unlink("packages/a/.git");
+    },
+  ],
+  [
+    "a folder that can be listed but not entered",
+    "EACCES",
+    async () => {
+      await chmod("packages/a", 0o444);
+      return () => chmod("packages/a", 0o755);
+    },
+  ],
+];
+
+for (const [name, code, close] of MEMBERS_THAT_CANNOT_BE_READ) {
+  test(
+    `eject finishes beside a member with ${name}, keeps the member whole, and names it once`,
+    needsModes,
+    async () => {
+      await inWorkspace(async (root, outside) => {
+        await manifest(".", ["packages/**"]);
+        for (const member of ["packages/a", "packages/b"]) await manifest(member);
+        for (const folder of [".", "packages/a", "packages/b"]) await smallFootprint(folder);
+        const before = await snapshotDirectory(join(root, "packages/a"));
+        const open = await close(outside);
+        try {
+          for (const [flag, status] of [
+            ["--dry-run", "dry-run"],
+            ["--yes", "ejected"],
+          ]) {
+            const result = await eject(root, [flag ?? ""]);
+            assert.equal(result.status, status);
+            assert.deepEqual(listed(result), { "packages/b": SMALL_PATHS, ".": SMALL_PATHS });
+            assert.deepEqual(
+              result.keptFolders.map(({ directory }) => directory),
+              ["packages/a"],
+            );
+            assert.match(
+              result.keptFolders[0]?.reason ?? "",
+              new RegExp(`^it cannot be read: ${code}`),
+            );
+          }
+        } finally {
+          await open();
+        }
+        assert.deepEqual(await snapshotDirectory(join(root, "packages/a")), before);
+        const second = await eject(root);
+        assert.deepEqual(listed(second), { "packages/a": SMALL_PATHS });
+        assert.deepEqual(second.keptFolders, []);
+      });
+    },
+  );
+}
+
 test("an item below a linked parent folder that leads out is kept and reported", async () => {
   await ejectBeside(
     async (_root, outside) => {

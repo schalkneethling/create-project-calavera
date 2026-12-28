@@ -968,7 +968,8 @@ and that no symbolic link leads to. The list and the `--json` result group the
 items by folder. A submodule, another nested repository, and a linked member are
 only named, so you can run `eject` there too. A `package.json` or
 `pnpm-workspace.yaml` that `eject` needs and cannot read stops it before it
-removes anything.
+removes anything. When it cannot read another folder of the workspace, it removes
+the rest and names that folder with the reason.
 
 `eject` reads every item again after you approve, and removes nothing in any
 folder when one of them changed since the list. Only the contents of the cache are

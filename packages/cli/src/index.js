@@ -619,6 +619,9 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {{ directory: string, reason: string, paths: string[] }[]} elsewhere A footprint in a
  *   folder that is not part of the project, relative to the root of the project, and why it is not,
  *   which `eject` names and does not remove.
+ * @property {{ directory: string, reason: string }[]} keptFolders The folders that the search for the
+ *   project met and could not read, relative to the root of the project, each with the reason. `eject`
+ *   leaves what they hold.
  *
  * @typedef {object} EjectRuntime
  * @property {boolean} [interactive] Whether eject can ask for approval; `canPrompt` by default.
@@ -8299,8 +8302,8 @@ async function cleanManagedItems(options, outcome, holders) {
  * run that cannot ask refuses unless `--yes` is given. An approved run and `--yes` remove the same
  * items: every one on the list.
  * Every run also reports what it keeps for the person: footprint text it does not remove, the
- * `package.json` scripts and development dependency that call Calavera, and a footprint in a folder
- * that is not part of the project.
+ * `package.json` scripts and development dependency that call Calavera, a footprint in a folder that
+ * is not part of the project, and each folder it could not read.
  *
  * @param {CliOptions} options
  * @param {EjectRuntime} [runtime]
@@ -8370,6 +8373,10 @@ export async function ejectProject(options, runtime = {}) {
       )
     ).filter(hasEjectReport),
     elsewhere,
+    keptFolders: workspace.unreadableFolders.map(({ directory, reason }) => ({
+      directory: nameOf(directory),
+      reason,
+    })),
   });
 
   // A dry run and a refused run write nothing, so they cannot recover a pending artifact
