@@ -1271,3 +1271,222 @@ test("a line of the person's saved during the run stays in each file that the ru
     }
   });
 });
+
+const MANAGED_STATE = json({ version: 1, managed: true });
+/** The records of a project that Calavera manages, as a `git pull` brings them. */
+const MANAGED_RECORDS = {
+  [STATE]: MANAGED_STATE,
+  [LOCK]: json({ schemaVersion: 1, artifacts: [] }),
+  ".calavera/packages/skill-other/1.0.0/package.json": "{}\n",
+};
+const arrives = async (/** @type {Record<string, string>} */ files) => {
+  for (const [path, contents] of Object.entries(files)) await put(path, contents);
+};
+
+for (const [name, files, reason] of /** @type {[string, Record<string, string>, RegExp][]} */ ([
+  ["a managed state", { [STATE]: MANAGED_STATE }, /Calavera manages .* now/],
+  ["every record of a managed project", MANAGED_RECORDS, /Calavera manages .* now/],
+  ["the state of another run", { [STATE]: json({ version: 1, managed: false }) }, /state\.json/],
+  ["a lock without entries", { [LOCK]: MANAGED_RECORDS[LOCK] ?? "" }, /artifacts\.lock\.json/],
+])) {
+  test(`${name} that arrives while apply downloads stops the run and stays`, async () => {
+    // Without a dry run, `.calavera/` is new, and a failed install empties a folder it created.
+    for (const isPlanned of [true, false]) {
+      await inProject({}, async () => {
+        const recipe = isPlanned ? (await dryRun(SKILL)).recipe : SKILL;
+        const before = await snapshotDirectory();
+        await assert.rejects(
+          apply(recipe, { assumeYes: !isPlanned }, () => arrives(files)),
+          (/** @type {Error} */ error) => {
+            assert.match(error.message, reason);
+            assert.match(error.message, /stopped before writing.* Run the dry run to see what/s);
+            assert.doesNotMatch(error.message, /artifacts install --dry-run/);
+            return true;
+          },
+        );
+        const after = await snapshotDirectory();
+        // What is left is what was there and what arrived.
+        await rm(".calavera", { recursive: true });
+        if (isPlanned) await dryRun(SKILL);
+        await arrives(files);
+        assert.deepEqual(after, { ...(await snapshotDirectory()), ...before });
+      });
+    }
+  });
+}
+
+for (const [name, contents, reason] of /** @type {const} */ ([
+  ["a managed state", MANAGED_STATE, /stopped before writing.*Calavera manages .* now/s],
+  [
+    "a state that cannot be parsed",
+    "{ cut",
+    /stopped before writing.*cannot tell anymore whether it manages .*state\.json/s,
+  ],
+])) {
+  test(`${name} that arrives while the question waits stops a run without artifacts`, async (t) => {
+    const { isTTY } = process.stdin;
+    t.after(() => {
+      process.stdin.isTTY = isTTY;
+    });
+    process.stdin.isTTY = true;
+    await inProject({ "CALAVERA.md": guidance.file }, async () => {
+      const before = await snapshotDirectory();
+      const run = apply(PLAIN, {
+        json: false,
+        assumeYes: false,
+        confirmOverwrites: async () => {
+          await put(STATE, contents);
+          return true;
+        },
+      });
+      await assert.rejects(run, reason);
+      const { [STATE]: state, ".calavera/": folder, ...rest } = await snapshotDirectory();
+      assert.ok(state && folder);
+      assert.deepEqual(rest, before);
+      assert.equal(await readFile(STATE, "utf8"), contents);
+    });
+  });
+}
+
+test("a state and a lock that another run changes during the download stop the run", async () => {
+  await inProject({ [STATE]: json({ version: 1, managed: false }) }, async () => {
+    const changed = {
+      [STATE]: json({ version: 1, managed: false, profile: "minimal" }),
+      [LOCK]: MANAGED_RECORDS[LOCK] ?? "",
+    };
+    await assert.rejects(
+      apply(SKILL, {}, () => arrives(changed)),
+      /because \.calavera\/state\.json and \.calavera\/artifacts\.lock\.json changed while/,
+    );
+    for (const [path, contents] of Object.entries(changed)) {
+      assert.equal(await readFile(path, "utf8"), contents);
+    }
+  });
+});
+
+test("a folder of the workspace that becomes managed during the download stops the run", async () => {
+  const files = {
+    "package.json": json({ name: "root", workspaces: ["packages/*"], scripts: {} }),
+    "packages/a/package.json": json({ name: "a" }),
+  };
+  await inProject(files, async () => {
+    const before = await snapshotDirectory();
+    const member = `packages/a/${STATE}`;
+    await assert.rejects(
+      apply(SKILL, {}, () => put(member, MANAGED_STATE)),
+      /stopped before writing.*Calavera manages .*packages.a now/s,
+    );
+    const after = await snapshotDirectory();
+    assert.ok(Object.hasOwn(after, member));
+    delete after[member];
+    delete after["packages/a/.calavera/"];
+    assert.deepEqual(after, before);
+  });
+});
+
+for (const folder of [`.calavera/packages/${GOAL}`, ".calavera/packages"]) {
+  test(`an approved empty ${folder} that the run fills counts as removed`, async () => {
+    await inProject({}, async () => {
+      await mkdir(folder, { recursive: true });
+      const planned = await dryRun(SKILL);
+      assert.deepEqual(withOutcome(planned, "planned"), [folder]);
+      const result = await apply(planned.recipe, { assumeYes: false });
+      assert.deepEqual(withOutcome(result, "kept"), []);
+      assert.deepEqual(withOutcome(result, "failed"), []);
+      assert.ok(withOutcome(result, "removed").includes(folder));
+      assert.equal(await exists(".calavera"), false);
+    });
+  });
+}
+
+test("an approved empty folder that holds something of the person's at the end is kept", async (t) => {
+  for (const [path, contents] of [
+    [`.calavera/packages/${GOAL}/mine.txt`, "mine\n"],
+    [`.calavera/packages/${GOAL}/0.1.0/mine.txt`, "mine\n"],
+  ]) {
+    await inProject({}, async () => {
+      const folder = `.calavera/packages/${GOAL}`;
+      await mkdir(folder, { recursive: true });
+      beforeCleanup(t, async () => {
+        const [version] = await fsPromises.readdir(folder);
+        await put(String(path).replace("0.1.0", String(version)), String(contents));
+      });
+      const result = await apply(SKILL);
+      assert.match(reasonFor(result, folder) ?? "", /changed while|holds something that stays/);
+      assert.ok(withOutcome(result, "kept").includes(folder));
+      assert.ok(withOutcome(result, "kept").includes(STATE));
+      assert.ok(await exists(folder));
+      assert.ok(await exists(STATE));
+      const paths = result.removals?.map((item) => item.path) ?? [];
+      assert.equal(new Set(paths).size, paths.length, "each item once");
+    });
+  }
+});
+
+test("a file that goes whole keeps a line saved while the cleanup deletes the cache", async (t) => {
+  await inProject(BOOTSTRAPPED, async () => {
+    mockFs(t, "rm", async (original, path, ...rest) => {
+      await original(path, ...rest);
+      if (isPath(path, ".calavera/cache")) await fsPromises.appendFile("CALAVERA.md", "late\n");
+    });
+    const result = await apply(SKILL);
+    assert.deepEqual(withOutcome(result, "failed"), ["CALAVERA.md"]);
+    assert.equal(reasonFor(result, "CALAVERA.md"), "CALAVERA.md changed after apply listed it.");
+    assert.equal(await readFile("CALAVERA.md", "utf8"), `${guidance.file}late\n`);
+    assert.ok(withOutcome(result, "kept").includes(STATE));
+    assert.equal(await exists(RECIPE), false);
+  });
+});
+
+test("an apply at the ancestor stops at the recipe it applies when no unfinished run left it", async () => {
+  await inProject(
+    { [RECIPE]: json(PLAIN), "packages/a/calavera.config.json": json(PLAIN) },
+    async (root) => {
+      process.chdir(join(root, "packages/a"));
+      try {
+        await assert.rejects(
+          apply(PLAIN, { config: resolve(RECIPE), manifestChoice: "apply-at-ancestor" }),
+          /calavera\.config\.json/,
+        );
+      } finally {
+        process.chdir(root);
+      }
+      assert.equal(await readFile(RECIPE, "utf8"), json(PLAIN));
+      assert.equal(await exists(CONFIG), false);
+    },
+  );
+});
+
+test("an approved empty folder that the run fills and that cannot be removed is named once", async (t) => {
+  await inProject({}, async () => {
+    const folder = `.calavera/packages/${GOAL}`;
+    await mkdir(folder, { recursive: true });
+    mockFs(t, "rmdir", (original, path, ...rest) =>
+      isPath(path, folder) ? failing() : original(path, ...rest),
+    );
+    const result = await apply(SKILL);
+    assert.deepEqual(withOutcome(result, "failed"), [folder]);
+    assert.deepEqual(withOutcome(result, "kept"), [STATE]);
+  });
+});
+
+test("a run that would create a package.json in a managed workspace stops before it does", async () => {
+  const files = {
+    "package.json": json({ name: "root", workspaces: ["packages/*"], scripts: {} }),
+    "packages/new/README.md": "# New\n",
+    [STATE]: MANAGED_STATE,
+  };
+  await inProject(files, async (root) => {
+    const before = await snapshotDirectory();
+    process.chdir("packages/new");
+    try {
+      await assert.rejects(
+        apply(PLAIN, { config: undefined, manifestChoice: "create-here" }),
+        /stopped before writing.*Calavera manages .* now/s,
+      );
+    } finally {
+      process.chdir(root);
+    }
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});

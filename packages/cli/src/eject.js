@@ -78,6 +78,7 @@ import {
 import {
   entryKind,
   hasExactName,
+  identityIn,
   isAccessError,
   locationOf,
   readTextEntry,
@@ -2535,6 +2536,23 @@ function lastRecordOf(items) {
 }
 
 /**
+ * Whether an item is no longer what the list showed. Of a link that goes, only the link counts, because
+ * an earlier step can have changed or removed the file it leads to.
+ *
+ * @param {string} root
+ * @param {EjectItem} item
+ */
+async function changedSinceList(root, item) {
+  if (item.action === "edit" || (await entryKind(resolve(root, item.path))) !== "link") {
+    return (await changedItems({ root, items: [item] })).length > 0;
+  }
+  const link = (/** @type {string} */ seen) =>
+    /** @type {unknown[]} */ (identityIn(seen)).slice(0, 2);
+  const now = await seenAt(root, item.path, { identityOnly: true });
+  return !isDeepStrictEqual(link(now), link(item.seen));
+}
+
+/**
  * Removes one item. A path that leads out of the project folder by now is refused, and so is an item
  * that the list could not read all of. Only an item that was listed as a folder is removed with what it
  * holds: `unlink` never deletes a folder that took the place of a file.
@@ -2549,12 +2567,11 @@ async function removeItem(root, item, words) {
     throw new Error(`${item.path} ${LEADS_OUT}.`);
   }
   const target = resolve(root, item.path);
+  // The steps before this one can take a while, so a line saved in the meantime would be lost.
+  if (!item.wholeFolder && (await changedSinceList(root, item))) {
+    throw new Error(`${item.path} changed after ${words.command} listed it.`);
+  }
   if (item.action === "edit") {
-    // The text to write was made with the list, and the steps before this one can take a while, so a
-    // line saved in the meantime would be lost.
-    if ((await changedItems({ root, items: [item] })).length > 0) {
-      throw new Error(`${item.path} changed after ${words.command} listed it.`);
-    }
     await writeFile(target, /** @type {string} */ (item.contents));
   } else if (item.kind === "empty-folder") {
     await rmdir(target);

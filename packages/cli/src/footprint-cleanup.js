@@ -10,12 +10,13 @@ import { isDeepStrictEqual } from "node:util";
 import { REMOVAL_KINDS } from "./apply-plan.js";
 import { CACHE_ROOT, LOCK_PATH, STATE_PATH, TRANSACTION_LOCK_PATH } from "./artifact-lifecycle.js";
 import { changedItems, removeItems, visibleItem } from "./eject.js";
-import { entryKind, holdsText, identityIn } from "./eject-location.js";
+import { entryKind, holdsText, identityIn, seenAt } from "./eject-location.js";
 import { removedMarkerLines } from "./eject-markers.js";
 import { packageCopyHash } from "./package-copies.js";
 import { findProjectMode } from "./project-mode.js";
 import { TRANSIENT_ROOT } from "./transient-folder.js";
 import { canonicalJSON, digest } from "./utils/digest.js";
+import { isPathInside } from "./utils/fs.js";
 
 /**
  * @typedef {import("./eject.js").EjectItem} EjectItem
@@ -61,8 +62,53 @@ export const AFTER_INSTALL = {
 const CALAVERA_ROOT = dirname(STATE_PATH);
 /** The kinds whose file is also the person's. @type {ReadonlySet<import("./eject.js").EjectItemKind>} */
 const SHARED_KINDS = new Set(["gitignore", "hook-script", "guidance-section", "mcp-entry"]);
+const RECORDS = [STATE_PATH, LOCK_PATH];
 const CHANGED = "It changed while apply was working, so apply kept it.";
 const APPEARED = "It appeared while apply was working, so apply kept it.";
+
+/**
+ * What the state and the lock hold when a run reads them, to compare before it replaces the state.
+ *
+ * @param {string} root The project folder, as a real, absolute path.
+ * @returns {Promise<string[]>} In the order of `RECORDS`.
+ */
+export const seenRecords = (root) =>
+  Promise.all(
+    RECORDS.map((path) =>
+      seenAt(root, path, { identityOnly: false }).catch((error) => messageOf(error)),
+    ),
+  );
+
+/**
+ * Why the project is no longer one that Calavera does not manage, or undefined when it still is.
+ *
+ * @param {string} root
+ */
+async function reasonNotUnmanaged(root) {
+  // This also asks before the run creates the `package.json`, which can make the folder a member.
+  const { mode, directory, cause } = await findProjectMode(root, { createsManifest: true });
+  if (mode === "not-managed") return undefined;
+  return mode === "managed"
+    ? `Calavera manages ${directory} now`
+    : `Calavera cannot tell anymore whether it manages ${directory}${cause === undefined ? "" : ` (${messageOf(cause)})`}`;
+}
+
+/**
+ * Why the run may not write its mode over the state: the project became managed, or a record is not
+ * what the run read. A `git pull` during a long download or question can bring in such a record.
+ *
+ * @param {string} root
+ * @param {string[]} read What `seenRecords` gave when the run read the records.
+ */
+export async function reasonRecordsArrived(root, read) {
+  const reason = await reasonNotUnmanaged(root);
+  if (reason !== undefined) return reason;
+  const now = await seenRecords(root);
+  const changed = RECORDS.filter((_, index) => now[index] !== read[index]);
+  return changed.length === 0
+    ? undefined
+    : `${changed.join(" and ")} changed while apply was working`;
+}
 
 /** @param {{ kind: string, path: string }} item */
 const keyOf = ({ kind, path }) => JSON.stringify([kind, path]);
@@ -306,10 +352,10 @@ export async function cleanUpFootprint(root, { list, approved, writes, dryRunCom
 
   try {
     // ADR-0035, Decision 2: a `git pull` during a long install can bring in a managed folder.
-    const { mode, directory, cause } = await findProjectMode(root);
-    if (mode !== "not-managed") {
+    const reason = await reasonNotUnmanaged(root);
+    if (reason !== undefined) {
       return keepAll(
-        `${mode === "managed" ? `Calavera manages ${directory} now` : `Calavera cannot tell anymore whether it manages ${directory}${cause === undefined ? "" : ` (${messageOf(cause)})`}`}, so apply removed nothing and kept its records. Run ${dryRunCommand} to see what an apply does now, and then apply.`,
+        `${reason}, so apply removed nothing and kept its records. Run ${dryRunCommand} to see what an apply does now, and then apply.`,
       );
     }
     const plan = await list();
@@ -351,7 +397,15 @@ async function removeApproved(root, plan, { approved, writes }) {
   }
 
   const listed = new Set([...plan.items, ...kept].map(({ path }) => path));
-  const gone = approved.filter(({ path }) => !listed.has(path));
+  const unlisted = approved.filter(({ path }) => !listed.has(path));
+  // An empty folder that the run filled goes with the last item in it.
+  const filled = unlisted.filter(
+    ({ kind, path }) =>
+      kind === "empty-folder" &&
+      plan.items.some((item) => isPathInside(path, item.path)) &&
+      !plan.kept.some((other) => isPathInside(path, other)),
+  );
+  const gone = unlisted.filter((item) => !filled.includes(item));
   for (const item of gone) {
     const reason = await reasonStillThere(root, item, plan);
     if (reason !== undefined) kept.push({ kind: item.kind, path: item.path, reason });
@@ -365,6 +419,14 @@ async function removeApproved(root, plan, { approved, writes }) {
   }
 
   const outcome = await removeItems({ root, items: unchanged }, AFTER_INSTALL, kept);
+  for (const item of filled) {
+    if (outcome.failed.some((failure) => failure.item.path === item.path)) continue;
+    if ((await entryKind(resolve(root, item.path)).catch(() => "other")) === undefined) {
+      gone.push(item);
+    } else {
+      kept.push({ kind: item.kind, path: item.path, reason: "It holds something that stays." });
+    }
+  }
   const keptPaths = new Set(kept.map(({ path }) => path));
   return {
     removals: [

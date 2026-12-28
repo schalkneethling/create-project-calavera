@@ -786,11 +786,13 @@ async function installUnlockedArtifacts(
       for (const path of createdDirectories) {
         if (existedBefore.has(path)) continue;
         try {
-          // ADR-0035, Decision 5: a not-managed run recorded its mode right before the commit.
+          // ADR-0035, Decision 5: a not-managed run recorded its mode right before the commit. A lock
+          // or a package folder is here only when it arrived meanwhile, because the rollback removed
+          // the ones of this install, and then it can belong to a managed project.
           if (path === ".calavera")
             await removeAllBut(path, [
               TRANSACTION_LOCK_PATH,
-              ...(approval.managed ? [] : [STATE_PATH]),
+              ...(approval.managed ? [] : [STATE_PATH, LOCK_PATH, PACKAGE_PATH]),
             ]);
           else await rm(path, { recursive: true, force: true });
         } catch (cleanupError) {

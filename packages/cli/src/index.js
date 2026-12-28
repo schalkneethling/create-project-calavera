@@ -100,8 +100,10 @@ import {
   footprintNotes,
   listedRemovals,
   plannedRemovals,
+  reasonRecordsArrived,
   recordWrite,
   removeCalaveraFolder,
+  seenRecords,
 } from "./footprint-cleanup.js";
 import {
   cleanHeadline,
@@ -3864,6 +3866,8 @@ async function applyRecipeHere(
   );
   assertNoPackageTestErrors(preflightTestInspection);
   const interactive = canPrompt(applyOptions);
+  // Before the state is read, so that a change right after it still counts as one.
+  const recordsRead = await seenRecords(await realpath(process.cwd()));
   const previousState = await readStateIfPresent();
   // #890: an interactive run asks which test runner Stryker drives, once, when the choice is new,
   // after the stop above and before the findings that name the runner. It does not ask when the
@@ -4106,7 +4110,7 @@ async function applyRecipeHere(
   const writtenArtifacts = new Set();
   const footprint = managed
     ? undefined
-    : await projectFootprint({ applyOptions, previousState, loadFormatter });
+    : await projectFootprint({ applyOptions, previousState, recordsRead, loadFormatter });
   const { approvedOverwrites, approvedRemovals } = plan?.approvedOverwrites ? plan : applyOptions;
   const askAboutLosses = applyOptions.confirmOverwrites ?? confirmOverwrites;
   const gate = createOverwriteGate({
@@ -5011,9 +5015,9 @@ const SKIPPED_BASE_SKILL_NOTE = `Skipped ${BOOTSTRAP_SKILL_ID}: it explains how 
  * manage (ADR-0035, Decision 5): what the person approves before the first write, the mode in the
  * state, what the run itself writes, and the cleanup at its end.
  *
- * @param {{ applyOptions: Partial<CliOptions>, previousState: CalaveraState, loadFormatter: () => Promise<import("./utils/project-formatter.js").ProjectFormatter> }} input
+ * @param {{ applyOptions: Partial<CliOptions>, previousState: CalaveraState, recordsRead: string[], loadFormatter: () => Promise<import("./utils/project-formatter.js").ProjectFormatter> }} input
  */
-async function projectFootprint({ applyOptions, previousState, loadFormatter }) {
+async function projectFootprint({ applyOptions, previousState, recordsRead, loadFormatter }) {
   const root = await realpath(process.cwd());
   /** @type {import("./footprint-cleanup.js").FootprintNote[]} */
   let elsewhere = [];
@@ -5083,6 +5087,13 @@ async function projectFootprint({ applyOptions, previousState, loadFormatter }) 
      */
     recordMode: async () => {
       if (modeRecorded) return;
+      // The cleanup reads the mode that this writes, so it would not see that the project is managed.
+      const arrived = await reasonRecordsArrived(root, recordsRead);
+      if (arrived !== undefined) {
+        throw new OverwriteStop(
+          `Calavera stopped before writing anything, because ${arrived}. Run ${applyOptions.approvalDryRun ?? "the dry run"} to see what an apply does now, and then apply.`,
+        );
+      }
       try {
         const text = await formatStateText(previousState, false, loadFormatter);
         await mkdir(dirname(STATE_FILE), { recursive: true });

@@ -2,9 +2,19 @@
 // run shows, and what the cleanup does with a list that one real run does not produce.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtempDisposable, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtempDisposable,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 
 import { planEject } from "../src/eject.js";
@@ -18,6 +28,7 @@ import {
   recordWrite,
   removeCalaveraFolder,
 } from "../src/footprint-cleanup.js";
+import { packageCopyHash } from "../src/package-copies.js";
 
 /** @typedef {import("../src/eject.js").EjectItem} EjectItem */
 
@@ -119,11 +130,11 @@ async function realPlan(root) {
   return plan;
 }
 
-/** @param {string} root @param {{ approved?: any[], cache?: boolean, list?: () => Promise<any> }} [input] */
-const cleanUp = (root, { approved = [], cache = false, list } = {}) =>
+/** @param {string} root @param {{ approved?: any[], cache?: boolean, packages?: Map<string, string>, list?: () => Promise<any> }} [input] */
+const cleanUp = (root, { approved = [], cache = false, packages = new Map(), list } = {}) =>
   cleanUpFootprint(root, {
     approved,
-    writes: { texts: new Map(), packages: new Map(), cache },
+    writes: { texts: new Map(), packages, cache },
     dryRunCommand: "the dry run",
     list: list ?? (() => realPlan(root)),
   });
@@ -286,5 +297,38 @@ test("a file that a command writes to .calavera/tmp/ during the cleanup does not
       removals.map(({ path, outcome }) => [path, outcome]),
       [[".calavera/tmp", "removed"]],
     );
+  });
+});
+
+test("a link that took the place of what the run wrote is kept, with what it leads to", async () => {
+  await inFolder(async (root) => {
+    const folder = ".calavera/packages/skill-x/1.0.0";
+    await writeFile(STATE, '{ "managed": false }\n');
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "package.json"), "{}\n");
+    const hash = await packageCopyHash(resolve(folder));
+    await mkdir("mine");
+    await rename(folder, "mine/package");
+    await mkdir("mine/cache");
+    // The type is for Windows, where a junction needs no permission.
+    await symlink(resolve("mine/package"), folder, "junction");
+    await symlink(resolve("mine/cache"), CACHE, "junction");
+    const { removals } = await cleanUp(root, { cache: true, packages: new Map([[folder, hash]]) });
+    const kept = removals.filter(({ outcome }) => outcome === "kept").map(({ path }) => path);
+    assert.deepEqual(kept.sort(), [CACHE, folder, STATE].sort());
+    for (const path of [CACHE, folder]) assert.ok((await lstat(path)).isSymbolicLink(), path);
+  });
+});
+
+test("a folder that took the place of an approved link at .calavera keeps its state", async () => {
+  await inFolder(async (root) => {
+    await writeFile(STATE, '{ "managed": false }\n');
+    const state = plannedRemovals((await realPlan(root))?.items ?? []);
+    const approved = [{ kind: "calavera-link", path: ".calavera", digest: "one" }, ...state];
+    const { removals } = await cleanUp(root, { approved });
+    assert.deepEqual(removals.map(({ path, outcome }) => [path, outcome]).sort(), [
+      [".calavera", "kept"],
+      [STATE, "kept"],
+    ]);
   });
 });
