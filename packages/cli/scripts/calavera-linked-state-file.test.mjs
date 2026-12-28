@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
+import { isPathBelow } from "../src/utils/fs.js";
 import { textHash } from "../src/utils/hash.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
 import { snapshotDirectory } from "./project-snapshot.mjs";
@@ -318,6 +319,7 @@ for (const [name, folder, link, place] of [
         await symlink(link, join(project, LINK));
         // Where the path leads when it is read as text.
         const asText = join(project, ".calavera", link);
+        assert.ok(isPathBelow(project, asText), "the test would write outside its own project");
         for (const path of [asText, ...(exists ? [join(project, place)] : [])]) {
           await writeFile(path, STALE_STATE);
         }
