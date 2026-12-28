@@ -3368,35 +3368,41 @@ test("a --new check names a project without Vite+ and a Plug'n'Play project that
 });
 
 test("the flow project records the Vite+ it installed and fails when it is not the run's (#1090)", async () => {
-  const check = cliExperienceChecks.find(({ id }) => id === "init-output");
-  assert.ok(check);
-  for (const [layout, recorded] of [
-    [(/** @type {string} */ project) => writeNodeModulesProject(project, "1.5.0"), "1.5.0"],
-    [(/** @type {string} */ project) => mkdir(project, { recursive: true }), "not installed"],
+  for (const [id, label, command] of [
+    ["init-output", "the project that is not managed", /pnpm create vite-plus vite:library/],
+    ["apply-dry-run-output", "the flow project", /calavera-bin .*--managed --new vite:library/],
   ]) {
-    const root = await mkdtemp(join(scratch, "flow-version-"));
-    await mkdir(join(root, "projects"));
-    /** @type {Record<string, string>} */
-    const recordedVersions = {};
-    const context = {
-      dirs: { projects: join(root, "projects") },
-      vitePlusVersion: "1.6.0",
-      versions: recordedVersions,
-      runOrThrow: async (
-        /** @type {string} */ _command,
-        /** @type {string[]} */ _args,
-        /** @type {{ cwd: string }} */ { cwd },
-      ) => {
-        await layout(join(cwd, "app"));
-      },
-    };
-    await assert.rejects(check.run(context), (error) => {
-      assert.ok(error instanceof CheckFailure);
-      assert.match(error.expected, /the flow project to install Vite\+ 1\.6\.0/);
-      assert.match(error.command, /pnpm create vite-plus vite:library/);
-      return true;
-    });
-    assert.equal(recordedVersions["Vite+ installed in the flow project"], recorded);
+    const check = cliExperienceChecks.find((candidate) => candidate.id === id);
+    assert.ok(check);
+    for (const [layout, recorded] of [
+      [(/** @type {string} */ project) => writeNodeModulesProject(project, "1.5.0"), "1.5.0"],
+      [(/** @type {string} */ project) => mkdir(project, { recursive: true }), "not installed"],
+    ]) {
+      const root = await mkdtemp(join(scratch, "flow-version-"));
+      await mkdir(join(root, "projects"));
+      /** @type {Record<string, string>} */
+      const recordedVersions = {};
+      const context = {
+        dirs: { projects: join(root, "projects") },
+        vitePlusVersion: "1.6.0",
+        versions: recordedVersions,
+        calavera: { bin: "calavera-bin" },
+        runOrThrow: async (
+          /** @type {string} */ _command,
+          /** @type {string[]} */ _args,
+          /** @type {{ cwd: string }} */ { cwd },
+        ) => {
+          await layout(join(cwd, "app"));
+        },
+      };
+      await assert.rejects(check.run(context), (error) => {
+        assert.ok(error instanceof CheckFailure);
+        assert.equal(error.expected, `${label} to install Vite+ 1.6.0`);
+        assert.match(error.command, command);
+        return true;
+      });
+      assert.equal(recordedVersions[`Vite+ installed in ${label}`], recorded);
+    }
   }
 });
 

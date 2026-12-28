@@ -1180,45 +1180,94 @@ async function takeJsonPlan(directory) {
 }
 
 /**
- * The project the item 2 and item 3 checks share: a Vite+ library scaffolded by Vite+ itself at the
- * run's Vite+ version, so these checks do not depend on the --new checks above.
+ * Scaffolds a Vite+ library into `<name>/app` with `command`, and checks its Vite+ version.
+ *
+ * @param {RehearsalContext} context
+ * @param {{ name: string, label: string, command: string, args: string[] }} scaffold
+ */
+async function scaffoldProject(context, { name, label, command, args }) {
+  const cwd = join(context.dirs.projects, name);
+  await mkdir(cwd, { recursive: true });
+  await context.runOrThrow(command, args, { cwd });
+  const project = join(cwd, "app");
+  await assertVitePlusVersion(
+    context,
+    project,
+    label,
+    `(cd ${cwd} && ${command} ${args.join(" ")})`,
+    `Vite+ installed in ${label}`,
+  );
+  // The scripts Vite+ scaffolded, so later checks can tell them from the ones Calavera adds.
+  const scaffoldScripts = Object.keys(
+    JSON.parse(await readFile(join(project, "package.json"), "utf8")).scripts ?? {},
+  );
+  return { project, scaffoldScripts };
+}
+
+/** What a bootstrap in the rehearsal answers, because no agent harness is there to connect. */
+const SKIP_MCP = ["--mcp-harness", "skip"];
+
+/**
+ * The project that most checks share. `--managed --new` creates it, because the checks after `apply`
+ * need the recipe and the records, which `apply` removes from any other project (ADR-0035).
  *
  * @param {RehearsalContext} context
  */
-function flowProject(context) {
-  return shared(context, "flow-project", async () => {
-    const cwd = join(context.dirs.projects, "flow");
-    await mkdir(cwd, { recursive: true });
-    await context.runOrThrow("pnpm", ["create", "vite-plus", ...SCAFFOLD_ARGS], { cwd });
-    const project = join(cwd, "app");
-    await assertVitePlusVersion(
-      context,
-      project,
-      "the flow project",
-      `(cd ${cwd} && pnpm create vite-plus ${SCAFFOLD_ARGS.join(" ")})`,
-      "Vite+ installed in the flow project",
-    );
-    return project;
+function flowInit(context) {
+  return shared(context, "flow-init", async () => {
+    const { bin } = context.calavera;
+    const args = [
+      "--yes",
+      ...SKIP_MCP,
+      "--package-manager",
+      "pnpm",
+      "--managed",
+      "--new",
+      ...SCAFFOLD_ARGS,
+    ];
+    const scaffold = { name: "flow", label: "the flow project", command: bin, args };
+    const created = await scaffoldProject(context, scaffold);
+    const state = await readFileIfPresent(join(created.project, ".calavera", "state.json"));
+    if (state === null || JSON.parse(state.toString("utf8")).managed !== true) {
+      throw new CheckFailure({
+        expected:
+          "--managed --new to record in .calavera/state.json that Calavera manages the project",
+        actual: state === null ? "no .calavera/state.json" : state.toString("utf8"),
+        command: `${bin} ${args.join(" ")}`,
+      });
+    }
+    return created;
+  });
+}
+
+/**
+ * The project that Calavera does not manage: a library that Vite+ itself scaffolded, so its checks do
+ * not depend on the --new checks above, and then the `--init` bootstrap.
+ *
+ * @param {RehearsalContext} context
+ */
+function plainInit(context) {
+  return shared(context, "plain-init", async () => {
+    const { project, scaffoldScripts } = await scaffoldProject(context, {
+      name: "plain",
+      label: "the project that is not managed",
+      command: "pnpm",
+      args: ["create", "vite-plus", ...SCAFFOLD_ARGS],
+    });
+    const before = await snapshotProject(project);
+    const result = await context.run(context.calavera.bin, ["--init", "--yes", ...SKIP_MCP], {
+      cwd: project,
+    });
+    return { project, before, after: await snapshotProject(project), result, scaffoldScripts };
   });
 }
 
 /** @param {RehearsalContext} context */
-function flowInit(context) {
-  return shared(context, "flow-init", async () => {
-    const project = await flowProject(context);
-    const before = await snapshotProject(project);
-    // The scripts Vite+ scaffolded, so the eject checks can tell them from the ones Calavera adds.
-    const scaffoldScripts = Object.keys(
-      JSON.parse(await readFile(join(project, "package.json"), "utf8")).scripts ?? {},
-    );
-    const result = await context.run(
-      context.calavera.bin,
-      ["--init", "--yes", "--mcp-harness", "skip"],
-      {
-        cwd: project,
-      },
-    );
-    return { project, before, after: await snapshotProject(project), result, scaffoldScripts };
+function plainRecipe(context) {
+  return shared(context, "plain-recipe", async () => {
+    const { project } = await plainInit(context);
+    await initRecipe(context, project, "default", FLOW_TOOLS, FLOW_AI_ARTIFACTS);
+    return project;
   });
 }
 
@@ -1412,7 +1461,7 @@ const flowChecks = [
     issues: ["#601", "#602"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
-      const { project, before, after, result } = await flowInit(context);
+      const { project, before, after, result } = await plainInit(context);
       assertExitZero(result);
       const written = Object.keys({ ...before, ...after })
         .filter((path) => before[path] !== after[path] && !path.endsWith("/"))
@@ -1420,7 +1469,7 @@ const flowChecks = [
       assertListing(result, written);
       // #602: apply --dry-run and apply wait for a recipe, so the pasted commands run once the
       // project has one. Without a recipe, they run in the project as --init left it.
-      const pasteFrom = await flowRecipe(context).catch(() => project);
+      const pasteFrom = await plainRecipe(context).catch(() => project);
       await assertNextStepsRun(context, pasteFrom, result.output, "init");
     },
   },
@@ -1894,6 +1943,95 @@ async function ejectPlan(context) {
   return parseJson(json);
 }
 
+/**
+ * Asserts that `vp check` and every script Calavera added exit with code 0.
+ *
+ * @param {RehearsalContext} context
+ * @param {string} project
+ * @param {string[]} scaffoldScripts The scripts that Vite+ wrote.
+ * @param {string} when What ran before, as the failure names it.
+ */
+async function assertToolchainRuns(context, project, scaffoldScripts, when) {
+  const scripts = Object.keys(
+    JSON.parse(await readFile(join(project, "package.json"), "utf8")).scripts ?? {},
+  ).filter((name) => !scaffoldScripts.includes(name));
+  for (const args of [["exec", "vp", "check"], ...scripts.map((name) => ["run", name])]) {
+    const result = await context.run("pnpm", args, { cwd: project, timeout: 5 * 60_000 });
+    if (result.exitCode !== 0) {
+      throw new CheckFailure({
+        expected: `pnpm ${args.join(" ")} to exit 0 ${when}`,
+        actual: `${describeExit(result)}\n${tail(result.output)}`,
+        command: result.display,
+      });
+    }
+  }
+}
+
+/**
+ * Asserts that the Cleanup group of `result` names each removal.
+ *
+ * @param {CommandResult} result
+ * @param {{ path: string }[]} removals
+ */
+function assertCleanup(result, removals) {
+  const violations = cleanupViolations(result.output, removals);
+  if (violations.length > 0) {
+    throw new CheckFailure({
+      expected: "the Cleanup group to name each of Calavera's own files that apply removes",
+      actual: `${violations.join("\n")}\n\nOutput:\n${tail(result.output)}`,
+      command: result.display,
+    });
+  }
+}
+
+/**
+ * ADR-0035: in a project that Calavera does not manage, `apply` installs the tooling and removes
+ * everything of Calavera's own. No `--yes`, because the dry run listed what goes.
+ */
+const plainChecks = [
+  {
+    id: "not-managed-apply",
+    name: "In a project Calavera does not manage, apply removes what its dry run listed, leaves nothing of Calavera's own, and vp check and every script it added exit 0",
+    issues: ["#1604"],
+    /** @param {RehearsalContext} context */
+    run: async (context) => {
+      const project = await plainRecipe(context);
+      const { scaffoldScripts } = await plainInit(context);
+      const { bin } = context.calavera;
+      const json = await context.run(bin, ["apply", "--dry-run", "--json"], { cwd: project });
+      assertExitZero(json);
+      const report = parseJson(json);
+      const removals = report.removals ?? [];
+      if (report.managed !== false || removals.length === 0) {
+        throw new CheckFailure({
+          expected: "the dry run to report managed: false and what apply removes",
+          actual: `managed is ${report.managed}, with ${removals.length} removals`,
+          command: json.display,
+        });
+      }
+      const dryRun = await context.run(bin, ["apply", "--dry-run"], { cwd: project });
+      assertExitZero(dryRun);
+      assertListing(dryRun, namedItems(report), report.vitePlus?.lines);
+      assertCleanup(dryRun, removals);
+
+      const apply = await context.run(bin, ["apply"], { cwd: project });
+      assertExitZero(apply);
+      assertListing(apply, namedItems(report));
+      assertCleanup(apply, removals);
+      const left = await remainingFootprint(context, project);
+      if (left.length > 0) {
+        throw new CheckFailure({
+          expected: "nothing of Calavera's own after apply",
+          actual: `still in the project:\n${left.join("\n")}`,
+          command: apply.display,
+        });
+      }
+      await assertNextStepsRun(context, project, apply.output, "not-managed-apply");
+      await assertToolchainRuns(context, project, scaffoldScripts, "after a not-managed apply");
+    },
+  },
+];
+
 const ejectChecks = [
   {
     id: "eject-dry-run-output",
@@ -1965,19 +2103,7 @@ const ejectChecks = [
       const { project, yes } = await flowEject(context);
       assertExitZero(yes);
       const { scaffoldScripts } = await flowInit(context);
-      const scripts = Object.keys(
-        JSON.parse(await readFile(join(project, "package.json"), "utf8")).scripts ?? {},
-      ).filter((name) => !scaffoldScripts.includes(name));
-      for (const args of [["exec", "vp", "check"], ...scripts.map((name) => ["run", name])]) {
-        const result = await context.run("pnpm", args, { cwd: project, timeout: 5 * 60_000 });
-        if (result.exitCode !== 0) {
-          throw new CheckFailure({
-            expected: `pnpm ${args.join(" ")} to exit 0 after eject --yes`,
-            actual: `${describeExit(result)}\n${tail(result.output)}`,
-            command: result.display,
-          });
-        }
-      }
+      await assertToolchainRuns(context, project, scaffoldScripts, "after eject --yes");
     },
   },
   {
@@ -2093,6 +2219,14 @@ function appApply(context) {
       const installed = await installedVitePlus(context, project);
       context.versions[label] = installed.version ?? "not installed";
     }
+    // The commit check covers the recipe and the package copies, which stay only in a project that
+    // Calavera manages. `--managed --new` cannot create a copy of the fixture, so the check records the
+    // mode as that command does.
+    await mkdir(join(project, ".calavera"));
+    await writeFile(
+      join(project, ".calavera", "state.json"),
+      `${JSON.stringify({ version: 1, managed: true }, null, 2)}\n`,
+    );
     // The commit `vp create` suggests, so apply starts from a clean tree.
     await commitThroughHook(context, project, "chore: initial commit", "app-initial-trace2.json");
     const before = await snapshotProject(project);
@@ -2219,6 +2353,7 @@ const appChecks = [
 export const cliExperienceChecks = [
   ...launchers.map(newProjectCheck),
   ...flowChecks,
+  ...plainChecks,
   ...commitChecks,
   ...appChecks,
   versionNoticeCheck,
