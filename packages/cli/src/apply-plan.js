@@ -1,9 +1,10 @@
 // @ts-check
 // ADR-0024 (#613) and ADR-0031 (#1600): when the recipe selects an artifact, or `--force` would
-// replace something of the person's, a dry run of `apply` or `update`, and the MCP tool
-// `dry_run_apply`, write the apply plan in `.calavera/tmp/`, a folder that ignores itself
-// (ADR-0030, Decision 9), and the apply that follows reads it,
-// installs exactly the versions it records, replaces only the items it lists, and deletes it after its artifact transaction commits.
+// replace something of the person's, or the run would remove Calavera's footprint (ADR-0035, #1604),
+// a dry run of `apply` or `update`, and the MCP tool `dry_run_apply`, write the apply plan in
+// `.calavera/tmp/`, a folder that ignores itself (ADR-0030, Decision 9), and the apply that follows
+// reads it, installs exactly the versions it records, replaces and removes only the items it lists,
+// and deletes it after its artifact transaction commits.
 // This module owns the file: its contents, how it is written, read, checked, and removed.
 import { randomBytes } from "node:crypto";
 import { lstat, readFile, readdir, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
@@ -33,16 +34,48 @@ export const APPLY_PLAN_PATH = `${TRANSIENT_ROOT}/${PLAN_NAME}`;
 /**
  * The plan's schema version. Version 2 added `packageCopies` (ADR-0029, Decision 6), so a plan an
  * earlier release wrote, which does not record the copies, is refused with the remedy to run the
- * dry run again. Version 3 added `force` and `overwrites` (ADR-0031, Decision 5).
+ * dry run again. Version 3 added `force` and `overwrites` (ADR-0031, Decision 5). Version 4 added
+ * `managed` and `removals` (ADR-0035, Decision 6).
  */
-export const APPLY_PLAN_SCHEMA_VERSION = 3;
+export const APPLY_PLAN_SCHEMA_VERSION = 4;
+
+/**
+ * The kinds of footprint items a plan can list in `removals` (ADR-0035, Decision 6): every kind of
+ * `eject`'s list except the plan itself and the transaction lock, which change between a dry run and
+ * its apply without the person.
+ *
+ * @type {readonly import("./eject.js").EjectItemKind[]}
+ */
+export const REMOVAL_KINDS = Object.freeze([
+  "state",
+  "state-leftover",
+  "calavera-link",
+  "lock",
+  "recipe",
+  "cache",
+  "transient",
+  "package-folder",
+  "empty-folder",
+  "base-skill",
+  "gitignore",
+  "hook-script",
+  "guidance-file",
+  "guidance-section",
+  "calavera-guidance",
+  "fallback-guidance",
+  "mcp-notes",
+  "mcp-entry",
+  "coderabbit-config",
+]);
 
 /**
  * @typedef {{ id: string, version: string, tag: string, integrity: string }} PlannedArtifact
  * @typedef {{ id: string, version: string, hash: string }} PlannedPackageCopy The hash of a whole
  *   artifact package copy the dry run computed, which apply must write exactly (ADR-0029,
  *   Decision 6).
- * @typedef {{ schemaVersion: 3, recipeHash: string, lockHash: string | null, force: boolean, overwrites: import("./overwrites.js").PlannedOverwrite[], artifacts: PlannedArtifact[], packageCopies: PlannedPackageCopy[] }} ApplyPlan
+ * @typedef {{ kind: import("./eject.js").EjectItemKind, path: string, digest: string }} PlannedRemoval
+ *   A footprint item that was in the project before a not-managed run, which the run removes at its end.
+ * @typedef {{ schemaVersion: 4, recipeHash: string, lockHash: string | null, managed: boolean, force: boolean, overwrites: import("./overwrites.js").PlannedOverwrite[], removals: PlannedRemoval[], artifacts: PlannedArtifact[], packageCopies: PlannedPackageCopy[] }} ApplyPlan
  * @typedef {{ kind: "missing" } | { kind: "file", bytes: Buffer } | { kind: "link", target: string } | { kind: "other" }} PlanOnDisk
  *   What apply found at the plan's path, kept so it deletes only what it read (Decision 4).
  * @typedef {import("./utils/cleanup.js").TemporaryFolderLeftover} Leftover
@@ -314,32 +347,51 @@ export async function readPlanOnDisk() {
 }
 
 /**
- * Whether the plan apply or a dry run found was written by a dry run with `--force`. A plan this
- * release cannot read was not.
+ * The plan apply or a dry run found, unchecked, or undefined when this release cannot read it.
  *
  * @param {PlanOnDisk} onDisk
+ * @returns {Record<string, unknown> | undefined}
  */
-export function isForcePlan(onDisk) {
-  if (onDisk.kind !== "file") return false;
+function readablePlan(onDisk) {
+  if (onDisk.kind !== "file") return undefined;
   try {
     const plan = JSON.parse(onDisk.bytes.toString("utf8"));
-    return plan?.schemaVersion === APPLY_PLAN_SCHEMA_VERSION && plan.force === true;
+    return plan?.schemaVersion === APPLY_PLAN_SCHEMA_VERSION ? plan : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
 /**
+ * Whether the plan was written by a dry run with `--force`.
+ *
+ * @param {PlanOnDisk} onDisk
+ */
+export function isForcePlan(onDisk) {
+  return readablePlan(onDisk)?.force === true;
+}
+
+/**
+ * Whether the plan was written by the dry run of a project that Calavera does not manage.
+ *
+ * @param {PlanOnDisk} onDisk
+ */
+export function isNotManagedPlan(onDisk) {
+  return readablePlan(onDisk)?.managed === false;
+}
+
+/**
  * Checks the plan apply read against the run, the recipe, and the lock it applies, in the order
- * ADR-0024, Decision 3, and ADR-0031, Decision 6, fix, so a changed recipe or lock is reported as such and never as a damaged plan,
- * and returns the artifacts to install at the planned versions, with the package copies the dry
- * run computed (ADR-0029, Decision 6) and the items it said `--force` would replace. Each check that fails throws an
+ * ADR-0024, Decision 3, ADR-0031, Decision 6, and ADR-0035, Decision 6, fix, so a changed recipe or
+ * lock is reported as such and never as a damaged plan, and returns the artifacts to install at the
+ * planned versions, with the package copies the dry run computed (ADR-0029, Decision 6), the items
+ * it said `--force` would replace, and those a not-managed run would remove. Each check that fails throws an
  * error that names the file, the possible causes, and `dryRunCommand`, the dry run to run again.
  * A missing plan returns undefined: apply then resolves each tag, as before the plan existed.
  *
  * @param {PlanOnDisk} onDisk
- * @param {{ recipeHash: string, lockHash: string | null, unlockedIds: string[], dryRunCommand: string, force: boolean, commands: import("./overwrites.js").OverwriteCommands }} expected
- * @returns {{ artifacts: (PlannedArtifact & { package: string })[], packageCopies: PlannedPackageCopy[], overwrites: import("./overwrites.js").PlannedOverwrite[] } | undefined}
+ * @param {{ recipeHash: string, lockHash: string | null, unlockedIds: string[], dryRunCommand: string, managed: boolean, force: boolean, commands: import("./overwrites.js").OverwriteCommands }} expected
+ * @returns {{ artifacts: (PlannedArtifact & { package: string })[], packageCopies: PlannedPackageCopy[], overwrites: import("./overwrites.js").PlannedOverwrite[], removals: PlannedRemoval[] } | undefined}
  */
 export function plannedArtifacts(onDisk, expected) {
   if (onDisk.kind === "missing") return undefined;
@@ -381,6 +433,11 @@ export function plannedArtifacts(onDisk, expected) {
   if (!isPlanShape(plan)) {
     throw unusable("does not have the fields a plan holds");
   }
+  if (plan.managed !== expected.managed) {
+    throw new Error(
+      `${APPLY_PLAN_PATH} was written when Calavera ${plan.managed ? "managed this project, and it does not manage it now, so the plan does not show what apply would remove" : "did not manage this project, and it manages it now, so apply would keep the files the plan lists as removed"}. Calavera stopped before writing anything. ${remedy}`,
+    );
+  }
   if (plan.force !== expected.force) {
     const { forceDryRun, plainDryRun, forceApply, plainApply } = expected.commands;
     throw new Error(
@@ -412,6 +469,7 @@ export function plannedArtifacts(onDisk, expected) {
     })),
     packageCopies: plan.packageCopies,
     overwrites: plan.overwrites,
+    removals: plan.removals,
   };
 }
 
@@ -437,6 +495,17 @@ function isPlanShape(plan) {
         (item.kind === "package-script"
           ? typeof item.script === "string"
           : item.script === undefined),
+    ) &&
+    typeof plan.managed === "boolean" &&
+    Array.isArray(plan.removals) &&
+    (!plan.managed || plan.removals.length === 0) &&
+    plan.removals.every(
+      (/** @type {any} */ item) =>
+        item !== null &&
+        typeof item === "object" &&
+        REMOVAL_KINDS.includes(item.kind) &&
+        text(item.path) &&
+        text(item.digest),
     ) &&
     Array.isArray(plan.artifacts) &&
     plan.artifacts.every(

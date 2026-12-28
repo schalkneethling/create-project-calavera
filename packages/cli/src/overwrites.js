@@ -60,8 +60,8 @@ export const DEFAULT_OVERWRITE_COMMANDS = {
 };
 
 /**
- * A stop about something apply would overwrite. It names its own remedy, so code that wraps it
- * adds none.
+ * A stop about something apply would overwrite or remove, or about the mode it records first
+ * (ADR-0035). It names its own remedy, so code that wraps it adds none.
  */
 export class OverwriteStop extends Error {}
 
@@ -71,7 +71,7 @@ export class OverwriteStop extends Error {}
  */
 export class OverwriteRefusal extends OverwriteStop {}
 
-/** The person answered no, or cancelled, when apply asked whether to replace the listed items. */
+/** The person answered no, or cancelled, when apply asked about the listed items. */
 export class OverwritesDeclined extends Error {}
 
 /**
@@ -275,6 +275,25 @@ export function scriptOverwrite({ script, value, calaveraValue }) {
   };
 }
 
+/** @typedef {import("./apply-plan.js").PlannedRemoval} PlannedRemoval */
+
+/**
+ * @param {Overwrite | PlannedRemoval} item
+ * @returns {item is Overwrite}
+ */
+const isOverwrite = (item) => OVERWRITE_KINDS.includes(item.kind);
+
+/**
+ * What apply would do to `items`, for a stop that names them.
+ *
+ * @param {{ kind: string }[]} items
+ */
+function lossVerb(items) {
+  const overwrites = items.filter(({ kind }) => OVERWRITE_KINDS.includes(kind)).length;
+  if (overwrites === items.length) return "replace";
+  return overwrites === 0 ? "remove" : "replace or remove";
+}
+
 /** @param {{ kind: string, path: string, script?: string }} overwrite */
 const keyOf = ({ kind, path, script }) => JSON.stringify([kind, path, script ?? null]);
 
@@ -428,7 +447,9 @@ export function overwriteRefusal(refusal, commands) {
  */
 
 /**
- * Holds what the person approved, and stops apply before it replaces anything else.
+ * Holds what the person approved, and stops apply before it replaces anything else. Apply asks once
+ * for both lists: what it would replace, and what a not-managed run would remove at its end
+ * (ADR-0035, Decision 6).
  *
  * `settle` runs with the complete list before apply writes anything. With an approval, from the
  * plan or from `init`, the list must match it exactly. Without one, `--yes` approves the list, a
@@ -436,30 +457,40 @@ export function overwriteRefusal(refusal, commands) {
  * it is then.
  *
  * @param {object} input
- * @param {PlannedOverwrite[] | undefined} input.approved
+ * @param {(PlannedOverwrite | PlannedRemoval)[] | undefined} input.approved
  * @param {OverwriteCommands} input.commands
+ * @param {boolean} input.force Which of the commands a stop names.
  * @param {boolean} input.assumeYes
  * @param {boolean} input.needsDryRun Whether only a dry run can approve, as in MCP, where
  *   `assumeYes` does not come from the person.
  * @param {((overwrites: Overwrite[]) => Promise<boolean>) | undefined} input.ask
  * @param {() => string[]} input.written What this run has written so far, for a stop part way.
  */
-export function createOverwriteGate({ approved, commands, assumeYes, needsDryRun, ask, written }) {
+export function createOverwriteGate({
+  approved,
+  commands,
+  force,
+  assumeYes,
+  needsDryRun,
+  ask,
+  written,
+}) {
   let shownBy = "the dry run";
-  /** @type {Map<string, PlannedOverwrite> | undefined} */
+  /** @type {Map<string, PlannedOverwrite | PlannedRemoval> | undefined} */
   let allowed = approved && new Map(approved.map((item) => [keyOf(item), item]));
-  const again = () => `Run ${commands.forceDryRun} again, and review what it lists.`;
+  const dryRun = force ? commands.forceDryRun : commands.plainDryRun;
+  const again = () => `Run ${dryRun} again, and review what it lists.`;
 
-  /** @param {Overwrite[]} overwrites */
-  const compare = (overwrites) => {
-    const items = /** @type {Map<string, PlannedOverwrite>} */ (allowed);
-    const now = new Map(overwrites.map((item) => [keyOf(item), item]));
-    const unlisted = overwrites.filter((item) => !items.has(keyOf(item)));
+  /** @param {(Overwrite | PlannedRemoval)[]} found */
+  const compare = (found) => {
+    const items = /** @type {Map<string, PlannedOverwrite | PlannedRemoval>} */ (allowed);
+    const now = new Map(found.map((item) => [keyOf(item), item]));
+    const unlisted = found.filter((item) => !items.has(keyOf(item)));
     const changed = [...items].filter(([key, item]) => now.get(key)?.digest !== item.digest);
     if (unlisted.length === 0 && changed.length === 0) return;
     throw new OverwriteStop(
       [
-        `Calavera stopped before writing anything, because what it would replace is not what ${shownBy} showed.`,
+        `Calavera stopped before writing anything, because what it would ${lossVerb([...found, ...items.values()])} is not what ${shownBy} showed.`,
         ...(unlisted.length > 0 ? [`Not in that list: ${unlisted.map(nameOf).join(", ")}.`] : []),
         ...(changed.length > 0
           ? [`Changed or gone since then: ${changed.map(([, item]) => nameOf(item)).join(", ")}.`]
@@ -483,36 +514,37 @@ export function createOverwriteGate({ approved, commands, assumeYes, needsDryRun
 
   return {
     /**
-     * @param {() => Promise<Overwrite[]>} list Reads every item as it is now.
+     * @param {() => Promise<(Overwrite | PlannedRemoval)[]>} list Reads every item as it is now.
      */
     async settle(list) {
-      const overwrites = await list();
+      const found = await list();
       if (allowed !== undefined) {
-        compare(overwrites);
+        compare(found);
         return;
       }
-      const names = overwrites.map(nameOf).join(", ");
-      if (overwrites.length > 0 && needsDryRun) {
+      const names = found.map(nameOf).join(", ");
+      const verb = lossVerb(found);
+      if (found.length > 0 && needsDryRun) {
         throw new OverwriteStop(
-          `Calavera stopped before writing anything, because no dry run showed what it would replace: ${names}. Call ${commands.forceDryRun}, show the user what it lists, and apply only after they agree to lose each item.`,
+          `Calavera stopped before writing anything, because no dry run showed what it would ${verb}: ${names}. Call ${dryRun}, show the user what it lists, and apply only after they agree to lose each item.`,
         );
       }
-      if (overwrites.length > 0 && !assumeYes) {
+      if (found.length > 0 && !assumeYes) {
         if (ask === undefined) {
           throw new OverwriteStop(
-            `Calavera stopped before writing anything, because this run cannot ask whether to replace: ${names}. Run ${commands.forceDryRun}, review what it lists, and then run ${commands.forceApply}, or add --yes to replace them without a review.`,
+            `Calavera stopped before writing anything, because this run cannot ask whether to ${verb}: ${names}. Run ${dryRun}, review what it lists, and then run ${force ? commands.forceApply : commands.plainApply}, or add --yes to ${verb} them without a review.`,
           );
         }
-        if (!(await ask(overwrites))) {
+        if (!(await ask(found.filter(isOverwrite)))) {
           throw new OverwritesDeclined(
-            "You chose not to replace your versions, so Calavera stopped before writing anything. Nothing was changed.",
+            `You chose not to ${verb} ${verb === "replace" ? "your versions" : "the listed items"}, so Calavera stopped before writing anything. Nothing was changed.`,
           );
         }
       }
       shownBy = "apply";
-      allowed = new Map(overwrites.map((item) => [keyOf(item), item]));
+      allowed = new Map(found.map((item) => [keyOf(item), item]));
       // The person may have edited an item while the question waited.
-      if (overwrites.length > 0 && ask !== undefined) compare(await list());
+      if (found.length > 0 && ask !== undefined) compare(await list());
     },
 
     /**

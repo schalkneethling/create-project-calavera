@@ -102,7 +102,8 @@ export function sha256Integrity(bytes) {
  * The plan a dry run of `recipe` writes (ADR-0024, Decision 1): the hash of the filled-in recipe,
  * the digest of the lock's bytes, or null without a lock, each unlocked artifact the dry run
  * would install, the hash of each package copy it would write (ADR-0029, Decision 6), and, for a dry
- * run with `--force`, each item it would replace (ADR-0031, Decision 5).
+ * run with `--force`, each item it would replace (ADR-0031, Decision 5). Every command manages the
+ * project it applies to, so the plan removes nothing (ADR-0035, Decision 6).
  *
  * @param {{ recipe: unknown, lock?: string | Buffer | null, artifacts?: { id: string, version: string, tag: string, integrity: string }[], packageCopies?: { id: string, version: string, hash: string }[], force?: boolean, overwrites?: { kind: string, path: string, script?: string, digest: string }[] }} plan
  */
@@ -115,11 +116,13 @@ export function expectedApplyPlan({
   overwrites = [],
 }) {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     recipeHash: sha256Integrity(canonicalJSON(recipe)),
     lockHash: lock === null ? null : sha256Integrity(lock),
+    managed: true,
     force,
     overwrites,
+    removals: [],
     artifacts: artifacts.map(({ id, version, tag, integrity }) => ({
       id,
       version,

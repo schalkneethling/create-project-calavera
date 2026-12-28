@@ -120,10 +120,11 @@ function nextCodeRabbitFilterRecord(previous, held, addedNow) {
  * The change the skill filters need in `.coderabbit.yaml`: unchanged when the file already holds
  * every one of them, apart from those Calavera added earlier and the project removed (#1408).
  * `record` is the record of added filters the state keeps after this run, and `leftOutFilters` the
- * removed filters this run names, those the previous record did not list as removed yet.
+ * removed filters this run names, those the previous record did not list as removed yet. `original` is
+ * the text that the filters were merged into.
  *
  * @param {CodeRabbitFilterRecord} previousRecord
- * @returns {Promise<({ contents: string, type: "write" | "update" } | { type: "unchanged" }) & { record: CodeRabbitFilterRecord, leftOutFilters: string[] }>}
+ * @returns {Promise<({ contents: string, original?: string, type: "write" | "update" } | { type: "unchanged" }) & { record: CodeRabbitFilterRecord, leftOutFilters: string[] }>}
  */
 async function planCodeRabbitSkillConfig(previousRecord) {
   if (!(await fileExists(CODE_RABBIT_CONFIG_PATH))) {
@@ -283,7 +284,7 @@ async function planCodeRabbitSkillConfig(previousRecord) {
   }
   const lineEndings = current.includes("\r\n") ? written.replaceAll("\n", "\r\n") : written;
   const contents = current.startsWith("\uFEFF") ? `\uFEFF${lineEndings}` : lineEndings;
-  return { contents, type: "update", record, leftOutFilters };
+  return { contents, original: current, type: "update", record, leftOutFilters };
 }
 
 /**
@@ -455,6 +456,19 @@ export const BASE_SKILL_PATH = `${AI_OUTPUT_FOLDERS.skill}/calavera`;
  */
 export function recipeSelectsBootstrapSkill(recipe) {
   return normalizeAiItems(recipe.ai).some(({ catalogId }) => catalogId === BOOTSTRAP_SKILL_ID);
+}
+
+/**
+ * The recipe without the base skill, or the same object when it does not select it.
+ *
+ * @template {{ ai?: unknown }} Recipe
+ * @param {Recipe} recipe A validated recipe.
+ * @returns {Recipe}
+ */
+export function withoutBaseSkill(recipe) {
+  if (!Array.isArray(recipe.ai) || !recipeSelectsBootstrapSkill(recipe)) return recipe;
+  const ids = normalizeAiItems(recipe.ai).map(({ catalogId }) => catalogId);
+  return { ...recipe, ai: recipe.ai.filter((_item, index) => ids[index] !== BOOTSTRAP_SKILL_ID) };
 }
 
 /**
@@ -798,7 +812,7 @@ async function aiOverwrite(artifact, path, reason, replacesLink) {
  *   agent bootstrap does (review of #1432). `overwrites` decides what happens to an output that
  *   differs from its package and its record, which is refused without it (ADR-0031).
  * @param {CalaveraState} previousState
- * @returns {Promise<{ artifacts: AiArtifactState[], changes: AiChange[], pointers: string[], codeRabbitFilters: CodeRabbitFilterRecord | undefined }>}
+ * @returns {Promise<{ artifacts: AiArtifactState[], changes: AiChange[], pointers: string[], codeRabbitFilters: CodeRabbitFilterRecord | undefined, codeRabbitWrite: { text: string, original?: string } | undefined }>}
  *   `codeRabbitFilters` is the record of the filters Calavera added to `.coderabbit.yaml` after
  *   this run, for the state, and undefined when the run plans no `.coderabbit.yaml` (#1408).
  */
@@ -962,5 +976,9 @@ export async function buildAiApplyResult(recipe, options, previousState, sourceP
     changes,
     pointers: [...pointerSet],
     codeRabbitFilters: codeRabbitPlan?.record,
+    codeRabbitWrite:
+      codeRabbitPlan === undefined || codeRabbitPlan.type === "unchanged"
+        ? undefined
+        : { text: codeRabbitPlan.contents, original: codeRabbitPlan.original },
   };
 }

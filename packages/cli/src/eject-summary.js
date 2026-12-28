@@ -118,7 +118,7 @@ function pushFolder(lines, folder, named) {
 /**
  * What an item's check found, in words.
  *
- * @param {EjectResultItem} item
+ * @param {Pick<EjectResultItem, "kind" | "edits">} item
  */
 function editsLabel({ kind, edits }) {
   if (edits === "cannot-detect") return "edits cannot be detected";
@@ -130,17 +130,18 @@ function editsLabel({ kind, edits }) {
 }
 
 /**
- * @param {EjectResultItem} item
- * @param {string[]} reports What `eject` reports about the same path, such as a hand-merged marker
+ * @param {Omit<import("./eject.js").EjectItem, "seen"> & { outcome: string }} item
+ * @param {string[]} [reports] What `eject` reports about the same path, such as a hand-merged marker
  *   in the `AGENTS.md` whose section it removes, printed with the item's own reason.
+ * @param {string} [command] The command that removes the item.
  * @returns {SummaryLine[]}
  */
-function ownItemLines(item, reports) {
+export function ownItemLines(item, reports = [], command = "eject") {
   /** @type {SummaryLine[]} */
   const lines = [info(`${ITEM}${item.path} (${editsLabel(item)})`)];
   if (item.action === "edit") {
     lines.push(
-      info(`${DETAIL}eject removes only Calavera's text from this file and keeps the file.`),
+      info(`${DETAIL}${command} removes only Calavera's text from this file and keeps the file.`),
     );
   }
   if (item.reason) lines.push(info(`${DETAIL}${withoutOwnPath(item.reason, item.path)}`));

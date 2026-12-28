@@ -16,6 +16,7 @@ import {
   aiArtifactOutputPaths,
   leftOutFiltersSentence,
   resolveAiArtifacts,
+  withoutBaseSkill,
 } from "./ai/artifacts.js";
 import {
   ARTIFACT_CACHE_BLOCK,
@@ -24,6 +25,8 @@ import {
   ARTIFACT_CACHE_REASON,
   rolledBackTransactionClause,
 } from "./artifact-lifecycle.js";
+import { ownItemLines } from "./eject-summary.js";
+import { isUnfinished } from "./footprint-cleanup.js";
 import { GITIGNORE_PATH } from "./ignore-lines.js";
 import { resolveRecipeIntegrations } from "./recipe.js";
 import { integrationDependencies } from "./stryker-options.js";
@@ -83,18 +86,46 @@ export const APPLY_DRY_RUN_HEADLINE = "Calavera apply dry run complete. No files
  *
  * @param {ApplyResult} result
  */
-function dryRunHeadline({ planPath, removedPlanPath, overwrites, recipe }) {
+function dryRunHeadline(result) {
+  const { planPath, removedPlanPath, overwrites, removals = [] } = result;
   const shown = (/** @type {string} */ path) => relative(process.cwd(), path);
   if (planPath !== undefined) {
     const uses = [
-      ...(resolveAiArtifacts(recipe).length > 0 ? ["install the artifact versions shown"] : []),
+      ...(resolveAiArtifacts(installedRecipe(result)).length > 0
+        ? ["install the artifact versions shown"]
+        : []),
       ...(overwrites.length > 0 ? ["replace only the items under Overwrites"] : []),
+      ...(removals.length > 0 ? ["remove only the items under Cleanup"] : []),
     ].join(" and to ");
     return `Calavera apply dry run complete. Calavera wrote only ${shown(planPath)}, which the next apply uses to ${uses}, and ${TRANSIENT_ROOT}/${IGNORE_NAME}, which keeps that folder out of Git.`;
   }
   return removedPlanPath === undefined
     ? APPLY_DRY_RUN_HEADLINE
     : `Calavera apply dry run complete. Calavera deleted ${shown(removedPlanPath)}, the plan an earlier dry run wrote, and changed no other file.`;
+}
+
+/**
+ * The recipe with the artifacts that apply installed. The result holds the whole recipe, because that
+ * is what the person passes to the next apply.
+ *
+ * @param {ApplyResult} result
+ */
+const installedRecipe = ({ recipe, managed }) =>
+  managed === false ? withoutBaseSkill(recipe) : recipe;
+
+/**
+ * The headline of a completed apply. An unfinished cleanup is not a failed install (ADR-0035,
+ * Decision 5), so it says both.
+ *
+ * @param {ApplyResult} result
+ * @returns {SummaryLine}
+ */
+function completedHeadline({ removals = [] }) {
+  return isUnfinished(removals)
+    ? warn(
+        "Calavera applied the recipe, and the tooling is in place, but the cleanup is not finished. What stayed is under Cleanup, with the reason.",
+      )
+    : { level: "success", text: "Calavera apply complete." };
 }
 
 /**
@@ -107,9 +138,7 @@ function dryRunHeadline({ planPath, removedPlanPath, overwrites, recipe }) {
  */
 export function applySummaryLines(result, options = {}) {
   return [
-    result.dryRun
-      ? info(dryRunHeadline(result))
-      : { level: "success", text: "Calavera apply complete." },
+    result.dryRun ? info(dryRunHeadline(result)) : completedHeadline(result),
     ...applySummaryBody(result, options),
   ];
 }
@@ -139,7 +168,8 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
     result.changes.length > 0 &&
     result.changes.every(({ type }) => type === "unchanged") &&
     result.autoInstalledArtifacts.length === 0 &&
-    result.packageCopies.length === 0
+    result.packageCopies.length === 0 &&
+    (result.removals ?? []).length === 0
   ) {
     lines.push(info("Nothing to change: the project already matches this recipe."));
   }
@@ -155,6 +185,7 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
   pushGroup(lines, "Files", files.lines);
   pushGroup(lines, "Scripts", scriptLines(result));
   pushGroup(lines, "Artifacts", artifactLines(result));
+  pushGroup(lines, "Cleanup", cleanupLines(result));
   pushGroup(lines, "Notes", [
     ...result.pointers.map((pointer) => info(`${ITEM}${summaryPointer(pointer, files.listed)}`)),
     ...result.inputWarnings.map((warning) => warn(`${ITEM}${warning}`)),
@@ -172,8 +203,56 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
       warn(`${ITEM}${temporaryFolderLeftoverLine(leftover)}`),
     ),
   ]);
+  // Last, because after the cleanup nothing in the project names the packages.
+  if (result.managed === false && result.laterInstallCommand !== undefined) {
+    pushGroup(lines, "Next", [
+      info(`${ITEM}Install the development dependencies with: ${result.laterInstallCommand}`),
+    ]);
+  }
 
   return lines;
+}
+
+/**
+ * Calavera's own files that a run in a project it does not manage removes at its end (ADR-0035).
+ *
+ * @param {ApplyResult} result
+ * @returns {SummaryLine[]}
+ */
+function cleanupLines({ dryRun, managed, removals = [], footprintNotes = [] }) {
+  if (managed !== false) return [];
+  // A cleanup that kept everything can have found that Calavera manages the project by now.
+  const keptAll =
+    !dryRun && removals.length > 0 && removals.every(({ outcome }) => outcome !== "removed");
+  return [
+    keptAll
+      ? warn(`${ITEM}apply kept its own files, for the reasons below.`)
+      : info(
+          `${ITEM}Calavera does not manage this project, so apply ${tense(dryRun, "removes its own files at its end, those it writes in this run included", "removed its own files")}.`,
+        ),
+    ...removalLines(removals),
+    ...footprintNotes.map(({ path, reason }) => info(`${ITEM}Left for you: ${path}. ${reason}`)),
+  ];
+}
+
+/**
+ * One entry for each removal: the item as `eject` shows it before the person approves it, and once the
+ * run is done its path, with the reason when it stayed.
+ *
+ * @param {NonNullable<ApplyResult["removals"]>} removals
+ * @returns {SummaryLine[]}
+ */
+export function removalLines(removals) {
+  const removed = removals.filter(({ outcome }) => outcome === "removed").map(({ path }) => path);
+  return [
+    ...removals.flatMap((item) => {
+      if (item.outcome === "removed") return [];
+      if ("action" in item && item.outcome === "planned") return ownItemLines(item, [], "apply");
+      const stays = item.outcome === "failed" ? "Could not remove" : "Kept";
+      return [warn(`${ITEM}${stays} ${item.path}: ${item.reason}`)];
+    }),
+    ...(removed.length > 0 ? [info(`${ITEM}Removed ${removed.join(", ")}`)] : []),
+  ];
 }
 
 /** @param {ApplyResult} result @returns {SummaryLine[]} */
@@ -252,7 +331,8 @@ function integrationLines(result, noInstall) {
   if (result.dependencies.length > 0) {
     if (result.installCommand === null) {
       lines.push(info(`${ITEM}Not installed, because apply ran with --no-install.`));
-      if (result.laterInstallCommand !== undefined) {
+      // In a project Calavera does not manage, this is the last line of the summary.
+      if (result.laterInstallCommand !== undefined && result.managed !== false) {
         lines.push(info(`${ITEM}Install them later with: ${result.laterInstallCommand}`));
       }
     } else if (noInstall) {
@@ -541,7 +621,7 @@ function artifactLines(result) {
 
   // An artifact's catalog ID names it in the lock entries, inputs, and wiring, also for an item the
   // recipe selects by its legacy type and src (#1119).
-  for (const artifact of resolveAiArtifacts(result.recipe)) {
+  for (const artifact of resolveAiArtifacts(installedRecipe(result))) {
     const { id } = artifact;
     named.add(id);
     const outputs = aiArtifactOutputPaths(artifact);

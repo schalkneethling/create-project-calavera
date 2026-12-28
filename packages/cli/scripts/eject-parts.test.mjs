@@ -10,6 +10,7 @@ import {
   readFile,
   realpath,
   rm,
+  readlink,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -188,6 +189,91 @@ test("an item whose folder the person deleted after the list counts as removed",
       [".agents/calavera/mcp.md"],
     );
     assert.deepEqual(outcome.failed, []);
+  });
+});
+
+test("a file saved after the check, while other items go, is not deleted", async () => {
+  await inProject(async (root) => {
+    await write("CALAVERA.md", guidance.file);
+    await write(".calavera/state.json", "{}\n");
+    const { items } = await listOne(root);
+    await writeFile("CALAVERA.md", "# Mine\n");
+    const { failed, skipped } = await removeItems({ root, items }, APPLY_WORDS);
+    assert.deepEqual(
+      failed.map(({ item, error }) => [item.path, error.message]),
+      [["CALAVERA.md", "CALAVERA.md changed after apply listed it."]],
+    );
+    assert.deepEqual(
+      skipped.map(({ item }) => item.path),
+      [".calavera/state.json"],
+    );
+    assert.equal(await readFile("CALAVERA.md", "utf8"), "# Mine\n");
+  });
+});
+
+test("a link goes although an earlier step changed or removed the file it leads to", async () => {
+  await inProject(async (root) => {
+    await write("AGENTS.md", `# Mine\n\n${guidance.section}`);
+    await symlink("AGENTS.md", "CALAVERA.md");
+    const { items } = await listOne(root);
+    const link = items.find(({ path }) => path === "CALAVERA.md");
+    assert.ok(link);
+    const changes = [() => writeFile("AGENTS.md", "# Mine\n"), () => rm("AGENTS.md")];
+    for (const change of changes) {
+      await change();
+      const { failed } = await removeItems({ root, items: [link] }, APPLY_WORDS);
+      assert.deepEqual(failed, []);
+      await assert.rejects(readlink("CALAVERA.md"), { code: "ENOENT" });
+      await symlink("AGENTS.md", "CALAVERA.md");
+    }
+  });
+});
+
+test("an edit through a link stops when the file it leads to changed", async () => {
+  await inProject(async (root) => {
+    await write("docs/agents.md", `# Mine\n\n${guidance.section}`);
+    await symlink("docs/agents.md", "AGENTS.md");
+    const { items } = await listOne(root);
+    const saved = `# Mine\n\n${guidance.section}late\n`;
+    await writeFile("docs/agents.md", saved);
+    const { failed } = await removeItems({ root, items }, APPLY_WORDS);
+    assert.deepEqual(
+      failed.map(({ item }) => [item.path, item.action]),
+      [["AGENTS.md", "edit"]],
+    );
+    assert.equal(await readFile("docs/agents.md", "utf8"), saved);
+  });
+});
+
+test("a link that leads elsewhere since the list stays", async () => {
+  await inProject(async (root) => {
+    await write("one.md", guidance.file);
+    await write("two.md", guidance.file);
+    await symlink("one.md", "CALAVERA.md");
+    const { items } = await listOne(root);
+    await rm("CALAVERA.md");
+    await symlink("two.md", "CALAVERA.md");
+    const { failed } = await removeItems({ root, items }, APPLY_WORDS);
+    assert.deepEqual(
+      failed.map(({ item }) => item.path),
+      ["CALAVERA.md"],
+    );
+  });
+});
+
+test("the lock goes when the caller keeps the state, which is record enough", async () => {
+  await inProject(async (root) => {
+    await write(".calavera/state.json", "{}\n");
+    await write(".calavera/artifacts.lock.json", "{}\n");
+    const { items } = await listOne(root);
+    const state = items.filter(({ kind }) => kind === "state");
+    const others = items.filter(({ kind }) => kind !== "state");
+    const { removed, skipped } = await removeItems({ root, items: others }, APPLY_WORDS, state);
+    assert.deepEqual(
+      removed.map(({ path }) => path),
+      [".calavera/artifacts.lock.json"],
+    );
+    assert.deepEqual(skipped, []);
   });
 });
 

@@ -321,9 +321,9 @@ for (const [name, damage, reason] of /** @type {const} */ ([
     "another schema version",
     async (/** @type {string} */ path) => {
       const plan = JSON.parse(await readFile(path, "utf8"));
-      await writeFile(path, JSON.stringify({ ...plan, schemaVersion: 4 }));
+      await writeFile(path, JSON.stringify({ ...plan, schemaVersion: 5 }));
     },
-    /schemaVersion 4/,
+    /schemaVersion 5/,
   ],
   [
     "artifacts other than the recipe's unlocked selections",

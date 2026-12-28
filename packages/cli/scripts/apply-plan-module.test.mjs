@@ -19,8 +19,10 @@ import test from "node:test";
 
 import {
   APPLY_PLAN_PATH,
+  REMOVAL_KINDS,
   deleteApplyPlan,
   isForcePlan,
+  isNotManagedPlan,
   isTemporaryPlanName,
   lockHash,
   plannedArtifacts,
@@ -30,6 +32,7 @@ import {
   writeApplyPlan,
 } from "../src/apply-plan.js";
 import { listingViolations } from "../../../scripts/rehearsal-checks.mjs";
+import { STEP_ORDER } from "../src/eject.js";
 import { DEFAULT_OVERWRITE_COMMANDS } from "../src/overwrites.js";
 import { applySummaryLines } from "../src/apply-summary.js";
 import { applyRecipeObject } from "../src/index.js";
@@ -157,11 +160,13 @@ test("removing leftover temporary plan files removes only regular files that mat
 });
 
 const plan = /** @type {const} */ ({
-  schemaVersion: 3,
+  schemaVersion: 4,
   recipeHash: "sha256-recipe",
   lockHash: null,
+  managed: true,
   force: false,
   overwrites: [],
+  removals: [],
   artifacts: [],
   packageCopies: [],
 });
@@ -337,6 +342,7 @@ const expected = {
   lockHash: null,
   unlockedIds: ["skill-project-goal"],
   dryRunCommand: "dry_run_apply",
+  managed: true,
   force: false,
   commands: DEFAULT_OVERWRITE_COMMANDS,
 };
@@ -356,17 +362,20 @@ function file(value) {
 }
 
 const managedFile = { kind: "managed-file", path: ".editorconfig", digest: "sha256-x" };
+const removal = { kind: "recipe", path: "calavera.config.json", digest: "sha256-x" };
 
 test("apply refuses a plan that is not a plan object, lacks a field, or names an unknown artifact", () => {
   for (const [value, problem] of /** @type {const} */ ([
     ["null", "does not hold a plan object"],
     ["[]", "does not hold a plan object"],
     ['"text"', "does not hold a plan object"],
-    [{ ...plan, schemaVersion: "3" }, 'has schemaVersion "3"'],
+    [{ ...plan, schemaVersion: "4" }, 'has schemaVersion "4"'],
     // ADR-0029, Decision 6: a plan an earlier release wrote has no package copy hashes.
     [{ ...plan, schemaVersion: 1 }, "has schemaVersion 1"],
     // ADR-0031, Decision 5: version 2 has no `force` and no overwrites.
     [{ ...plan, schemaVersion: 2 }, "has schemaVersion 2"],
+    // ADR-0035, Decision 6: version 3 has no `managed` and no removals.
+    [{ ...plan, schemaVersion: 3 }, "has schemaVersion 3"],
     [{ ...plan, recipeHash: "" }, "does not have the fields a plan holds"],
     [{ ...plan, recipeHash: 1 }, "does not have the fields a plan holds"],
     [{ ...plan, lockHash: "" }, "does not have the fields a plan holds"],
@@ -396,6 +405,21 @@ test("apply refuses a plan that is not a plan object, lacks a field, or names an
         { ...managedFile, kind: "package-script" },
         { ...managedFile, kind: "package-script", script: 1 },
       ].map((item) => ({ force: true, overwrites: [item] })),
+      // ADR-0035, Decision 6: a boolean `managed`, and removals only without it, each with its fields.
+      { managed: undefined },
+      { managed: "false" },
+      { removals: undefined },
+      { managed: true, removals: [removal] },
+      ...[
+        null,
+        "recipe",
+        { ...removal, kind: "other" },
+        // The plan itself and the transaction lock change without the person, so no plan lists them.
+        { ...removal, kind: "apply-plan" },
+        { ...removal, kind: "transaction-lock" },
+        { ...removal, path: "" },
+        { ...removal, digest: "" },
+      ].map((item) => ({ managed: false, removals: [item] })),
     ].map((fields) => [{ ...plan, ...fields }, "does not have the fields a plan holds"]),
     [
       { ...plan, artifacts: [{ ...artifact, id: "not-an-artifact" }] },
@@ -407,7 +431,7 @@ test("apply refuses a plan that is not a plan object, lacks a field, or names an
       (/** @type {Error} */ error) => {
         assert.equal(
           error.message,
-          `${APPLY_PLAN_PATH} ${problem}${problem.startsWith("has schemaVersion") ? ", and this Calavera reads only schemaVersion 3" : ""}, so apply cannot use it, and Calavera stopped before writing anything. Run dry_run_apply again, which replaces it, and review what it shows, or delete ${APPLY_PLAN_PATH} to apply without it.`,
+          `${APPLY_PLAN_PATH} ${problem}${problem.startsWith("has schemaVersion") ? ", and this Calavera reads only schemaVersion 4" : ""}, so apply cannot use it, and Calavera stopped before writing anything. Run dry_run_apply again, which replaces it, and review what it shows, or delete ${APPLY_PLAN_PATH} to apply without it.`,
         );
         return true;
       },
@@ -428,6 +452,42 @@ test("a plan is a plan with force only when it is a file this release reads and 
     /** @type {const} */ ({ kind: "link", target: "plan.json" }),
   ])
     assert.equal(isForcePlan(onDisk), false, JSON.stringify(onDisk));
+});
+
+test("a plan is one of a not-managed run only when it is a file this release reads and its managed is false", () => {
+  assert.equal(isNotManagedPlan(file({ ...plan, managed: false })), true);
+  for (const onDisk of [
+    file(plan),
+    file({ ...plan, managed: undefined }),
+    file({ ...plan, schemaVersion: 3, managed: false }),
+    file("null"),
+    /** @type {const} */ ({ kind: "missing" }),
+  ])
+    assert.equal(isNotManagedPlan(onDisk), false, JSON.stringify(onDisk));
+});
+
+test("a plan of the other mode stops apply, before --force and the recipe are compared, and the error says what would differ", () => {
+  const other = { force: true, recipeHash: "sha256-other" };
+  for (const [managed, why] of /** @type {const} */ ([
+    [true, /managed this project, and it does not manage it now, so the plan does not show/],
+    [false, /did not manage this project, and it manages it now, so apply would keep the files/],
+  ]))
+    assert.throws(
+      () =>
+        plannedArtifacts(file({ ...plan, ...other, managed }), { ...expected, managed: !managed }),
+      (/** @type {Error} */ error) => {
+        assert.match(error.message, why);
+        assert.match(error.message, /stopped before writing anything\. Run dry_run_apply again/);
+        return true;
+      },
+    );
+});
+
+test("a plan can list every kind that eject removes, except the plan and the transaction lock", () => {
+  assert.deepEqual(
+    [...REMOVAL_KINDS, "apply-plan", "transaction-lock"].sort(),
+    Object.keys(STEP_ORDER).sort(),
+  );
 });
 
 // Merge-gate review of PR #1456: the parser's error stays the cause, so its position survives.
@@ -465,6 +525,7 @@ test("apply refuses planned artifacts in another order, or none where the recipe
     artifacts: [{ ...artifact, package: "@schalkneethling/calavera-skill-project-goal" }],
     packageCopies: [],
     overwrites: [],
+    removals: [],
   });
   assert.equal(plannedArtifacts({ kind: "missing" }, expected), undefined);
 });
