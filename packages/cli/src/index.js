@@ -7179,7 +7179,9 @@ async function recordNewProjectMode(target, wantsManaged) {
       flag: "wx",
     });
   } catch (error) {
-    const isInTheWay = /** @type {NodeJS.ErrnoException} */ (error).code === "EEXIST";
+    // A file at `.calavera` gives the same code, with that path.
+    const { code, path } = /** @type {NodeJS.ErrnoException} */ (error);
+    const isInTheWay = code === "EEXIST" && path === statePath;
     throw new Error(
       isInTheWay
         ? `${kept}: ${stateInTheWay(statePath)}`

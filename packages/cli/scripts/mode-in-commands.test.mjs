@@ -10,6 +10,7 @@ import {
   mkdtempDisposable,
   readFile,
   realpath,
+  rm,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -138,6 +139,7 @@ for (const args of [
       assert.match(output, /cannot tell whether it manages this project/);
       assert.ok(output.includes(join(root, "packages/a")), output);
       assert.match(output, /Do not delete a state or a lock file instead/);
+      assert.match(output, /and then \S.* again\./);
       assert.deepEqual(await snapshotDirectory(), before);
     });
   });
@@ -612,5 +614,17 @@ test("the dry run of a managed project says that Calavera manages it, and anothe
     const { output } = cli("apply", "--dry-run");
     assert.doesNotMatch(output, /Calavera manages this project/);
     assert.match(output, /Calavera does not manage this project/);
+  });
+});
+
+test("--init in a folder without a package.json takes the mode of the workspace it creates a member of", async () => {
+  const root = {
+    "../package.json": json({ name: "root", workspaces: ["project"] }),
+    [`../${STATE}`]: json({ version: 1, managed: true }),
+  };
+  await inProject(root, async () => {
+    await rm("package.json");
+    assert.equal(cli("--init", "--yes", "--mcp-harness", "skip").status, 0);
+    assert.equal(JSON.parse(await readFile(STATE, "utf8")).managed, true);
   });
 });

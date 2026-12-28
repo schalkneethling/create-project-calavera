@@ -1993,6 +1993,10 @@ test("--managed after --new, and without --new, stop before anything runs", asyn
       ["--managed", "--new", "vite:library", "--managed"],
       "Run: create-project-calavera --managed --new vite:library",
     ],
+    [
+      ["--new", "vite", "--managed", "--", "--managed"],
+      "Run: create-project-calavera --managed --new vite -- --managed",
+    ],
     ...["apply", "init", "update"].map((command) => [
       [command, "--managed"],
       "--managed works only before --new, because only --managed --new creates a project that Calavera manages. Remove --managed.",
@@ -2033,6 +2037,11 @@ test("--managed --new --directory stops before vp create when the folder holds a
   assert.match(result.stderr, /--new refused: .*taken\/\.calavera\/state\.json/);
   assert.deepEqual(await readInvocations(workspace.log), []);
   assert.equal(await readFile(state, "utf8"), json({ version: 1, managed: false }));
+
+  // Another folder is free, so the run goes on.
+  const free = ["--dry-run", "--managed", "--new", "vite:library", "--directory", "free"];
+  const { code, stderr } = await runCli(workspace, free);
+  assert.equal(code, 0, stderr);
 });
 
 test("in-process: --managed --new stops when the scaffold brings a state, or the state cannot be written", async () => {
@@ -2046,7 +2055,11 @@ test("in-process: --managed --new stops when the scaffold brings a state, or the
   await assertStopsAfterScaffold(
     () => newProjectInProcess(workspace, args, { afterScaffold: bringsState }),
     target,
-    [`Vite+ scaffolded ${target}, but Calavera stopped`, join(target, STATE)],
+    [
+      `Vite+ scaffolded ${target}, but Calavera stopped`,
+      `${join(target, STATE)} already exists`,
+      "Choose another folder.",
+    ],
   );
   assert.equal(await recordedMode(target), false, "the state stays as it was");
 
@@ -2058,7 +2071,11 @@ test("in-process: --managed --new stops when the scaffold brings a state, or the
         afterScaffold: () => writeFile(join(other, ".calavera"), "a file\n"),
       }),
     other,
-    [`Vite+ scaffolded ${other}, but Calavera stopped`],
+    [
+      `Vite+ scaffolded ${other}, but Calavera stopped`,
+      `it could not record in ${join(other, STATE)} that it manages the project`,
+      `remove ${other} and run --managed --new again`,
+    ],
   );
 });
 
