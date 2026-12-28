@@ -129,7 +129,7 @@ function unreadableFolderError(path, cause) {
  *
  * @param {string} directory
  * @param {string[]} patterns
- * @returns {Promise<Error[]>}
+ * @returns {Promise<Map<string, Error>>} The error of each folder, by its path.
  */
 async function unreadableFolderErrors(directory, patterns) {
   const { included, excluded } = folderGlobs(patterns);
@@ -145,14 +145,12 @@ async function unreadableFolderErrors(directory, patterns) {
     const path = join(entry.parentPath, entry.name);
     await access(path, constants.R_OK | constants.X_OK).catch(async (cause) => {
       // The path cannot be checked below a folder that can be listed but not entered.
-      const reason = await outsidePathReason(directory, path).catch(() => undefined);
+      const reason = await outsideReason(directory, path, dirname(path)).catch(() => undefined);
       if (reason === undefined) errors.set(path, unreadableFolderError(path, cause));
     });
   }
   const paths = [...errors.keys()];
-  return [...errors]
-    .filter(([path]) => !paths.some((above) => isPathBelow(above, path)))
-    .map(([, error]) => error);
+  return new Map([...errors].filter(([path]) => !paths.some((above) => isPathBelow(above, path))));
 }
 
 /**
@@ -231,33 +229,22 @@ async function memberPatterns(directory) {
 }
 
 /**
- * Why the path of `member`, which the workspace root `root` lists, leads out of its project, or
- * undefined when it does not. This needs no permission for `member` itself.
- *
- * @param {string} root
- * @param {string} member
- * @returns {Promise<string | undefined>}
- */
-async function outsidePathReason(root, member) {
-  if (!isPathBelow(root, member)) return "it is not below the workspace root that lists it";
-  const link = await firstLinkedFolder([relative(root, member)], root);
-  if (link !== null) {
-    return `the symbolic link ${relative(root, link).split(sep).join("/")} leads to it`;
-  }
-}
-
-/**
  * Why `member`, which the workspace root `root` lists, is not part of its project, or undefined when
  * it is.
  *
  * @param {string} root
  * @param {string} member
+ * @param {string} [within] The folder whose repository decides: the one above `member` when `member`
+ *   itself cannot be read.
  * @returns {Promise<string | undefined>}
  */
-async function outsideReason(root, member) {
-  const reason = await outsidePathReason(root, member);
-  if (reason !== undefined) return reason;
-  return findRepositoryRoot(member) === findRepositoryRoot(root)
+async function outsideReason(root, member, within = member) {
+  if (!isPathBelow(root, member)) return "it is not below the workspace root that lists it";
+  const link = await firstLinkedFolder([relative(root, member)], root);
+  if (link !== null) {
+    return `the symbolic link ${relative(root, link).split(sep).join("/")} leads to it`;
+  }
+  return findRepositoryRoot(within) === findRepositoryRoot(root)
     ? undefined
     : "it belongs to another Git repository, such as a submodule";
 }
@@ -289,8 +276,8 @@ export async function findProjectFolders(directory, { createsManifest = false } 
   const start = await realpath(directory);
   /** @type {Error[]} */
   const unreadable = [];
-  /** @type {Error[]} */
-  const unreadableFolders = [];
+  /** @type {Map<string, Map<string, Error>>} For each root, the folders it lists that cannot be read. */
+  const closed = new Map();
   /** @type {Map<string, Promise<Set<string>>>} The members of each folder read so far. */
   const read = new Map();
   /** @type {Map<string, Map<string, string>>} For each root, the folders it lists that are outside. */
@@ -307,7 +294,8 @@ export async function findProjectFolders(directory, { createsManifest = false } 
         unreadable.push(error);
       });
       if (!patterns) return found;
-      unreadableFolders.push(...(await unreadableFolderErrors(root, patterns)));
+      const errors = await unreadableFolderErrors(root, patterns);
+      closed.set(root, errors);
       /** @type {Map<string, string>} */
       const outside = new Map();
       rejected.set(root, outside);
@@ -322,7 +310,7 @@ export async function findProjectFolders(directory, { createsManifest = false } 
           // For example a `.git` that is a link into a folder that this process may not enter.
           const { code } = /** @type {NodeJS.ErrnoException} */ (error);
           if (code !== "EACCES") throw error;
-          unreadableFolders.push(unreadableFolderError(member, /** @type {Error} */ (error)));
+          errors.set(member, unreadableFolderError(member, /** @type {Error} */ (error)));
         }
       }
       return found;
@@ -345,6 +333,13 @@ export async function findProjectFolders(directory, { createsManifest = false } 
   // Each folder holds, or lies in, the folder it was found through, so one of them holds all.
   const root = [...folders].reduce((a, b) => (isPathBelow(b, a) ? b : a));
   const byPath = (/** @type {string} */ a, /** @type {string} */ b) => (a < b ? -1 : 1);
+  // A workspace above that does not list the project says nothing about it, unless the folder that
+  // cannot be read is on the way to the project.
+  const onTheWay = (/** @type {string} */ path) =>
+    [...folders].some((folder) => folder === path || isPathBelow(path, folder));
+  const unreadableFolders = [...closed].flatMap(([above, errors]) =>
+    [...errors].filter(([path]) => folders.has(above) || onTheWay(path)).map(([, error]) => error),
+  );
   const outside = new Map([...folders].flatMap((folder) => [...(rejected.get(folder) ?? [])]));
   return {
     root,

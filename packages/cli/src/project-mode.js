@@ -92,7 +92,12 @@ export async function findProjectMode(directory = ".", options) {
   // No other folder can change this answer.
   if (own.mode === "managed") return own;
 
-  const { folders, unreadable, unreadableFolders } = await findProjectFolders(start, options);
+  const workspace = await findProjectFolders(start, options).catch((cause) => {
+    // For example a `.git` that is a link into a folder that this process may not enter.
+    if (cause.code !== "EACCES") throw cause;
+    return { folders: [start], unreadable: [cause], unreadableFolders: [] };
+  });
+  const { folders, unreadable, unreadableFolders } = workspace;
   const others = await Promise.all(folders.filter((folder) => folder !== start).map(folderMode));
   const modes = [own, ...others];
   /** @type {ProjectMode[]} */

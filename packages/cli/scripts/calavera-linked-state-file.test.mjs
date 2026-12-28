@@ -299,11 +299,11 @@ test("artifacts status --check-updates sees no state behind a dangling link, and
   });
 });
 
-// Review of pull request 1624: read as text, `../l/../../precious.json` is inside the project. The file
+// Review of pull request 1624: read as text, `../l/../precious.json` is inside the project. The file
 // system follows `l` before it applies the `..` after it, so the same path can lead out of the project,
 // or to another folder in it.
 for (const [name, folder, link, place] of [
-  ["outside the project", "a/b/c", "../l/../../../../precious.json", "../precious.json"],
+  ["outside the project", ".", "../l/../precious.json", "../precious.json"],
   ["to another folder of it", "a/b/c", "../l/../precious.json", "a/b/precious.json"],
 ]) {
   for (const exists of [true, false]) {

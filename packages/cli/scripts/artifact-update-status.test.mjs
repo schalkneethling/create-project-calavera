@@ -2249,7 +2249,8 @@ test(
         const run = runArtifactCommand(statusOptions(), services).finally(() => {
           finished = true;
         });
-        await silent.requested();
+        // A run that ends before any request fails the test here, instead of at the test's time limit.
+        await Promise.race([silent.requested(), run]);
         t.mock.timers.tick(TIMING_DEADLINE_MS - 1);
         await new Promise((done) => setImmediate(done));
         assert.equal(finished, false, "the lookup ended before its deadline");

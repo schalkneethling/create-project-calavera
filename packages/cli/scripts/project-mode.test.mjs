@@ -418,6 +418,78 @@ test("a member whose repository cannot be told makes the mode unknown, and is no
   });
 });
 
+test("a folder whose own repository cannot be told has an unknown mode, and the cause names the path", async (t) => {
+  if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
+  await inProject({ "project/package.json": {}, "locked/git": "" }, async (top) => {
+    await symlink("../locked/git", join(top, "project/.git"));
+    await chmod(join(top, "locked"), 0o000);
+    try {
+      const { mode, reason, directory, cause } = await findProjectMode(join(top, "project"));
+      assert.deepEqual(
+        { mode, reason, directory },
+        { mode: "unknown", reason: "unreadable", directory: join(top, "project") },
+      );
+      assert.match(/** @type {Error} */ (cause).message, /^EACCES.*project\/\.git/);
+    } finally {
+      await chmod(join(top, "locked"), 0o755);
+    }
+  });
+});
+
+/** @type {[name: string, start: string, locked: string, files: Record<string, unknown>][]} */
+const FOLDERS_THAT_HIDE_NO_MEMBER = [
+  [
+    "in a clone that has a repository of its own",
+    ".",
+    "packages/clone/locked",
+    {
+      "package.json": { workspaces: ["packages/*/*"] },
+      ".git/HEAD": "",
+      "packages/clone/.git/HEAD": "",
+      "packages/clone/locked/package.json": {},
+    },
+  ],
+  [
+    "of a workspace above that does not list the project",
+    "standalone",
+    "packages/locked",
+    {
+      "package.json": { workspaces: ["packages/*"] },
+      "packages/locked/package.json": {},
+      "standalone/package.json": {},
+    },
+  ],
+];
+
+// Review of pull request 1624.
+for (const [name, start, locked, files] of FOLDERS_THAT_HIDE_NO_MEMBER) {
+  test(`an unreadable folder ${name} changes nothing`, async (t) => {
+    if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
+    await inProject(files, async (root) => {
+      await chmod(join(root, locked), 0o000);
+      try {
+        assert.equal(await modeOf(root, start), `not-managed (no-record) ${start}`);
+      } finally {
+        await chmod(join(root, locked), 0o755);
+      }
+    });
+  });
+}
+
+test("an unreadable folder on the way from a workspace above to the project counts", async (t) => {
+  if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
+  const files = { "package.json": { workspaces: ["packages/*"] }, "packages/a/package.json": {} };
+  await inProject(files, async (root) => {
+    // It can be entered but not listed, so the search from the workspace root does not see the project.
+    await chmod(join(root, "packages"), 0o111);
+    try {
+      assert.equal(await modeOf(root, "packages/a"), "unknown (unreadable) packages/a");
+    } finally {
+      await chmod(join(root, "packages"), 0o755);
+    }
+  });
+});
+
 test("an unreadable folder counts too when the pattern names it in braces", async (t) => {
   if (NO_PERMISSIONS) return t.skip(NO_PERMISSIONS);
   const files = {
