@@ -2568,7 +2568,8 @@ async function removeItem(root, item, words) {
   }
   const target = resolve(root, item.path);
   // The steps before this one can take a while, so a line saved in the meantime would be lost.
-  if (!item.wholeFolder && (await changedSinceList(root, item))) {
+  const isCompared = !item.wholeFolder || item.kind === "package-folder";
+  if (isCompared && (await changedSinceList(root, item))) {
     throw new Error(`${item.path} changed after ${words.command} listed it.`);
   }
   if (item.action === "edit") {

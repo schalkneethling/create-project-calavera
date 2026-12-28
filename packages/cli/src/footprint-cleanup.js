@@ -101,10 +101,27 @@ async function reasonNotUnmanaged(root) {
  * @param {string[]} read What `seenRecords` gave when the run read the records.
  */
 export async function reasonRecordsArrived(root, read) {
-  const reason = await reasonNotUnmanaged(root);
-  if (reason !== undefined) return reason;
+  return (await reasonNotUnmanaged(root)) ?? (await reasonRecordsChanged(root, read, new Map()));
+}
+
+/**
+ * Why the state or the lock is not the one of this run, or undefined when both are. The run asks before
+ * each later write of the state, because that write would replace the record of a managed project.
+ *
+ * @param {string} root
+ * @param {string[]} read What `seenRecords` gave when the run read the records.
+ * @param {Map<string, RunText>} texts What the run has written since.
+ */
+export async function reasonRecordsChanged(root, read, texts) {
   const now = await seenRecords(root);
-  const changed = RECORDS.filter((_, index) => now[index] !== read[index]);
+  const changed = RECORDS.filter((path, index) => {
+    const seen = now[index] ?? "";
+    const written = texts.get(path);
+    // `seenRecords` gives the reason for a record that cannot be read, which is no JSON.
+    return written === undefined || !seen.startsWith("[")
+      ? seen !== read[index]
+      : !holdsText(seen, written.text);
+  });
   return changed.length === 0
     ? undefined
     : `${changed.join(" and ")} changed while apply was working`;
@@ -350,16 +367,21 @@ export async function cleanUpFootprint(root, { list, approved, writes, dryRunCom
     };
   };
 
-  try {
-    // ADR-0035, Decision 2: a `git pull` during a long install can bring in a managed folder.
+  // ADR-0035, Decision 2: a `git pull` during a long install, or while the list is made, can bring in a
+  // managed folder. So this runs right before the first removal.
+  const refuseManaged = async () => {
     const reason = await reasonNotUnmanaged(root);
-    if (reason !== undefined) {
-      return keepAll(
-        `${reason}, so apply removed nothing and kept its records. Run ${dryRunCommand} to see what an apply does now, and then apply.`,
-      );
-    }
+    if (reason === undefined) return;
+    throw new Error(
+      `${reason}, so apply removed nothing and kept its records. Run ${dryRunCommand} to see what an apply does now, and then apply.`,
+    );
+  };
+
+  try {
+    // Also before the list, because it says more than an error of the list would.
+    await refuseManaged();
     const plan = await list();
-    return await removeApproved(root, plan, { approved, writes });
+    return await removeApproved(root, plan, { approved, writes, refuseManaged });
   } catch (error) {
     return keepAll(messageOf(error));
   }
@@ -368,10 +390,10 @@ export async function cleanUpFootprint(root, { list, approved, writes, dryRunCom
 /**
  * @param {string} root
  * @param {EjectPlan} plan The footprint as it is now.
- * @param {{ approved: PlannedRemoval[], writes: RunWrites }} input
+ * @param {{ approved: PlannedRemoval[], writes: RunWrites, refuseManaged: () => Promise<void> }} input
  * @returns {Promise<{ removals: FootprintRemoval[], notes: FootprintNote[] }>}
  */
-async function removeApproved(root, plan, { approved, writes }) {
+async function removeApproved(root, plan, { approved, writes, refuseManaged }) {
   const approvedDigests = new Map(approved.map((item) => [keyOf(item), item.digest]));
   /** @type {KeptItem[]} */
   const kept = keptRecords(plan);
@@ -418,6 +440,7 @@ async function removeApproved(root, plan, { approved, writes }) {
     kept.push({ kind, path, reason: CHANGED });
   }
 
+  await refuseManaged();
   const outcome = await removeItems({ root, items: unchanged }, AFTER_INSTALL, kept);
   for (const item of filled) {
     if (outcome.failed.some((failure) => failure.item.path === item.path)) continue;

@@ -101,6 +101,7 @@ import {
   listedRemovals,
   plannedRemovals,
   reasonRecordsArrived,
+  reasonRecordsChanged,
   recordWrite,
   removeCalaveraFolder,
   seenRecords,
@@ -4111,6 +4112,19 @@ async function applyRecipeHere(
   const footprint = managed
     ? undefined
     : await projectFootprint({ applyOptions, previousState, recordsRead, loadFormatter });
+  /** @param {string} text */
+  const writeState = async (text) => {
+    await footprint?.checkRecords();
+    await replaceText(STATE_FILE, text);
+    footprint?.wrote(STATE_FILE, text);
+  };
+  /**
+   * Records the hash of the `package.json` text apply just wrote for a file it created (#1085).
+   *
+   * @param {CalaveraState} state @param {string} text
+   */
+  const recordCreatedPackageJSON = async (state, text) =>
+    writeState(await formatStateText(withCreatedPackageJSON(state, text), managed, loadFormatter));
   const { approvedOverwrites, approvedRemovals } = plan?.approvedOverwrites ? plan : applyOptions;
   const askAboutLosses = applyOptions.confirmOverwrites ?? confirmOverwrites;
   const gate = createOverwriteGate({
@@ -4254,19 +4268,14 @@ async function applyRecipeHere(
     // A refusal after a rollback names this write too (ADR-0024, Decision 3).
     rollback.createdPackageJSON = true;
     await mkdir(".calavera", { recursive: true });
-    await recordCreatedPackageJSON(
-      previousState,
-      managed,
-      await readFile("package.json", "utf8"),
-      loadFormatter,
-    );
+    await recordCreatedPackageJSON(previousState, await readFile("package.json", "utf8"));
     const formatted = await formatGeneratedText(
       "package.json",
       `${JSON.stringify(packageJSON)}\n`,
       loadFormatter,
     );
     await writeFile("package.json", formatted);
-    await recordCreatedPackageJSON(previousState, managed, formatted, loadFormatter);
+    await recordCreatedPackageJSON(previousState, formatted);
     packageJSONTextOnDisk = formatted;
     // The package manager's init command can write other files too, such as a .gitignore.
     for (const path of checkedTexts.keys()) checkedTexts.set(path, await textIfPresent(path));
@@ -4362,6 +4371,7 @@ async function applyRecipeHere(
     },
     {
       managed,
+      checkRecords: footprint?.checkRecords,
       entries: plan?.approved ?? applyOptions.approvedArtifacts,
       // ADR-0029, Decision 6: the copies the approving dry run computed, from the plan or, for
       // init --apply, from its dry run in memory.
@@ -4617,7 +4627,7 @@ async function applyRecipeHere(
       // project during planning, and is copied into place only now, after the last planning step,
       // as the first write apply makes after the auto-install.
       await footprint?.recordMode();
-      leftoverFailures.push(...(await artifactPlan.restore(footprint?.wrote)));
+      leftoverFailures.push(...(await artifactPlan.restore(footprint)));
       for (const { path } of artifactPlan.copies.writes) writtenArtifacts.add(path);
       const { codeRabbitWrite } = await buildAiApplyResult(
         aiRecipe,
@@ -4804,8 +4814,7 @@ async function applyRecipeHere(
       await writeJSON("package.json", packageJSON, false);
     }
     await mkdir(".calavera", { recursive: true });
-    await replaceText(STATE_FILE, finalStateText);
-    footprint?.wrote(STATE_FILE, finalStateText);
+    await writeState(finalStateText);
     // Independent of every other write: a folder apply cannot remove is reported, not an error.
     if (managed) stagingLeftovers = await removeStagingLeftovers(stagingPlan);
     oldPlans = await removeOldPlanFiles(oldPlans.removed);
@@ -4833,7 +4842,7 @@ async function applyRecipeHere(
         createdPackageJSONText === undefined
           ? undefined
           : await readFile("package.json", "utf8")
-              .then((text) => recordCreatedPackageJSON(nextState, managed, text, loadFormatter))
+              .then((text) => recordCreatedPackageJSON(nextState, text))
               .then(
                 () => undefined,
                 (/** @type {unknown} */ recordError) => recordError,
@@ -4888,7 +4897,7 @@ async function applyRecipeHere(
     // the next apply formats.
     if (createdPackageJSONText !== undefined) {
       const installed = await readFile("package.json", "utf8");
-      await recordCreatedPackageJSON(nextState, managed, installed, loadFormatter);
+      await recordCreatedPackageJSON(nextState, installed);
       let formatted;
       try {
         // Parsed first, because a parser's own error quotes the file's text (#1157).
@@ -4901,8 +4910,7 @@ async function applyRecipeHere(
         );
       }
       await writeFile("package.json", formatted);
-      await replaceText(STATE_FILE, stateText);
-      footprint?.wrote(STATE_FILE, stateText);
+      await writeState(stateText);
     }
   }
 
@@ -5050,6 +5058,15 @@ async function projectFootprint({ applyOptions, previousState, recordsRead, load
   const wrote = (path, text, original) =>
     recordWrite(texts, listed?.items ?? [], { path, text, original });
 
+  /** Stops the run before it writes over a record that arrived since its first write. */
+  const checkRecords = async () => {
+    const changed = await reasonRecordsChanged(root, recordsRead, texts);
+    if (changed === undefined) return;
+    throw new OverwriteStop(
+      `Calavera stopped, because ${changed}. What it wrote so far stays, and so do the records. Run ${applyOptions.approvalDryRun ?? "the dry run"} to see what an apply does now, and then apply.`,
+    );
+  };
+
   // Made once, before the install stages anything in `.calavera/`. What the person changes afterward
   // is found by the comparison in the cleanup. A stop waits for `listRemovals`, so a run that stops
   // for another reason still says that one.
@@ -5076,6 +5093,7 @@ async function projectFootprint({ applyOptions, previousState, recordsRead, load
     },
     items: () => listed?.items ?? [],
     isModeRecorded: () => modeRecorded,
+    checkRecords,
     /** The removals the person has to approve. Throws when the list could not be made. */
     listRemovals: () => {
       if (listed === undefined) throw listError;
@@ -5086,7 +5104,7 @@ async function projectFootprint({ applyOptions, previousState, recordsRead, load
      * command takes the project for a managed one.
      */
     recordMode: async () => {
-      if (modeRecorded) return;
+      if (modeRecorded) return checkRecords();
       // The cleanup reads the mode that this writes, so it would not see that the project is managed.
       const arrived = await reasonRecordsArrived(root, recordsRead);
       if (arrived !== undefined) {
@@ -5393,21 +5411,6 @@ async function describePackageJSONFormatting(
 function withCreatedPackageJSON(state, text) {
   const { createdPackageJSON: _recorded, ...rest } = state;
   return text === undefined ? rest : { ...rest, createdPackageJSON: { hash: textHash(text) } };
-}
-
-/**
- * Writes the state file with the record that Calavera created package.json with `text` (#1085).
- *
- * @param {CalaveraState} state
- * @param {boolean} managed The mode of this run (ADR-0035, Decision 1).
- * @param {string} text
- * @param {() => Promise<import("./utils/project-formatter.js").ProjectFormatter>} loadFormatter
- */
-async function recordCreatedPackageJSON(state, managed, text, loadFormatter) {
-  await replaceText(
-    STATE_FILE,
-    await formatStateText(withCreatedPackageJSON(state, text), managed, loadFormatter),
-  );
 }
 
 /**

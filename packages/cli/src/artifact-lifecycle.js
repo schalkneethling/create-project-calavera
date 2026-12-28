@@ -538,7 +538,7 @@ export async function pendingRollbackFiles() {
  * @param {boolean} dryRun
  * @param {ArtifactServices | undefined} services
  * @param {((sources: Map<string, string>) => Promise<unknown>) | undefined} preflight Checks the complete set of sources before the install commits.
- * @param {{ managed: boolean, entries?: ArtifactLockEntry[], copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, wrote?: WroteText, overwrites?: import("./overwrites.js").AiOverwritePolicy }} approval
+ * @param {{ managed: boolean, entries?: ArtifactLockEntry[], copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, wrote?: WroteText, checkRecords?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy }} approval
  *   `managed` is the mode the state records (ADR-0035, Decision 1).
  *   `entries` are the artifacts a dry run reported; an unlocked selection listed there installs at
  *   exactly that version and tag, with that integrity, instead of resolving its tag again.
@@ -551,7 +551,7 @@ export async function pendingRollbackFiles() {
  *   each shared or Calavera-owned file the install wrote (ADR-0035, Decision 5). `overwrites`
  *   decides what happens to an output of an unlocked selection that differs from its package
  *   (ADR-0031); the install only stages it, and `preflight` checks it before the commit.
- * @returns {Promise<{ sources: Map<string, string>, installed: ArtifactLockEntry[], changes: AiChange[], copies: PackageCopyPlan, restore: (wrote?: WroteText) => Promise<unknown[]>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
+ * @returns {Promise<{ sources: Map<string, string>, installed: ArtifactLockEntry[], changes: AiChange[], copies: PackageCopyPlan, restore: RestoreCopies, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
  *   `restore` returns the failures to remove its staging folders, which apply reports.
  */
 export async function prepareArtifactSources(recipe, dryRun, services = {}, preflight, approval) {
@@ -614,6 +614,7 @@ export async function prepareArtifactSources(recipe, dryRun, services = {}, pref
         dryRunCommand: approval.dryRunCommand,
         afterCommit: approval.afterCommit,
         wrote: approval.wrote,
+        checkRecords: approval.checkRecords,
         overwrites: approval.overwrites,
       },
       artifactFormatterLoader(services),
@@ -671,7 +672,7 @@ export async function prepareArtifactSources(recipe, dryRun, services = {}, pref
  * @param {boolean} dryRun
  * @param {ArtifactRegistry} registry
  * @param {((sources: Map<string, string>) => Promise<unknown>) | undefined} preflight
- * @param {{ managed: boolean, byId: Map<string, ArtifactLockEntry>, copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, wrote?: WroteText, overwrites?: import("./overwrites.js").AiOverwritePolicy }} approval
+ * @param {{ managed: boolean, byId: Map<string, ArtifactLockEntry>, copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, wrote?: WroteText, checkRecords?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy }} approval
  *   Selections to install at an approved version, the hashes of the copies the approving dry run
  *   computed, the dry run a refusal of one of them names, and what runs right after the install
  *   commits.
@@ -726,6 +727,7 @@ async function installUnlockedArtifacts(
         dryRunCommand: approval.dryRunCommand,
         afterCommit: approval.afterCommit,
         wrote: approval.wrote,
+        checkRecords: approval.checkRecords,
         overwrites: approval.overwrites,
         advanceIds: new Set(),
         dryRun,
@@ -860,6 +862,11 @@ async function holdsMoreThanTransactionLock(folder) {
 }
 
 /**
+ * @typedef {(run?: { wrote?: WroteText, checkRecords?: () => Promise<void> }) => Promise<unknown[]>} RestoreCopies
+ *   Commits the package copies that were planned, and gives the failures to remove what it staged.
+ */
+
+/**
  * @typedef {(path: string, text: string, original?: string) => void} WroteText Receives a file a
  *   command wrote. `original` is the text it merged its own into, when the file was there.
  */
@@ -953,7 +960,7 @@ function assertApprovedCopies(writes, approved, dryRunCommand) {
  * @param {ArtifactServices} [services]
  * @param {{ shapeCheck?: boolean }} [options] Without `shapeCheck`, copies that match their lock
  *   are not checked against the formatter (Decision 5), as for copies an install just wrote.
- * @returns {Promise<{ sources: Map<string, string>, copies: PackageCopyPlan, restore: (wrote?: WroteText) => Promise<unknown[]>, dispose: () => Promise<void> }>}
+ * @returns {Promise<{ sources: Map<string, string>, copies: PackageCopyPlan, restore: RestoreCopies, dispose: () => Promise<void> }>}
  *   `restore` returns the failures to remove its staging folder, which the caller reports.
  */
 export async function lockedArtifactSources(
@@ -975,9 +982,9 @@ export async function lockedArtifactSources(
   const temporaryRoots = [];
   const dispose = () =>
     runCleanups(temporaryRoots.map((root) => () => removeTemporaryFolder(root)));
-  /** @param {WroteText} [wrote] @returns {Promise<unknown[]>} */
-  const restore = async (wrote) =>
-    !dryRun && writes.length > 0 ? commitPackageCopies(writes, loadFormatter, wrote) : [];
+  /** @type {RestoreCopies} */
+  const restore = async (run) =>
+    !dryRun && writes.length > 0 ? commitPackageCopies(writes, loadFormatter, run) : [];
   const packageSelections = Array.isArray(recipe.ai)
     ? recipe.ai.filter(
         (/** @type {unknown} */ item) =>
@@ -1147,10 +1154,11 @@ function lockWithPayloadHashes(lock, writes) {
  *
  * @param {(PackageCopyWrite & { stage: string })[]} writes
  * @param {() => Promise<ProjectFormatter>} loadFormatter
- * @param {WroteText} [wrote] Receives the lock's text when the commit replaced it.
+ * @param {{ wrote?: WroteText, checkRecords?: () => Promise<void> }} [run] `wrote` receives the lock's
+ *   text when the commit replaced it, and `checkRecords` stops the commit before its first move.
  * @returns {Promise<unknown[]>} The failures to remove the staging folder after the commit.
  */
-async function commitPackageCopies(writes, loadFormatter, wrote) {
+async function commitPackageCopies(writes, loadFormatter, { wrote, checkRecords } = {}) {
   /** @type {string | undefined} */
   let lockText;
   const stagingRoot = resolve(TRANSACTION_ROOT, `${Date.now()}-${process.pid}-copies`);
@@ -1176,7 +1184,7 @@ async function commitPackageCopies(writes, loadFormatter, wrote) {
       operations.push({ staged: stagedLock, target: resolve(LOCK_PATH) });
     }
     commitStarted = true;
-    await commitArtifactTransaction(stagingRoot, operations);
+    await commitArtifactTransaction(stagingRoot, operations, checkRecords);
     commitStarted = false;
     if (lockText !== undefined) wrote?.(LOCK_PATH, lockText);
   } catch (error) {
@@ -2298,7 +2306,7 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
  *
  * @param {{ ai?: unknown }} recipe
  * @param {ArtifactSelection[]} selections
- * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, approvedCopies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, wrote?: WroteText, overwrites?: import("./overwrites.js").AiOverwritePolicy, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, managed: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
+ * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, approvedCopies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, wrote?: WroteText, checkRecords?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, managed: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
  *   `loadFormatter` formats the state and the lock the transaction commits (#838), and, in a Vite+
  *   project, the package copies, whose payload hash the lock records as formatted (ADR-0029).
  *   `approvedCopies` holds the hash of each copy the approving dry run computed, which each staged
@@ -2497,8 +2505,9 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
       // Last before the commit, because it checks each item the commit replaces (ADR-0031).
       if (plan.preflight) await plan.preflight(sourcePaths);
       commitStarted = true;
-      await commitArtifactTransaction(stagingRoot, operations);
+      await commitArtifactTransaction(stagingRoot, operations, plan.checkRecords);
       commitStarted = false;
+      plan.wrote?.(STATE_PATH, stateText);
       plan.wrote?.(LOCK_PATH, lockText);
       if (applied.codeRabbitWrite !== undefined) {
         const { text, original } = applied.codeRabbitWrite;
@@ -2723,9 +2732,13 @@ const JOURNAL_REFUSAL_REMEDY = `Calavera does not roll this journal back. Restor
  *
  * @param {string} transactionRoot
  * @param {{ staged: string, target: string }[]} operations
+ * @param {() => Promise<void>} [beforeMoves] Runs right before the first move, because writing the
+ *   staged files to the disk takes time. When it throws, the commit stops and nothing has moved.
  */
-export async function commitArtifactTransaction(transactionRoot, operations) {
-  return withArtifactTransactionLock(() => commitLockedTransaction(transactionRoot, operations));
+export async function commitArtifactTransaction(transactionRoot, operations, beforeMoves) {
+  return withArtifactTransactionLock(() =>
+    commitLockedTransaction(transactionRoot, operations, beforeMoves),
+  );
 }
 
 /**
@@ -2754,8 +2767,9 @@ function stoppedAtForeignJournal(error) {
  *
  * @param {string} transactionRoot
  * @param {{ staged: string, target: string }[]} operations
+ * @param {() => Promise<void>} [beforeMoves]
  */
-async function commitLockedTransaction(transactionRoot, operations) {
+async function commitLockedTransaction(transactionRoot, operations, beforeMoves) {
   const projectRoot = resolve(".");
   const normalizedRoot = resolve(transactionRoot);
   if (!isPathInside(resolve(TRANSACTION_ROOT), normalizedRoot)) {
@@ -2870,6 +2884,14 @@ async function commitLockedTransaction(transactionRoot, operations) {
     ...backupFolders,
   ])) {
     await flushFolder(folder);
+  }
+  try {
+    await beforeMoves?.();
+  } catch (error) {
+    // Nothing has moved, so there is nothing to roll back, and a rollback would refuse a target that
+    // arrived since the journal was written.
+    await rm(TRANSACTION_PATH, { force: true });
+    throw error;
   }
   for (const operation of journalOperations) {
     await mkdir(dirname(operation.target), { recursive: true });
