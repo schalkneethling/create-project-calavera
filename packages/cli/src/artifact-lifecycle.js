@@ -14,6 +14,7 @@ import {
   readFile,
   readdir,
   readlink,
+  realpath,
   rename,
   rm,
   rmdir,
@@ -40,18 +41,27 @@ import {
   CODE_RABBIT_CONFIG_PATH,
   resolveAiArtifacts,
 } from "./ai/artifacts.js";
-import { assertFirstSelection, assertNoLegacyEntryNeedsWiring } from "./ai/recipe-items.js";
+import { assertFirstSelection, legacyEntryWiringRefusal } from "./ai/recipe-items.js";
 import { GITIGNORE_PATH, planGitignoreBlocks } from "./ignore-lines.js";
 import { OverwriteRefusal, OverwriteStop, OverwritesDeclined, errorOfType } from "./overwrites.js";
 import { formatterFailure } from "./phase-managed-files.js";
+import {
+  LEFTOVER_LOCK_REMEDY,
+  notManagedError,
+  reportedMode,
+  unknownModeError,
+} from "./mode-stops.js";
 import { phaseLine, unrecordedFileEntries } from "./phase-lines.js";
+import { findProjectMode } from "./project-mode.js";
 import { deriveProjectPhase } from "./project-phase.js";
 import { validateRecipe } from "./recipe.js";
+import { LOCK_PATH, STATE_PATH, TRANSACTION_PATH } from "./record-paths.js";
 import { artifactReleaseNotesUrl, isArtifactHealthy } from "./artifact-status-report.js";
 import {
   artifactCommand,
   artifactTagFlags,
   artifactUpdateCommand,
+  calaveraCommand,
 } from "./project-local-commands.js";
 import {
   createEmptyState,
@@ -92,14 +102,12 @@ import {
   uncheckedCopyFiles,
 } from "./package-copies.js";
 
-export const LOCK_PATH = ".calavera/artifacts.lock.json";
-export const STATE_PATH = ".calavera/state.json";
+export { LOCK_PATH, STATE_PATH, TRANSACTION_PATH };
 /** The mode every `artifacts` command that writes the state records (ADR-0035, Decision 1). */
 const MANAGED = true;
 export const CACHE_ROOT = ".calavera/cache";
 export const CACHE_PATH = `${CACHE_ROOT}/npm`;
 export const PACKAGE_PATH = ".calavera/packages";
-export const TRANSACTION_PATH = ".calavera/artifact-transaction.json";
 export const TRANSACTION_ROOT = ".calavera/.transactions";
 /**
  * The lock a command holds while it recovers, stages, and commits artifact transactions (#611).
@@ -437,6 +445,7 @@ async function pendingTransactionReport(config, commandName, rollbackFiles) {
   return {
     command: commandName,
     dryRun: false,
+    managed: null,
     offline: true,
     updateAllCommand: null,
     checkUpdatesCommand: null,
@@ -571,7 +580,9 @@ export async function prepareArtifactSources(recipe, dryRun, services = {}, pref
   const lockedIds = new Set(lock.artifacts.map(({ id }) => id));
   const unlocked = selections.filter(({ id }) => !lockedIds.has(id));
   if (unlocked.length === 0) {
-    const locked = await lockedArtifactSources(recipe, dryRun, services);
+    const locked = await lockedArtifactSources(recipe, dryRun, services, {
+      managed: approval.managed,
+    });
     try {
       assertApprovedCopies(locked.copies.writes, approval.copies, approval.dryRunCommand);
     } catch (error) {
@@ -595,6 +606,7 @@ export async function prepareArtifactSources(recipe, dryRun, services = {}, pref
     { ai: selections.filter(({ id }) => lockedIds.has(id)) },
     dryRun,
     services,
+    { managed: approval.managed },
   );
   /** @type {Awaited<ReturnType<typeof installUnlockedArtifacts>> | undefined} */
   let staged;
@@ -958,8 +970,9 @@ function assertApprovedCopies(writes, approved, dryRunCommand) {
  * @param {{ ai?: unknown }} recipe
  * @param {boolean} [dryRun]
  * @param {ArtifactServices} [services]
- * @param {{ shapeCheck?: boolean }} [options] Without `shapeCheck`, copies that match their lock
- *   are not checked against the formatter (Decision 5), as for copies an install just wrote.
+ * @param {{ shapeCheck?: boolean, managed?: boolean }} [options] Without `shapeCheck`, copies that
+ *   match their lock are not checked against the formatter (Decision 5), as for copies an install just
+ *   wrote. `managed` is false in a project that Calavera does not manage, for the remedies.
  * @returns {Promise<{ sources: Map<string, string>, copies: PackageCopyPlan, restore: RestoreCopies, dispose: () => Promise<void> }>}
  *   `restore` returns the failures to remove its staging folder, which the caller reports.
  */
@@ -967,7 +980,7 @@ export async function lockedArtifactSources(
   recipe,
   dryRun = false,
   services = {},
-  { shapeCheck = true } = {},
+  { shapeCheck = true, managed = true } = {},
 ) {
   await recoverArtifactTransaction({ readOnly: dryRun });
   const registry = artifactRegistry(services);
@@ -1036,6 +1049,7 @@ export async function lockedArtifactSources(
         await temporaryFolder("calavera-locked-artifact-"),
         dryRun,
         registry,
+        managed,
       );
       // Decision 4: the rebuilt bytes are the locked tarball's, so a formatted payload whose hash
       // differs from the lock's means that something other than the package changed, such as the
@@ -1350,8 +1364,9 @@ async function copyCacheForDryRun(source, destination) {
  * @param {string} temporaryRoot An empty folder outside the project.
  * @param {boolean} dryRun
  * @param {ArtifactRegistry} registry
+ * @param {boolean} [managed] False in a project that Calavera does not manage, for the remedies.
  */
-export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registry) {
+export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registry, managed = true) {
   const stage = join(temporaryRoot, "package");
   const cache = dryRun ? join(temporaryRoot, "cache") : resolve(CACHE_PATH);
   try {
@@ -1373,7 +1388,7 @@ export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registr
       // The rebuild has no recipe path, so the remedy names the update command's flags in words.
       throw Object.assign(
         new Error(
-          `${integrityMismatch(resolution, entry, "the artifact lock records")}, so Calavera stopped before it rebuilt the locked package ${entry.id}, which is missing from, or changed in, ${PACKAGE_PATH}. A published version does not change, so the project's artifact cache in ${CACHE_PATH}, the registry, or the npm configuration that selects it may have changed. Check that the registry is the one you expect. To lock what it serves on purpose, run create-project-calavera artifacts update ${[entry.id, ...artifactTagFlags(entry.tag)].join(" ")}, with --config when the recipe is not calavera.config.json, which resolves the artifact again and locks what the registry serves.`,
+          `${integrityMismatch(resolution, entry, "the artifact lock records")}, so Calavera stopped before it rebuilt the locked package ${entry.id}, which is missing from, or changed in, ${PACKAGE_PATH}. A published version does not change, so the project's artifact cache in ${CACHE_PATH}, the registry, or the npm configuration that selects it may have changed. Check that the registry is the one you expect. ${managed ? `To lock what it serves on purpose, run create-project-calavera artifacts update ${[entry.id, ...artifactTagFlags(entry.tag)].join(" ")}, with --config when the recipe is not calavera.config.json, which resolves the artifact again and locks what the registry serves.` : LEFTOVER_LOCK_REMEDY}`,
         ),
         { code: INTEGRITY_MISMATCH },
       );
@@ -1388,7 +1403,7 @@ export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registr
         // does; that download replaces the failing entry and keeps the rest of the cache.
         throw Object.assign(
           new Error(
-            `The project's artifact cache in ${CACHE_PATH} holds other bytes for ${entry.id} ${entry.version} than its lock entry's integrity allows, so Calavera stopped before it rebuilt the locked package. The cache may have been changed or damaged, and it keeps the bytes so you can inspect them. Run create-project-calavera artifacts install, with --config when the recipe is not calavera.config.json, which downloads the locked versions again, checks them against the lock, and replaces the cache entry that fails. Only if that does not recover the package, remove ${CACHE_PATH} and run it again.`,
+            `The project's artifact cache in ${CACHE_PATH} holds other bytes for ${entry.id} ${entry.version} than its lock entry's integrity allows, so Calavera stopped before it rebuilt the locked package. The cache may have been changed or damaged, and it keeps the bytes so you can inspect them. ${managed ? `Run create-project-calavera artifacts install, with --config when the recipe is not calavera.config.json, which downloads the locked versions again, checks them against the lock, and replaces the cache entry that fails. Only if that does not recover the package, remove ${CACHE_PATH} and run it again.` : LEFTOVER_LOCK_REMEDY}`,
             { cause: error },
           ),
           { code: "EINTEGRITY" },
@@ -1405,15 +1420,29 @@ export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registr
 }
 
 /**
+ * Stops a command that changes Calavera's records in a project that Calavera does not manage, or whose
+ * mode it cannot tell (ADR-0035, Decision 4). It comes after the checks of the command's own input.
+ *
+ * @param {string} command
+ * @param {unknown} recipe
+ * @param {string} config
+ */
+async function requireManagedProject(command, recipe, config) {
+  const mode = await findProjectMode();
+  if (mode.mode === "unknown") throw unknownModeError(mode, { again: `run ${command} again` });
+  if (mode.mode === "not-managed") throw notManagedError(command, { recipe, config });
+}
+
+/**
  * @param {ArtifactOptions} options
  * @param {() => Promise<ProjectFormatter>} loadFormatter Formats the recipe the migration writes.
  */
 async function migrateRecipe(options, loadFormatter) {
   const text = await readFile(options.config, "utf8");
   const recipe = /** @type {Record<string, unknown>} */ (parseJSON(text, options.config));
-  if (!Array.isArray(recipe.ai)) return { command: "artifacts migrate", migrated: 0 };
+  const items = Array.isArray(recipe.ai) ? recipe.ai : undefined;
   let migrated = 0;
-  const ai = recipe.ai.map((/** @type {unknown} */ item) => {
+  const ai = items?.map((/** @type {unknown} */ item) => {
     if (!item || typeof item !== "object" || Array.isArray(item) || !("src" in item)) return item;
     // #1024: recipe validation trims a legacy src, so the migration trims it too.
     const src = String(item.src).trim();
@@ -1423,6 +1452,8 @@ async function migrateRecipe(options, loadFormatter) {
     const target = "target" in item ? item.target : undefined;
     return { id: artifact.id, ...(target ? { target } : {}) };
   });
+  await requireManagedProject("artifacts migrate", recipe, options.config);
+  if (ai === undefined) return { command: "artifacts migrate", migrated: 0 };
   if (migrated > 0) {
     const path = relative(process.cwd(), resolve(options.config));
     // #1078: the recipe is written back from its parsed value, so a hand-edited recipe can lose a
@@ -1493,6 +1524,12 @@ async function artifactStatus(
   /** @param {string[]} positionals @param {string[]} [flags] */
   const command = (positionals, flags) =>
     artifactCommand(recipe, options.config, positionals, flags);
+  // The writing `artifacts` commands stop in a project that Calavera does not manage, so the report
+  // names none there (ADR-0035, Decision 4).
+  const namesWriters = phase.mode?.mode !== "not-managed";
+  const install = namesWriters
+    ? command(["install"])
+    : calaveraCommand(recipe, options.config, ["apply"], ["--dry-run"]);
   const state = await readState();
   const lockEntries = phase.artifacts.filter(({ lockEntry }) => lockEntry !== null);
   // #960: checking for updates resolves every lock entry and unlocked selection through the cache.
@@ -1501,14 +1538,16 @@ async function artifactStatus(
   // planned and the project's cache used only with a state file, in composed, applied, or drifted.
   // In any other phase, such as once the state is gone, the report resolves through a temporary
   // cache, as a dry run does, and writes nothing. A read-only report (#1052) never plans it.
-  const writesCache =
+  const joinsRecords =
     !readOnly &&
     phase.records?.state === true &&
     ["composed", "applied", "drifted"].includes(phase.phase);
   // #1209: the update check fills the registry cache in `.calavera/cache` even when the cache block
   // is already recorded and `commitArtifactCacheBlock` writes nothing, so a linked `.calavera` stops
   // the report and its dry run here, as it stops an install.
-  if (resolvesPackages && writesCache) await refuseLinkedArtifactFolders([dirname(CACHE_ROOT)]);
+  if (resolvesPackages && joinsRecords) await refuseLinkedArtifactFolders([dirname(CACHE_ROOT)]);
+  // ADR-0035, Decision 4: only a project that Calavera manages gets the block and the cache.
+  const writesCache = joinsRecords && phase.mode?.mode === "managed";
   const cacheBlock =
     resolvesPackages && writesCache
       ? await planArtifactCacheBlock(
@@ -1579,7 +1618,7 @@ async function artifactStatus(
           tag: entry.tag,
           // `artifacts update` refuses an artifact the recipe does not select.
           followLatestCommand:
-            entry.tag === "next" && selectedIds.has(entry.id)
+            namesWriters && entry.tag === "next" && selectedIds.has(entry.id)
               ? artifactUpdateCommand(recipe, options.config, entry.id, "latest")
               : null,
           retryCommand,
@@ -1604,12 +1643,12 @@ async function artifactStatus(
             : null,
         // `artifacts update` refuses an artifact the recipe does not select.
         updateCommand:
-          updateAvailable && selectedIds.has(entry.id)
+          namesWriters && updateAvailable && selectedIds.has(entry.id)
             ? artifactUpdateCommand(recipe, options.config, entry.id, entry.tag)
             : null,
         // #1111: `artifacts install` drops a leftover lock entry, so it is the entry's remedy.
         installCommand:
-          selected === false && condition.name === "missing" ? command(["install"]) : null,
+          namesWriters && selected === false && condition.name === "missing" ? install : null,
         // #992: without a recipe, status cannot say which lock entries an install would drop.
         selected,
         updateCheckFailure,
@@ -1661,7 +1700,7 @@ async function artifactStatus(
         updateAvailable: false,
         releaseNotesUrl: null,
         updateCommand: null,
-        installCommand: command(["install"]),
+        installCommand: install,
         selected: true,
         updateCheckFailure,
         condition,
@@ -1693,6 +1732,10 @@ async function artifactStatus(
     return {
       command: `artifacts ${options.artifactAction}`,
       dryRun: options.dryRun,
+      ...reportedMode(
+        /** @type {import("./project-mode.js").ProjectMode} */ (phase.mode),
+        await realpath(process.cwd()),
+      ),
       offline: !options.checkUpdates,
       updateAllCommand: updateAll
         ? command(["update"], ["--all", ...artifactTagFlags(channel)])
@@ -2194,7 +2237,16 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
   // unknown id or legacy src, which the message names by its position, and a legacy entry that
   // selects an artifact needing wiring or inputs (#1125).
   validateRecipe(recipe);
-  assertNoLegacyEntryNeedsWiring(recipe.ai);
+  const command = updating ? "artifacts update" : "artifacts install";
+  const legacyRefusal = legacyEntryWiringRefusal(
+    recipe.ai,
+    "Calavera stopped before writing anything",
+  );
+  if (legacyRefusal !== undefined) {
+    // The refusal names `artifacts migrate`, which stops for the mode as well.
+    await requireManagedProject(command, recipe, options.config);
+    throw new Error(legacyRefusal.migrate);
+  }
   const selections = normalizeSelections(recipe.ai);
   const currentLock = await readLock();
   const lockedById = new Map(currentLock.artifacts.map((entry) => [entry.id, entry]));
@@ -2216,7 +2268,6 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
   // for `artifacts install` or `artifacts update --all`, which request every selection.
   // `normalizeSelections` maps the recipe's `ai` items one to one, so an index marks both.
   const staged = selections.map(({ id }) => requestedIds.has(id) || lockedById.has(id));
-  const command = updating ? "artifacts update" : "artifacts install";
   const stagedRecipe = Array.isArray(recipe.ai)
     ? {
         ...recipe,
@@ -2229,6 +2280,7 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
   // #1193: a linked folder stops the command before the cache block below writes anything.
   await refuseLinkedArtifactFolders(artifactInstallFolders(stagedRecipe, stagedSelections));
   await refuseDanglingLink(STATE_PATH);
+  await requireManagedProject(command, recipe, options.config);
   // #960: the cache block is planned and committed before anything resolves, so an edited block
   // stops the command before the registry fills the cache, and a cache the registry fills is
   // ignored even when the install fails afterwards. The install then reads the recorded block

@@ -1,6 +1,7 @@
 // @ts-check
 import { LOCK_PATH, PACKAGE_PATH, STATE_PATH } from "./artifact-lifecycle.js";
 import { BASE_SKILL_PATH } from "./ai/artifacts.js";
+import { unknownModeReason } from "./mode-stops.js";
 import { calaveraCommand } from "./project-local-commands.js";
 
 /**
@@ -54,8 +55,7 @@ export function phaseLine(
   const messages = {
     // The pending-transaction report gives its own line, with the files and the remedy.
     "pending-transaction": () => "An artifact operation stopped before its rollback ran.",
-    unmanaged: () =>
-      `No recipe, state, or lock exists here, so Calavera does not manage this project. ${capitalize(elsewhere)}, or run ${run("init")} to start.`,
+    unmanaged: () => unmanagedMessage(result, run, elsewhere),
     bootstrapped: () =>
       `The project is bootstrapped and has no recipe yet, so run ${run("init")}, or ${elsewhere}. If an eject stopped partway, run ${run("eject")} again.`,
     composed: () => `The recipe in ${config} is not applied yet, so run ${run("apply")}.`,
@@ -67,7 +67,47 @@ export function phaseLine(
     readOnly && result.managedFiles.some(({ condition }) => condition.name === "not-checked")
       ? " This read-only report does not run the project's formatter, so run doctor for the condition of the managed files that need it."
       : "";
-  return { level, message: `${messages[result.phase]()}${notChecked}` };
+  // The state records `false` only while a run is not finished (ADR-0035, Decision 1).
+  const isUnfinishedRun = result.mode?.mode === "not-managed" && result.mode.reason === "recorded";
+  const message = isUnfinishedRun
+    ? unfinishedRunMessage(result, run, calaveraCommand(recipe, config, ["apply"], ["--dry-run"]))
+    : messages[result.phase]();
+  return { level, message: `${message}${notChecked}` };
+}
+
+/**
+ * The line of a folder without records, which is what a finished apply or `eject` leaves in a project
+ * that Calavera does not manage (ADR-0035, Decision 4).
+ *
+ * @param {ProjectPhaseResult} result
+ * @param {(...positionals: string[]) => string} run
+ * @param {string} elsewhere
+ */
+function unmanagedMessage({ mode }, run, elsewhere) {
+  const found = "No recipe, state, or lock exists here";
+  if (mode?.mode === "unknown") {
+    return `${found}. ${unknownModeReason(mode, "run this command again")}`;
+  }
+  if (mode?.mode === "managed") {
+    return `${found}, but Calavera manages ${mode.directory} in the same workspace. Run this command there, or run ${run("init")} to add tooling to this folder.`;
+  }
+  return `${found}, so Calavera does not manage this project. That is expected after an apply or an eject. If the recipe is saved elsewhere, ${elsewhere.replace(/ when .*$/, "")}. Only --managed --new creates a project that Calavera manages.`;
+}
+
+/**
+ * The line of a run in a project that Calavera does not manage which stopped before it removed the
+ * records (ADR-0035, Decision 7).
+ *
+ * @param {ProjectPhaseResult} result
+ * @param {(...positionals: string[]) => string} run
+ * @param {string} dryRun
+ */
+function unfinishedRunMessage({ records }, run, dryRun) {
+  const found =
+    "Calavera does not manage this project, and an apply did not finish here, so some of Calavera's own files remain.";
+  return records?.recipe
+    ? `${found} Run ${dryRun} and then apply to finish it, or run ${run("eject")} to remove those files.`
+    : `${found} Run ${run("eject")} to remove them.`;
 }
 
 /**
@@ -135,11 +175,6 @@ function incompleteMessage(result, run, config) {
       : "";
   const found = [remainText, missingText].filter(Boolean).join(", but ");
   return `Some of Calavera's records are gone: ${found}. If the recipe is saved elsewhere, pass --config <path>; otherwise restore the missing record from version control, or run ${run("eject")} to finish removing Calavera's footprint.`;
-}
-
-/** @param {string} text */
-function capitalize(text) {
-  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 }
 
 /**

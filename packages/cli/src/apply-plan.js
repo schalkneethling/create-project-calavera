@@ -381,6 +381,23 @@ export function isNotManagedPlan(onDisk) {
 }
 
 /**
+ * What a plan for the other mode does not show, as the rest of a sentence that starts "when Calavera".
+ *
+ * @param {boolean} managed Whether Calavera manages the project now.
+ * @param {string} [managedBy] The other folder of the workspace that decides it, if one does.
+ */
+export function otherModeProblem(managed, managedBy) {
+  if (!managed) {
+    return "managed this project, and it does not manage it now, so the plan does not show what apply would remove";
+  }
+  const now =
+    managedBy === undefined
+      ? "it manages it now"
+      : `it manages it now, because it manages ${managedBy} in the same workspace`;
+  return `did not manage this project, and ${now}, so apply would keep the files the plan lists as removed`;
+}
+
+/**
  * Checks the plan apply read against the run, the recipe, and the lock it applies, in the order
  * ADR-0024, Decision 3, ADR-0031, Decision 6, and ADR-0035, Decision 6, fix, so a changed recipe or
  * lock is reported as such and never as a damaged plan, and returns the artifacts to install at the
@@ -390,7 +407,7 @@ export function isNotManagedPlan(onDisk) {
  * A missing plan returns undefined: apply then resolves each tag, as before the plan existed.
  *
  * @param {PlanOnDisk} onDisk
- * @param {{ recipeHash: string, lockHash: string | null, unlockedIds: string[], dryRunCommand: string, managed: boolean, force: boolean, commands: import("./overwrites.js").OverwriteCommands }} expected
+ * @param {{ recipeHash: string, lockHash: string | null, unlockedIds: string[], dryRunCommand: string, managed: boolean, managedBy?: string, force: boolean, commands: import("./overwrites.js").OverwriteCommands }} expected
  * @returns {{ artifacts: (PlannedArtifact & { package: string })[], packageCopies: PlannedPackageCopy[], overwrites: import("./overwrites.js").PlannedOverwrite[], removals: PlannedRemoval[] } | undefined}
  */
 export function plannedArtifacts(onDisk, expected) {
@@ -435,7 +452,7 @@ export function plannedArtifacts(onDisk, expected) {
   }
   if (plan.managed !== expected.managed) {
     throw new Error(
-      `${APPLY_PLAN_PATH} was written when Calavera ${plan.managed ? "managed this project, and it does not manage it now, so the plan does not show what apply would remove" : "did not manage this project, and it manages it now, so apply would keep the files the plan lists as removed"}. Calavera stopped before writing anything. ${remedy}`,
+      `${APPLY_PLAN_PATH} was written when Calavera ${otherModeProblem(expected.managed, expected.managedBy)}. Calavera stopped before writing anything. ${remedy}`,
     );
   }
   if (plan.force !== expected.force) {

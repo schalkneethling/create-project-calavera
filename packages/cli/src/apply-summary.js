@@ -120,7 +120,7 @@ const installedRecipe = ({ recipe, managed }) =>
  * @param {ApplyResult} result
  * @returns {SummaryLine}
  */
-function completedHeadline({ removals = [] }) {
+export function completedHeadline({ removals = [] }) {
   return isUnfinished(removals)
     ? warn(
         "Calavera applied the recipe, and the tooling is in place, but the cleanup is not finished. What stayed is under Cleanup, with the reason.",
@@ -219,7 +219,7 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
  * @param {ApplyResult} result
  * @returns {SummaryLine[]}
  */
-function cleanupLines({ dryRun, managed, removals = [], footprintNotes = [] }) {
+export function cleanupLines({ dryRun, managed, removals = [], footprintNotes = [] }) {
   if (managed !== false) return [];
   // A cleanup that kept everything can have found that Calavera manages the project by now.
   const keptAll =

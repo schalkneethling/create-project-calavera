@@ -1,0 +1,69 @@
+// @ts-check
+// What a command says when it stops for the mode of the project (ADR-0035, Decisions 4 and 8), and how
+// a result reports the mode.
+import { CONFIG_FILE, artifactCommand, calaveraCommand } from "./project-local-commands.js";
+import { LOCK_PATH } from "./record-paths.js";
+
+/** @typedef {import("./project-mode.js").ProjectMode} ProjectMode */
+
+/**
+ * What settles a lock that does not fit, in a project that Calavera does not manage. Only an apply that
+ * did not finish leaves one there, beside the state that records the mode, so nothing is lost with it.
+ */
+export const LEFTOVER_LOCK_REMEDY = `An earlier apply that did not finish left ${LOCK_PATH}. Delete that file, then run the dry run and apply again, which look up each artifact anew.`;
+
+/** @param {unknown} error */
+const messageOf = (error) => (error instanceof Error ? error.message : String(error));
+
+/**
+ * Why Calavera cannot tell whether it manages the project, and what settles it.
+ *
+ * @param {ProjectMode} mode One that is `unknown`.
+ * @param {string} again What the person does once that is settled, such as "run apply again".
+ */
+export function unknownModeReason({ directory, reason, cause }, again) {
+  return reason === "pending-transaction"
+    ? `Calavera cannot tell whether it manages this project, because an artifact operation stopped partway in ${directory}. Run ${artifactCommand(undefined, CONFIG_FILE, ["status"])} in that folder, which rolls it back, and then ${again}.`
+    : `Calavera cannot tell whether it manages this project, because it cannot read a file or folder that says so, starting from ${directory}: ${messageOf(cause).replace(/\.$/, "")}. Fix that, or restore the file from version control, and then ${again}. Do not delete a state or a lock file instead, because Calavera then takes the folder for one that it does not manage.`;
+}
+
+/**
+ * The stop of a command in a project whose mode is unknown.
+ *
+ * @param {ProjectMode} mode
+ * @param {{ stopped?: string, again: string }} words
+ */
+export function unknownModeError(
+  mode,
+  { stopped = "Calavera stopped before writing anything", again },
+) {
+  return new Error(`${stopped}. ${unknownModeReason(mode, again)}`, { cause: mode.cause });
+}
+
+/**
+ * The stop of a command that works only in a project that Calavera manages.
+ *
+ * @param {string} command
+ * @param {{ recipe: unknown, config: string }} options For the `apply` command that the stop names.
+ */
+export function notManagedError(command, { recipe, config }) {
+  return new Error(
+    `${command} works only in a project that Calavera manages, and Calavera does not manage this one, so it stopped before writing anything. To add tooling here, run ${calaveraCommand(recipe, config, ["apply"], ["--dry-run"])}, and then apply. No command brings an existing project under management; to start a new project that Calavera manages, run Calavera with --managed --new.`,
+  );
+}
+
+/**
+ * The mode as a result reports it: `managedBy` names the folder that decided it, when that is another
+ * folder of the workspace.
+ *
+ * @param {ProjectMode} mode
+ * @param {string} root The project folder, as a real, absolute path.
+ * @returns {{ managed: boolean | null, managedBy?: string }}
+ */
+export function reportedMode({ mode, directory }, root) {
+  if (mode === "unknown") return { managed: null };
+  return {
+    managed: mode === "managed",
+    ...(mode === "managed" && directory !== root ? { managedBy: directory } : {}),
+  };
+}

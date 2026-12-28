@@ -17,6 +17,7 @@ import { artifactForId } from "@schalkneethling/calavera-artifact-core";
 
 import { resolveAiArtifacts } from "./artifacts.js";
 import { planClaudeSettings, runsSkill } from "./claude-settings.js";
+import { LEFTOVER_LOCK_REMEDY } from "../mode-stops.js";
 import { isPathInside } from "../utils/fs.js";
 import { jsonSyntaxProblem } from "../utils/parse-position.js";
 import {
@@ -192,6 +193,7 @@ export function installedSkillDirectory(id, installed) {
  * @param {(id: string) => string | undefined} [options.skillDirectoryFor] Where a deselected skill was installed, so apply can tell its Claude Code groups from the person's.
  * @param {string} [options.cwd]
  * @param {(id: string) => ArtifactWiring | undefined} [options.wiringFor]
+ * @param {boolean} [options.managed] Whether Calavera manages the project, for the remedy of an error.
  * @param {string} [options.stopped] When a conflict stops the run, for the error.
  * @returns {Promise<{ files: WiringFile[], changes: WiringChange[], records: WiringRecord[] }>}
  */
@@ -203,6 +205,7 @@ export async function planArtifactWiring({
   skillDirectoryFor = (id) => installedSkillDirectory(id, []),
   cwd = process.cwd(),
   wiringFor = catalogWiring,
+  managed = true,
   stopped = "before writing anything",
 }) {
   /** @type {Map<string, { original: string | undefined, contents: string | undefined }>} */
@@ -341,7 +344,7 @@ export async function planArtifactWiring({
         const fragmentText = await readIfPresent(fragmentPath);
         if (fragmentText === undefined) {
           throw new Error(
-            `${artifact.id} wires Claude Code with ${wiring.claudeCode}, but the installed payload in ${artifact.payloadDirectory} has no such file, so the installed version does not match this version of Calavera. Run create-project-calavera artifacts update ${artifact.id}, then run apply again.`,
+            `${artifact.id} wires Claude Code with ${wiring.claudeCode}, but the installed payload in ${artifact.payloadDirectory} has no such file, so the installed version does not match this version of Calavera. ${managed ? `Run create-project-calavera artifacts update ${artifact.id}, then run apply again.` : LEFTOVER_LOCK_REMEDY}`,
           );
         }
         fragment = fillFragment(JSON.parse(fragmentText), inputs);

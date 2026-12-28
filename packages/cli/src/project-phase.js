@@ -23,8 +23,10 @@ import {
   TRANSACTION_PATH,
 } from "./artifact-lifecycle.js";
 import { artifactWiringFindings, installedSkillDirectory } from "./ai/artifact-wiring.js";
+import { LEFTOVER_LOCK_REMEDY } from "./mode-stops.js";
 import { classifyManagedFiles, DRIFTED_FILE_CONDITIONS } from "./phase-managed-files.js";
 import { compareUnrecordedOutputs } from "./phase-unrecorded-files.js";
+import { findProjectMode } from "./project-mode.js";
 import { optionalStringArray, stateShowsEarlierApply } from "./state.js";
 import { fileExists, isPathInside, readJSON } from "./utils/fs.js";
 import { isPlainObject } from "./utils/guards.js";
@@ -91,6 +93,8 @@ import { isPlainObject } from "./utils/guards.js";
  * @property {PhaseWiringFinding[]} wiringFindings Empty without a recipe and while a transaction
  *   is pending.
  * @property {ProjectRecords | null} records Null while a transaction is pending.
+ * @property {import("./project-mode.js").ProjectMode | null} mode Whether Calavera manages the project
+ *   (ADR-0035, Decision 2). Null while a transaction is pending.
  * @property {string[] | null} rollbackFiles While a transaction is pending, the project paths the
  *   rollback would restore or remove, or null when the journal cannot be read. Null otherwise.
  */
@@ -142,6 +146,7 @@ export async function deriveProjectPhase({
       managedFilePlanProblem: null,
       wiringFindings: [],
       records: null,
+      mode: null,
       rollbackFiles: await pendingRollbackFiles(),
     };
   }
@@ -152,6 +157,10 @@ export async function deriveProjectPhase({
   const stateFound = await fileExists(STATE_PATH);
   const state = await readState();
   const lock = await readLock();
+  const mode = await findProjectMode();
+  // The writing `artifacts` commands stop in a project that Calavera does not manage, so no reason
+  // names one there (ADR-0035, Decision 4).
+  const namesInstall = mode.mode !== "not-managed";
   const baseSkillRecorded = state.aiArtifacts.some(({ path }) => path === BASE_SKILL_PATH);
 
   /** @type {ProjectRecords} */
@@ -171,7 +180,7 @@ export async function deriveProjectPhase({
   /** @type {ClassifiedArtifact[]} */
   const artifacts = [];
   for (const [index, entry] of lock.artifacts.entries()) {
-    assertLockEntryShape(entry, index);
+    assertLockEntryShape(entry, index, namesInstall);
     const outputs = await artifactOutputs(entry.type, entry.destination, entry.target, hashes);
     const selected = recipeFound ? selectedIds.has(entry.id) : null;
     artifacts.push({
@@ -179,7 +188,7 @@ export async function deriveProjectPhase({
       lockEntry: entry,
       selected,
       outputs,
-      condition: lockedCondition(entry, index, selected, outputs),
+      condition: lockedCondition(entry, index, selected, outputs, namesInstall),
       unrecordedFiles: [],
     });
   }
@@ -196,7 +205,7 @@ export async function deriveProjectPhase({
       lockEntry: null,
       selected: true,
       outputs,
-      condition: unlockedCondition(selection.id, outputs),
+      condition: unlockedCondition(selection.id, outputs, namesInstall),
       unrecordedFiles: [],
     });
     unlocked.push({
@@ -233,6 +242,7 @@ export async function deriveProjectPhase({
     managedFilePlanProblem: planProblem,
     wiringFindings,
     records,
+    mode,
     rollbackFiles: null,
   };
 }
@@ -248,9 +258,10 @@ export async function deriveProjectPhase({
  *
  * @param {unknown} entry
  * @param {number} index
+ * @param {boolean} namesInstall Whether `artifacts install` works in this project.
  * @returns {asserts entry is ArtifactLockEntry}
  */
-function assertLockEntryShape(entry, index) {
+function assertLockEntryShape(entry, index, namesInstall) {
   const problem = !isPlainObject(entry)
     ? "is not an object"
     : typeof entry.id !== "string" || !ARTIFACT_ID.test(entry.id)
@@ -268,7 +279,7 @@ function assertLockEntryShape(entry, index) {
                 : undefined;
   if (problem !== undefined) {
     throw new Error(
-      `${LOCK_PATH} artifacts[${index}] ${problem}, so Calavera cannot check it. Restore the lock from version control, or run artifacts install to write it again.`,
+      `${LOCK_PATH} artifacts[${index}] ${problem}, so Calavera cannot check it. ${namesInstall ? "Restore the lock from version control, or run artifacts install to write it again." : LEFTOVER_LOCK_REMEDY}`,
     );
   }
 }
@@ -504,14 +515,15 @@ function unreadablePhrase(outputs) {
  * @param {number} index
  * @param {boolean | null} selected
  * @param {ArtifactOutput[]} outputs
+ * @param {boolean} namesInstall Whether `artifacts install` works in this project.
  * @returns {Condition}
  */
-function lockedCondition(entry, index, selected, outputs) {
+function lockedCondition(entry, index, selected, outputs, namesInstall) {
   const locked = `The lock entry artifacts[${index}] records ${entry.id}`;
   // #992: install and update drop the entry of an artifact the recipe no longer selects.
   const leftover =
     selected === false
-      ? `, the recipe no longer selects it, so artifacts install drops its lock entry`
+      ? `, the recipe no longer selects it${namesInstall ? ", so artifacts install drops its lock entry" : ""}`
       : "";
   const missing = pathsWhere(
     outputs,
@@ -555,9 +567,10 @@ function lockedCondition(entry, index, selected, outputs) {
  *
  * @param {string} id
  * @param {ArtifactOutput[]} outputs
+ * @param {boolean} namesInstall Whether `artifacts install` works in this project.
  * @returns {Condition}
  */
-function unlockedCondition(id, outputs) {
+function unlockedCondition(id, outputs, namesInstall) {
   const unlocked = `The recipe selects ${id}, which has no lock entry`;
   const missing = pathsWhere(
     outputs,
@@ -578,7 +591,7 @@ function unlockedCondition(id, outputs) {
   if (outputs.every(({ installed, managed }) => installed && managed)) {
     return {
       name: "pending",
-      reason: `${unlocked}, but its files are present and match what the state records, so artifacts install records it in the lock.`,
+      reason: `${unlocked}, but its files are present and match what the state records${namesInstall ? ", so artifacts install records it in the lock" : ""}.`,
     };
   }
   const unrecorded = pathsWhere(
@@ -596,6 +609,6 @@ function unlockedCondition(id, outputs) {
   }
   return {
     name: "pending",
-    reason: `${unlocked} yet, so artifacts install or apply installs it.`,
+    reason: `${unlocked} yet, so ${namesInstall ? "artifacts install or apply" : "apply"} installs it.`,
   };
 }

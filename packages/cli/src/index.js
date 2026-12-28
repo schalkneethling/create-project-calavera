@@ -66,6 +66,7 @@ import {
   deleteApplyPlan,
   isForcePlan,
   isNotManagedPlan,
+  otherModeProblem,
   oldPlanPaths,
   removeOldPlanFiles,
   lockHash,
@@ -103,6 +104,7 @@ import {
   reasonRecordsArrived,
   reasonRecordsChanged,
   recordWrite,
+  isUnfinished,
   removeCalaveraFolder,
   seenRecords,
 } from "./footprint-cleanup.js";
@@ -179,7 +181,7 @@ import {
   rootOnlyIntegrationRefusal,
 } from "./repository-root.js";
 import { resolveArtifactInputs } from "./ai/artifact-inputs.js";
-import { assertNoLegacyEntryNeedsWiring, legacyEntryWiringRefusal } from "./ai/recipe-items.js";
+import { legacyEntryWiringRefusal } from "./ai/recipe-items.js";
 import { defaultBranchWarnings, resolveIntegrationInputs } from "./integration-inputs.js";
 import {
   artifactWiringWarnings,
@@ -268,6 +270,12 @@ import {
 } from "./ai/artifacts.js";
 import { BOOTSTRAP_SKILL_ID } from "./ai/catalog.js";
 import { runnerCommand } from "./project-local-commands.js";
+import {
+  notManagedError,
+  reportedMode,
+  unknownModeError,
+  unknownModeReason,
+} from "./mode-stops.js";
 import { findProjectMode } from "./project-mode.js";
 import {
   createEmptyState,
@@ -409,7 +417,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {import("./overwrites.js").OverwriteCommands} [overwriteCommands] The commands a stop about an overwrite, or about the plan's `force`, tells the person to run.
  * @property {boolean} [overwritesNeedDryRun] Only a dry run can approve an overwrite. `apply_recipe` passes it, because its `assumeYes` does not come from the person (ADR-0031, Decision 2).
  * @property {import("./overwrites.js").PlannedOverwrite[]} [approvedOverwrites] The overwrites a dry run showed, as `init --apply` passes them in memory. An empty list approves none (ADR-0031, Decision 7).
- * @property {boolean} [managed] False when Calavera does not manage the project: apply then removes Calavera's own files at its end (ADR-0035, Decision 1). No command passes it yet.
+ * @property {boolean} [approvedManaged] The mode a dry run showed, passed in memory as `approvedOverwrites` is. Apply stops when the mode is another one now (ADR-0035, Decision 6).
  * @property {import("./apply-plan.js").PlannedRemoval[]} [approvedRemovals] The removals a dry run of a project that is not managed showed, passed in memory as `approvedOverwrites` is (ADR-0035, Decision 6).
  * @property {(overwrites: import("./overwrites.js").Overwrite[], removals: import("./footprint-cleanup.js").ListedRemoval[]) => Promise<boolean>} [confirmOverwrites] Replaces the terminal question about the overwrites and the removals, so tests can answer it. It is used only where apply could prompt.
  * @property {{ directory: string, config: string, manifestChoice?: ManifestChoice }} [commandOrigin] Where the person ran the command, as absolute paths: the directory and the recipe file they named, and their manifest choice, when apply runs in another directory under apply-at-ancestor or reads a recipe it copies from outside the project (ADR-0025, Decision 6). `forceDryRunFor` builds each printed command from it.
@@ -420,6 +428,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {boolean} [checkUpdates]
  * @property {boolean} [init]
  * @property {string[]} [newArgs] Tokens after `--new`, forwarded verbatim to `vp create`.
+ * @property {boolean} [managed] Whether `--managed` came before `--new`, so Calavera manages the new project (ADR-0035, Decision 3).
  * @property {string} [newConfig] Recipe path given with `--config` before `--new`, copied into the scaffold.
  * @property {boolean} [configGiven] Whether `--config` was on the command line, whatever its value, before `--new` when `--new` is given. With it, the agent bootstrap follows the recipe for the base skill (ADR-0026, Decision 1).
  * @property {BootstrapRecipe} [bootstrapRecipe] The recipe `--new` validated before `vp create` ran, so the bootstrap in the scaffold follows it without reading a file again (ADR-0026, Decision 3).
@@ -492,9 +501,9 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @typedef {{ script: string, reason: string }} ScriptOmission
  * @typedef {{ step: string, reason: string }} QualityStepOmission
  * @typedef {{ severity: "info" | "warning" | "error", kind: string, message: string, path?: string, script?: string }} ProjectInspectionFinding
- * @typedef {{ packageManager?: PackageManager, files: string[], findings: ProjectInspectionFinding[], vitePlus: VitePlusDetection }} ProjectInspection
+ * @typedef {{ managed: boolean | null, managedBy?: string, packageManager?: PackageManager, files: string[], findings: ProjectInspectionFinding[], vitePlus: VitePlusDetection }} ProjectInspection `managed` is null when Calavera cannot tell whether it manages the project, and `managedBy` names the other folder of the workspace that decided it (ADR-0035, Decision 4).
  * @typedef {{ status: VitePlusDetection["status"], signalConflict: boolean, lines: string[] }} VitePlusReport
- * @typedef {{ force?: boolean, completed?: boolean, managedFilePlans?: { path: string, contents: string }[], packageTestFindings?: ProjectInspectionFinding[], packageScriptPlan?: PackageScriptPlan, mcpPinRemedy?: McpPinRemedy }} ProjectInspectionOptions `force` reports what `--force` replaces as warnings, and `completed` puts them in the past tense, for the result of a completed apply. `managedFilePlans` holds the managed files with the text apply would write, formatted by the project's formatter; without it, inspection compares the unformatted text, so it never runs the formatter. `packageTestFindings` holds the findings apply already planned with the package manager it resolved, so inspection reports them instead of planning them again. `packageScriptPlan` holds the scripts apply classified, so inspection reports their findings instead of planning scripts of its own (ADR-0025, Decision 6). `mcpPinRemedy` says where the person ran apply and with which recipe, so the paths and commands in the MCP pin findings work from there (Decision 9); without it, they work from the working directory with the default recipe path.
+ * @typedef {{ projectMode?: import("./project-mode.js").ProjectMode, removedPaths?: string[], force?: boolean, completed?: boolean, managedFilePlans?: { path: string, contents: string }[], packageTestFindings?: ProjectInspectionFinding[], packageScriptPlan?: PackageScriptPlan, mcpPinRemedy?: McpPinRemedy }} ProjectInspectionOptions `projectMode` is the mode apply found, and `removedPaths` names Calavera's own files that apply removes at its end, about which inspection does not warn (ADR-0035, Decision 4). `force` reports what `--force` replaces as warnings, and `completed` puts them in the past tense, for the result of a completed apply. `managedFilePlans` holds the managed files with the text apply would write, formatted by the project's formatter; without it, inspection compares the unformatted text, so it never runs the formatter. `packageTestFindings` holds the findings apply already planned with the package manager it resolved, so inspection reports them instead of planning them again. `packageScriptPlan` holds the scripts apply classified, so inspection reports their findings instead of planning scripts of its own (ADR-0025, Decision 6). `mcpPinRemedy` says where the person ran apply and with which recipe, so the paths and commands in the MCP pin findings work from there (Decision 9); without it, they work from the working directory with the default recipe path.
  * @typedef {{ scripts: Record<string, string>, omittedScripts: ScriptOmission[], omittedQualitySteps: QualityStepOmission[], earlierQualityValues: string[] }} ScriptPlan earlierQualityValues are the values a release before #230 wrote for a recipe whose quality the plan now omits, which the dry run names when the project's value matches one and the state file predates the quality record (#230, #937, ADR-0025)
  * @typedef {{ type: string, path: string, action?: "write" | "update" | "scaffold" | "merge", ownership?: "calavera" | "project", from?: string, addedIntegrations?: string[], category?: "ai", aiType?: string, name?: string, reason?: string, skipReasons?: CleanSkipReason[], scripts?: string[], omittedScripts?: ScriptOmission[], removedDefaultTestScript?: boolean, removedQualityScript?: string, renamedScripts?: ScriptRename[], omittedQualitySteps?: QualityStepOmission[], formatting?: string, warning?: string, leftOutFilters?: string[] }} Change
  * @typedef {{ script: string, value: string, previous?: unknown, renamedFrom?: string }} ScriptChange A package.json script apply adds, changes from `previous`, or renames from `renamedFrom`, whose value was `previous`.
@@ -530,9 +539,10 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {string[]} uncheckedPackageFiles Each file of a copy apply writes that Oxfmt formats but Calavera keeps byte-exact, because it cannot check the formatter's output for that type, so `vp check` may report it (ADR-0029, Decision 1).
  * @property {TemporaryFolderLeftover[]} temporaryFolderLeftovers Each temporary folder the command could not remove once it no longer needed it (#1033), with the error's code and the remedy. The command still finishes.
  * @property {Recipe} recipe The recipe apply used, with every artifact input filled in. After a dry run, pass this recipe to apply, so the values cannot change between approval and apply.
- * @property {false} [managed] Present when Calavera does not manage the project (ADR-0035, Decision 5).
- * @property {(import("./footprint-cleanup.js").ListedRemoval | import("./footprint-cleanup.js").FootprintRemoval)[]} [removals] Present with `managed`: Calavera's own files that apply removes at its end. A dry run lists the ones already in the project, and a completed apply says what happened to each; `kept` and `failed` leave the cleanup unfinished.
- * @property {import("./footprint-cleanup.js").FootprintNote[]} [footprintNotes] Present with `managed`: what apply leaves of Calavera's on purpose, with what the person can do.
+ * @property {boolean} [managed] Whether Calavera manages the project (ADR-0035, Decision 4). Absent when a manifest decision left nothing planned.
+ * @property {string} [managedBy] The other folder of the workspace that makes Calavera manage this one.
+ * @property {(import("./footprint-cleanup.js").ListedRemoval | import("./footprint-cleanup.js").FootprintRemoval)[]} [removals] Present when `managed` is false: Calavera's own files that apply removes at its end. A dry run lists the ones already in the project, and a completed apply says what happened to each; `kept` and `failed` leave the cleanup unfinished.
+ * @property {import("./footprint-cleanup.js").FootprintNote[]} [footprintNotes] Present when `managed` is false: what apply leaves of Calavera's on purpose, with what the person can do.
  * @property {RolledBackTransaction} [rolledBackTransaction] Present when apply first rolled back an artifact transaction that an interrupted command left (#612): the project paths the rollback restored from their backups, and those it removed because they did not exist before that transaction.
  * @property {ManifestDecision} [manifestDecision] Present when the directory has no package.json of its own but a manifest above it was found (#430): the choices, and `choice` once the person made one. Without a choice, or with abandon, nothing is planned and `changes` is empty.
  * @property {string} [planPath] The absolute path of the apply plan a dry run wrote (ADR-0024), which records the artifact versions the next apply installs; present only when the dry run wrote one.
@@ -1539,6 +1549,7 @@ const cliParseOptions = {
   all: { type: "boolean" },
   "check-updates": { type: "boolean" },
   "manifest-choice": { type: "string" },
+  managed: { type: "boolean" },
 };
 
 /**
@@ -1701,8 +1712,29 @@ export function parseArgs(rawArgs) {
     configGiven: values.config !== undefined,
   };
 
+  // ADR-0035, Decision 3: an ignored --managed would leave the person with a project that the first
+  // apply takes Calavera's files out of.
+  if (values.managed === true && newIndex === -1) {
+    throw new Error(
+      "--managed works only before --new, because only --managed --new creates a project that Calavera manages. Remove --managed.",
+    );
+  }
+
   if (newIndex !== -1) {
     parsed.newArgs = rawArgs.slice(newIndex + 1);
+    parsed.managed = values.managed === true;
+    const separator = parsed.newArgs.indexOf("--");
+    const own = separator === -1 ? parsed.newArgs : parsed.newArgs.slice(0, separator);
+    if (own.includes("--managed")) {
+      const forwarded = [
+        ...own.filter((arg) => arg !== "--managed"),
+        ...parsed.newArgs.slice(own.length),
+      ];
+      const before = args.filter((arg) => arg !== "--managed");
+      throw new Error(
+        `--managed goes before --new, because Vite+ gets everything after --new. Nothing ran. Run: create-project-calavera ${[...before, "--managed", "--new", ...forwarded].map(quoteShellToken).join(" ")}`,
+      );
+    }
 
     const newConfig = optionalStringValue(values.config);
 
@@ -1824,15 +1856,17 @@ async function formatStateText(state, managed, loadFormatter) {
 }
 
 /**
- * The mode `--init` and `clean` record: they keep a managed project managed and never make one managed
- * (ADR-0035, Decision 1).
+ * Whether Calavera manages the project, for a command that stops when it cannot tell (ADR-0035,
+ * Decision 4).
  *
- * @returns {Promise<true | undefined>} Undefined keeps what the state says.
+ * @param {string} again What the person does once the cause is settled, such as "run clean again".
  */
-async function managedModeToRecord() {
-  // The state that `--init` writes makes a folder without a `package.json` a member of its workspace.
-  const { mode } = await findProjectMode(".", { createsManifest: true });
-  return mode === "managed" ? true : undefined;
+async function isManagedProject(again) {
+  // What `--init` and `init --apply` write makes a folder without a `package.json` a member of its
+  // workspace.
+  const mode = await findProjectMode(".", { createsManifest: true });
+  if (mode.mode === "unknown") throw unknownModeError(mode, { again });
+  return mode.mode === "managed";
 }
 
 /**
@@ -2708,7 +2742,8 @@ function invalidManifestFinding(reason) {
  * @param {CalaveraState} input.previousState
  * @param {boolean} input.force Whether the run replaces the scripts it would otherwise keep.
  * @param {boolean} [input.completed] Whether the findings describe a completed apply.
- * @param {string} input.forceDryRun The dry run with `--force`, which a kept script's finding names.
+ * @param {string | undefined} input.forceDryRun The dry run with `--force`, which a kept script's
+ *   finding names, or undefined when no recipe is there for it to read.
  * @returns {Promise<PackageScriptPlan>}
  */
 async function planPackageScripts({
@@ -2897,6 +2932,35 @@ function mcpPinRemedyHere(config) {
 }
 
 /**
+ * Whether the file at `path` holds `recipe`.
+ *
+ * @param {string} path
+ * @param {Recipe} recipe
+ */
+async function holdsRecipe(path, recipe) {
+  const found = await readRecipe(path).catch(() => undefined);
+  return found !== undefined && recipeHash(found) === recipeHash(recipe);
+}
+
+/**
+ * Whether the recipe that `forceDryRunFor` names is there to read. In a project that Calavera does not
+ * manage, apply removes the recipe in the project at its end, so after it only a recipe elsewhere is
+ * left, and before it the caller of an MCP tool may never have saved one (ADR-0035, Decision 4).
+ *
+ * @param {Recipe} recipe
+ * @param {Partial<CliOptions>} applyOptions
+ * @param {string} [writtenRecipe]
+ */
+async function keepsRecipeForCommand(recipe, applyOptions, writtenRecipe) {
+  const named = applyOptions.commandOrigin?.config ?? resolve(applyOptions.config ?? CONFIG_FILE);
+  if (applyOptions.dryRun === false) {
+    return writtenRecipe === undefined && !(await isInWorkingDirectory(named));
+  }
+  // The dry run of `--tool` names the ids that its recipe on disk does not hold yet.
+  return applyOptions.recipeEdit !== undefined || holdsRecipe(named, recipe);
+}
+
+/**
  * The dry run with `--force`, which shows what replaces a kept script, as the person would run it:
  * through the recipe's package manager, with the recipe path when it is not the default, and with
  * the run's package manager override, because without it that run would plan another quality
@@ -2975,6 +3039,10 @@ export async function inspectProject(recipe, options = {}) {
   }
 
   const previousState = await readStateIfPresent();
+  const root = await realpath(process.cwd());
+  const projectMode =
+    options.projectMode ??
+    (await findProjectMode(root, { createsManifest: !(await fileExists("package.json")) }));
   const packageManager = manifestFinding ? undefined : detectPackageManager(packageJSON);
   const integrations = recipe ? resolveRecipeIntegrations(recipe) : [];
   const integrationIds = new Set(integrations.map((integration) => integration.id));
@@ -2982,6 +3050,13 @@ export async function inspectProject(recipe, options = {}) {
   const files = [];
   /** @type {ProjectInspectionFinding[]} */
   const findings = manifestFinding ? [manifestFinding] : [];
+  if (projectMode.mode === "unknown") {
+    findings.push({
+      severity: "warning",
+      kind: "project-mode-unknown",
+      message: `${unknownModeReason(projectMode, "inspect the project again")} Until then, apply stops before it writes anything.`,
+    });
+  }
 
   for (const path of projectInspectionFiles) {
     if (await projectFileExists(path)) {
@@ -3057,14 +3132,20 @@ export async function inspectProject(recipe, options = {}) {
             previousState,
             force: options.force === true,
             // inspect_project takes the recipe as an object, so the command names the default path.
-            forceDryRun: forceDryRunFor(recipe, {}),
+            forceDryRun:
+              projectMode.mode === "managed" || (await keepsRecipeForCommand(recipe, {}))
+                ? forceDryRunFor(recipe, {})
+                : undefined,
           });
         })()
       : undefined);
   findings.push(...(packageScriptPlan?.findings ?? []));
-  findings.push(
-    ...(await earlierMcpPinFindings(recipe, options.mcpPinRemedy ?? mcpPinRemedyHere(undefined))),
+  const removedPaths = options.removedPaths ?? [];
+  const pinFindings = await earlierMcpPinFindings(
+    recipe,
+    options.mcpPinRemedy ?? mcpPinRemedyHere(undefined),
   );
+  findings.push(...pinFindings.filter(({ path }) => !removedPaths.includes(path ?? "")));
 
   // Inspection is read-only and does not resolve inputs, so a recipe that does not record
   // defaultBranch yet (#844) cannot plan the repository-controls files; say so instead of stopping.
@@ -3115,6 +3196,7 @@ export async function inspectProject(recipe, options = {}) {
   }
 
   return {
+    ...reportedMode(projectMode, root),
     packageManager,
     files,
     findings,
@@ -3159,17 +3241,24 @@ export async function applyRecipe(options) {
     (options.command === "apply" || options.command === "update") &&
     !(await isInWorkingDirectory(configPath))
   ) {
-    const recipeCopy = await planRecipeCopy(configPath, options.command);
+    // ADR-0035, Decision 5: a project that Calavera does not manage keeps no recipe, so apply copies
+    // none there, and only the copy needs the two stops below. `update` stops there anyway.
+    const copies = options.command === "update" || (await findProjectMode()).mode !== "not-managed";
+    const recipeCopy = await planRecipeCopy(configPath, options.command, copies);
     const recipe = recipeFromJSON(
       parseJSON(recipeCopy.bytes.toString("utf8"), configPath),
       configPath,
     );
-    if (tools.length > 0) {
+    if (tools.length > 0 && copies) {
       throw new Error(
         `apply refused: --tool adds the ${integrationNoun(tools)} ${tools.join(", ")} to the project's own recipe, but ${configPath}, given with --config, is outside the project, and apply copies it into the project byte for byte. Calavera stopped before writing anything. Copy and apply it first with ${calaveraCommand(recipe, options.config, ["apply"], manifestChoiceFlags)}, then add the ${integrationNoun(tools)} with ${calaveraCommand(recipe, CONFIG_FILE, ["apply"], [...toolFlags, ...manifestChoiceFlags])}.`,
       );
     }
-    return applyRecipeObject(recipe, {
+    const added = integrationsToAdd(
+      resolveRecipeIntegrations(recipe).map(({ id }) => id),
+      tools,
+    );
+    return applyRecipeObject(withIntegrations(recipe, added), {
       ...options,
       config: CONFIG_FILE,
       recipeCopy,
@@ -3182,7 +3271,6 @@ export async function applyRecipe(options) {
 
   const text = await readFile(configPath, "utf8");
   const recipe = recipeFromJSON(parseJSON(text, configPath), configPath);
-  const selected = recipe.integrations ?? [];
   const added = integrationsToAdd(
     resolveRecipeIntegrations(recipe).map(({ id }) => id),
     tools,
@@ -3191,7 +3279,7 @@ export async function applyRecipe(options) {
     // The recipe as it reads once the ids are added, so the dry run's apply plan records them, and
     // an apply that adds other ids stops on the plan (ADR-0024). An unknown id, or one the catalog
     // refuses here, stops as it would if the person had added it by hand.
-    added.length === 0 ? recipe : { ...recipe, integrations: [...selected, ...added] },
+    withIntegrations(recipe, added),
     {
       ...options,
       applyPlan: true,
@@ -3209,6 +3297,17 @@ export async function applyRecipe(options) {
           }),
     },
   );
+}
+
+/**
+ * @param {Recipe} recipe
+ * @param {string[]} added
+ * @returns {Recipe}
+ */
+function withIntegrations(recipe, added) {
+  return added.length === 0
+    ? recipe
+    : { ...recipe, integrations: [...(recipe.integrations ?? []), ...added] };
 }
 
 /**
@@ -3326,18 +3425,20 @@ async function isInWorkingDirectory(path) {
  *
  * @param {string} source Absolute recipe path.
  * @param {"apply" | "update"} command
+ * @param {boolean} copies False when apply reads the recipe without copying it, so what is at
+ *   calavera.config.json does not matter.
  * @returns {Promise<RecipeCopy>}
  */
-async function planRecipeCopy(source, command) {
+async function planRecipeCopy(source, command, copies) {
   const check = await checkRecipeCopy(source, () => readFile(source), command);
 
-  if (check.refusal) {
+  if (check.refusal && (copies || check.refusal.kind === "no-project-root")) {
     throw new Error(
       `${command} refused: ${check.refusal.reason} ${check.refusal.remedy} Calavera stopped before writing anything.`,
     );
   }
 
-  return check.copy;
+  return check.copy ?? { source, bytes: await readFile(source), unchanged: false };
 }
 
 /**
@@ -3547,9 +3648,7 @@ async function resolveManifestChoice(recipe, applyOptions, artifactServices) {
 async function isFromUnfinishedApply(ancestorDirectory, existing, kind, recipe) {
   const { mode, reason } = await findProjectMode(ancestorDirectory);
   if (mode !== "not-managed" || reason !== "recorded") return false;
-  if (kind === "state") return true;
-  const found = await readRecipe(existing).catch(() => undefined);
-  return found !== undefined && recipeHash(found) === recipeHash(recipe);
+  return kind === "state" || holdsRecipe(existing, recipe);
 }
 
 /**
@@ -3691,6 +3790,20 @@ function errorAfterRollback(error, report, createdPackageJSON) {
 }
 
 /**
+ * The refusal of legacy entries (#1125) with the remedy that works in this project: `artifacts migrate`
+ * stops where Calavera does not manage the project (ADR-0035, Decision 4).
+ *
+ * @param {unknown} ai
+ * @param {string} outcome
+ */
+async function legacyEntryRefusalHere(ai, outcome) {
+  const refusal = legacyEntryWiringRefusal(ai, outcome);
+  if (refusal === undefined) return undefined;
+  const { mode } = await findProjectMode(".", { createsManifest: true });
+  return mode === "not-managed" ? refusal.byHand : refusal.migrate;
+}
+
+/**
  * @param {Recipe} recipeInput
  * @param {Partial<CliOptions>} options
  * @param {ArtifactServices} artifactServices
@@ -3712,7 +3825,11 @@ async function planAndApplyRecipe(
     isPlainObject(recordedStrykerOptions) && Object.hasOwn(recordedStrykerOptions, "testRunner");
   validateRecipe(recipeInput);
   // #1125: before the manifest choice and every other step, so nothing is written or asked first.
-  assertNoLegacyEntryNeedsWiring(recipeInput.ai);
+  const legacyRefusal = await legacyEntryRefusalHere(
+    recipeInput.ai,
+    "Calavera stopped before writing anything",
+  );
+  if (legacyRefusal !== undefined) throw new Error(legacyRefusal);
 
   const applyOptions = {
     dryRun: false,
@@ -3841,6 +3958,33 @@ async function applyRecipeHere(
     // the rollback put a link back, and it alone would also refuse an existing link in a real run.
     await refuseStateLink();
   }
+  const root = await realpath(process.cwd());
+  const projectMode = await findProjectMode(root, {
+    createsManifest: !(await fileExists("package.json")),
+  });
+  if (projectMode.mode === "unknown") {
+    // A dry run rolls nothing back, and names a pending transaction of this folder in its own words.
+    if (applyOptions.dryRun) await recoverArtifactTransaction({ readOnly: true });
+    throw unknownModeError(projectMode, {
+      again: applyOptions.dryRun ? "make the dry run again" : "apply again",
+    });
+  }
+  const managed = projectMode.mode === "managed";
+  const { managedBy } = reportedMode(projectMode, root);
+  if (!managed && applyOptions.recipeCopy !== undefined) {
+    applyOptions = { ...applyOptions, recipeCopy: undefined, writeConfig: false };
+  }
+  if (applyOptions.command === "update" && !managed) {
+    throw notManagedError("update", {
+      recipe: recipeInput,
+      config: applyOptions.commandOrigin?.config ?? applyOptions.config ?? CONFIG_FILE,
+    });
+  }
+  if (applyOptions.approvedManaged !== undefined && applyOptions.approvedManaged !== managed) {
+    throw new Error(
+      `The dry run was made when Calavera ${otherModeProblem(managed, managedBy)}. Calavera stopped before writing anything. Run ${applyOptions.approvalDryRun ?? "the dry run"} again, and review what it shows.`,
+    );
+  }
   // A recipe that cannot apply in this directory stops before anyone is asked for an input value.
   // These checks read only the selections and the package manager, which inputs do not change.
   const integrations = resolveRecipeIntegrations(recipeInput);
@@ -3868,7 +4012,7 @@ async function applyRecipeHere(
   assertNoPackageTestErrors(preflightTestInspection);
   const interactive = canPrompt(applyOptions);
   // Before the state is read, so that a change right after it still counts as one.
-  const recordsRead = await seenRecords(await realpath(process.cwd()));
+  const recordsRead = await seenRecords(root);
   const previousState = await readStateIfPresent();
   // #890: an interactive run asks which test runner Stryker drives, once, when the choice is new,
   // after the stop above and before the findings that name the runner. It does not ask when the
@@ -3938,13 +4082,10 @@ async function applyRecipeHere(
   // ADR-0024, Decision 3: the plan is read and checked once the recipe has every input, and before
   // apply writes anything, the package.json that create-here creates included. Only an apply
   // that can use a plan checks it; any other reads it only to delete it at the end.
-  // ADR-0035, Decision 11: no command passes `managed` until the default changes, so each of them
-  // manages the project it applies to.
-  const managed = applyOptions.managed !== false;
   // The base skill explains how to work in a managed project, so any other gets the rest of `ai`.
   const aiRecipe = managed ? recipe : withoutBaseSkill(recipe);
   const plan = applyOptions.applyPlan
-    ? await readApplyPlanForRecipe(recipe, aiRecipe, { ...applyOptions, managed })
+    ? await readApplyPlanForRecipe(recipe, aiRecipe, { ...applyOptions, managed, managedBy })
     : undefined;
   // Only a project Calavera already applied to can have a config or scripts
   // that are unchanged; on a first apply the whole plan is new. Other commands
@@ -4010,7 +4151,17 @@ async function applyRecipeHere(
     previousState,
     force,
     completed: !applyOptions.dryRun,
-    forceDryRun: forceDryRunFor(recipe, applyOptions, writtenRecipe),
+    forceDryRun:
+      managed || (await keepsRecipeForCommand(recipe, applyOptions, writtenRecipe))
+        ? forceDryRunFor(
+            recipe,
+            // Before a not-managed apply, the command reads the recipe that is there now.
+            managed || !applyOptions.dryRun
+              ? applyOptions
+              : { ...applyOptions, writeConfig: undefined },
+            writtenRecipe,
+          )
+        : undefined,
   });
   // Planned under --no-install too, so the summary can give the command to run later (#1022).
   const installPlan =
@@ -4283,6 +4434,11 @@ async function applyRecipeHere(
   const pinRemedyConfig =
     applyOptions.commandOrigin?.config ?? resolve(applyOptions.config ?? CONFIG_FILE);
   const projectInspection = await inspectProject(recipe, {
+    projectMode,
+    // An item that Calavera cannot read stays.
+    removedPaths: (footprint?.items() ?? [])
+      .filter(({ unreadable }) => unreadable === undefined)
+      .map(({ path }) => path),
     force,
     completed: !applyOptions.dryRun,
     managedFilePlans,
@@ -4341,6 +4497,7 @@ async function applyRecipeHere(
   /** @param {Map<string, string>} sources @param {string} [stopped] */
   const planWiring = (sources, stopped) =>
     planArtifactWiring({
+      managed,
       stopped,
       recipe: aiRecipe,
       artifacts: resolveAiArtifacts(aiRecipe, sources)
@@ -4934,7 +5091,6 @@ async function applyRecipeHere(
     footprint === undefined
       ? {}
       : {
-          managed: /** @type {const} */ (false),
           ...(applyOptions.dryRun
             ? footprint.dryRunReport()
             : await footprint.cleanUp({
@@ -5010,6 +5166,8 @@ async function applyRecipeHere(
       ? {}
       : { removedPlanPath: planReport.removedPlanPath }),
     ...(rollback.report ? { rolledBackTransaction: rollback.report } : {}),
+    managed,
+    ...(managedBy === undefined ? {} : { managedBy }),
     ...cleanup,
   };
   return result;
@@ -5225,7 +5383,7 @@ async function footprintElsewhere(root) {
  *
  * @param {Recipe} recipe The recipe with every input filled in, as the result reports it.
  * @param {Recipe} aiRecipe The recipe with the artifacts that apply installs in this project.
- * @param {{ dryRun: boolean, managed: boolean, force: boolean, approvalDryRun?: string, overwriteCommands?: import("./overwrites.js").OverwriteCommands }} applyOptions
+ * @param {{ dryRun: boolean, managed: boolean, managedBy?: string, force: boolean, approvalDryRun?: string, overwriteCommands?: import("./overwrites.js").OverwriteCommands }} applyOptions
  */
 async function readApplyPlanForRecipe(recipe, aiRecipe, applyOptions) {
   const force = applyOptions.force === true;
@@ -5318,6 +5476,7 @@ async function readApplyPlanForRecipe(recipe, aiRecipe, applyOptions) {
         unlockedIds: selectsArtifact ? await unlockedSelectionIds(aiRecipe) : [],
         dryRunCommand: applyOptions.approvalDryRun ?? "the dry run",
         managed,
+        managedBy: applyOptions.managedBy,
         force,
         commands: applyOptions.overwriteCommands ?? DEFAULT_OVERWRITE_COMMANDS,
       })
@@ -6272,6 +6431,7 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
   ]);
 
   const previousState = await readStateIfPresent();
+  const managed = await isManagedProject("run --init again");
   // #986: the skill records are planned without writing, as apply plans them (#838), so the state
   // that records them is formatted before any skill file is copied.
   const aiResult = await buildAiApplyResult(
@@ -6327,7 +6487,8 @@ export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap 
           ),
           aiResult.codeRabbitFilters,
         ),
-        await managedModeToRecord(),
+        // ADR-0035, Decision 1: the bootstrap never makes a project managed.
+        managed ? true : undefined,
         loadFormatter,
       )
     : undefined;
@@ -6519,11 +6680,13 @@ async function configRecipeNextSteps({ name, source, bytes }, packageManager) {
     async () => bytes ?? (await readFile(source)),
     "apply",
   );
+  // ADR-0035, Decision 5: only a project that Calavera manages gets a copy.
+  const copies = (await findProjectMode()).mode === "managed";
 
-  if (check.refusal === undefined) {
+  if (check.refusal === undefined || (!copies && check.refusal.kind !== "no-project-root")) {
     return [
       heading,
-      `  Preview it, then apply it after you approve the preview. apply copies it into ${join(directory, CONFIG_FILE)}:`,
+      `  Preview it, then apply it after you approve the preview${copies ? `. apply copies it into ${join(directory, CONFIG_FILE)}` : ""}:`,
       ...previewThenApply(["--config", name]),
     ];
   }
@@ -6546,6 +6709,9 @@ async function configRecipeNextSteps({ name, source, bytes }, packageManager) {
           ]),
   ];
 }
+
+const INIT_IS_NOT_MANAGED =
+  "--init sets the project up without management; only --managed --new creates a project that Calavera manages.";
 
 const NEW_HARD_STOP_SUFFIX =
   "Calavera wrote nothing further, removed nothing, and did not run the --init bootstrap.";
@@ -6857,10 +7023,18 @@ export function launchingPackageManager(userAgent) {
  * @param {PackageManager} runnerPackageManager The package manager Vite+ uses outside an existing project, and inside one where it detects none, unless one is forwarded or VP_PACKAGE_MANAGER is set.
  * @param {string} cwd
  * @param {VitePlusDetection} cwdDetection
+ * @param {boolean} managed Whether `--managed` was given.
  * @param {{ source: string, recipe: Recipe }} [newRecipe] The recipe `--config` copies, and its absolute path.
  * @returns {string[]}
  */
-function newProjectConfirmation(runner, runnerPackageManager, cwd, cwdDetection, newRecipe) {
+function newProjectConfirmation(
+  runner,
+  runnerPackageManager,
+  cwd,
+  cwdDetection,
+  managed,
+  newRecipe,
+) {
   return [
     "Calavera will run Vite+ to scaffold a new project:",
     `  Command: ${runner}`,
@@ -6883,6 +7057,9 @@ function newProjectConfirmation(runner, runnerPackageManager, cwd, cwdDetection,
           `- After Vite+ detection reports the scaffold as managed, Calavera copies ${newRecipe.source} into it as ${CONFIG_FILE}. Calavera does not apply the recipe.`,
         ]),
     "- After a successful scaffold, Calavera runs the --init agent bootstrap in the new directory.",
+    managed
+      ? "- Calavera keeps its recipe and its records in the project and manages its tooling."
+      : "- The first apply installs the tooling and then removes Calavera's own files, including the recipe. To have Calavera manage the project, put --managed before --new.",
     // ADR-0026, Decision 4: the bootstrap follows the copied recipe for the Calavera skill.
     ...(newRecipe === undefined
       ? []
@@ -6921,6 +7098,55 @@ function nonInteractiveReasons(options) {
   ];
 }
 
+/** @param {string} statePath */
+const stateInTheWay = (statePath) =>
+  `${statePath} already exists, so the folder is not new to Calavera, and Calavera does not replace its records. Choose another folder.`;
+
+/**
+ * Finds the mode of the workspace a scaffold is in, and records that Calavera manages the project when
+ * it does or when `--managed` was given (ADR-0035, Decision 3). It does not run the project's formatter,
+ * because that may be what fails, and the next command that writes the state formats it.
+ *
+ * @param {string} target The scaffold.
+ * @param {boolean} wantsManaged
+ * @returns {Promise<boolean>} Whether Calavera manages the project.
+ */
+async function recordNewProjectMode(target, wantsManaged) {
+  const kept = `Vite+ scaffolded ${target}, but Calavera stopped before it copied a recipe or ran the --init bootstrap`;
+  const again = `remove ${target} and run ${wantsManaged ? "--managed --new" : "--new"} again`;
+  const { mode, ...found } = await findProjectMode(target);
+  if (mode === "unknown") {
+    throw unknownModeError({ mode, ...found }, { stopped: kept, again });
+  }
+  if (mode === "not-managed") {
+    if (!wantsManaged) return false;
+    // A new monorepo is its own root. Any other root is a project that was there before.
+    const { root } = await findProjectFolders(target);
+    if (root !== (await realpath(target))) {
+      throw new Error(
+        `${kept}, because the scaffold belongs to the workspace ${root}, which Calavera does not manage, and one workspace has one mode. To set the project up without management, run --init in ${target}. For a project that Calavera manages, remove ${target}, and run --managed --new outside the workspace.`,
+      );
+    }
+  }
+  const statePath = join(target, STATE_FILE);
+  try {
+    await mkdir(dirname(statePath), { recursive: true });
+    // `wx` creates the file and never replaces one.
+    await writeFile(statePath, `${JSON.stringify({ version: 1, managed: true }, null, 2)}\n`, {
+      flag: "wx",
+    });
+  } catch (error) {
+    const isInTheWay = /** @type {NodeJS.ErrnoException} */ (error).code === "EEXIST";
+    throw new Error(
+      isInTheWay
+        ? `${kept}: ${stateInTheWay(statePath)}`
+        : `${kept}, because it could not record in ${statePath} that it manages the project: ${error instanceof Error ? error.message : String(error)}. Fix the cause, and then ${again}, because no other command records it.`,
+      { cause: error },
+    );
+  }
+  return true;
+}
+
 /**
  * `--new`: confirms, spawns `vp create` through the runner of the package
  * manager given before `--new`, else of the one that launched Calavera, else
@@ -6942,6 +7168,7 @@ export async function newProject(options, runtime = {}) {
         ...supportedPackageManagers.map(
           (packageManager) => `  ${projectLocalCommandCatalog[packageManager].agentBootstrap}`,
         ),
+        ...(options.managed ? [INIT_IS_NOT_MANAGED] : []),
       ].join("\n"),
     );
   }
@@ -6958,6 +7185,13 @@ export async function newProject(options, runtime = {}) {
     );
   }
 
+  const directory = forwardedDirectory(forwardedArgs);
+  const forwardedTarget = directory === undefined ? undefined : resolve(cwd, directory);
+  if (options.managed && forwardedTarget !== undefined) {
+    const statePath = join(forwardedTarget, STATE_FILE);
+    if (await fileExists(statePath)) throw new Error(`--new refused: ${stateInTheWay(statePath)}`);
+  }
+
   const env = runtime.env ?? process.env;
   const runnerPackageManager =
     options.packageManager ?? launchingPackageManager(env.npm_config_user_agent) ?? "npm";
@@ -6972,6 +7206,7 @@ export async function newProject(options, runtime = {}) {
     runnerPackageManager,
     cwd,
     await detectVitePlus(cwd),
+    options.managed === true,
     recipe,
   );
 
@@ -7005,8 +7240,6 @@ export async function newProject(options, runtime = {}) {
   // A forwarded --directory names the target, but it is still verified the
   // same way: its package.json must be new or changed by the spawn, so a
   // canceled scaffold cannot hand the bootstrap a project Vite+ never touched.
-  const directory = forwardedDirectory(forwardedArgs);
-  const forwardedTarget = directory === undefined ? undefined : resolve(cwd, directory);
   const forwardedManifestBefore =
     forwardedTarget === undefined
       ? undefined
@@ -7064,7 +7297,11 @@ export async function newProject(options, runtime = {}) {
 
   if (candidates.length > 1) {
     throw new Error(
-      `vp create exited with code 0, but more than one directory gained a new or changed package.json: ${candidates.join(", ")}. Calavera cannot tell which one Vite+ scaffolded. ${NEW_HARD_STOP_SUFFIX} Run the --init bootstrap in the scaffolded directory.`,
+      `vp create exited with code 0, but more than one directory gained a new or changed package.json: ${candidates.join(", ")}. Calavera cannot tell which one Vite+ scaffolded. ${NEW_HARD_STOP_SUFFIX} Run the --init bootstrap in the scaffolded directory.${
+        options.managed
+          ? ` ${INIT_IS_NOT_MANAGED} For one, remove the scaffold and run --managed --new again.`
+          : ""
+      }`,
     );
   }
 
@@ -7080,6 +7317,8 @@ export async function newProject(options, runtime = {}) {
     );
   }
 
+  // Before the recipe and the bootstrap, so a failure of either leaves a project that is managed.
+  const managed = await recordNewProjectMode(target, options.managed === true);
   const recipePath = join(target, CONFIG_FILE);
 
   if (recipe) {
@@ -7088,13 +7327,17 @@ export async function newProject(options, runtime = {}) {
       await writeFile(recipePath, recipe.bytes, { flag: "wx" });
     } catch (error) {
       throw new Error(
-        `Vite+ scaffolded ${target}, but Calavera could not copy ${recipe.source} to ${recipePath}: ${
+        `Vite+ scaffolded ${target}${managed ? ", and Calavera recorded that it manages the project" : ""}, but Calavera could not copy ${recipe.source} to ${recipePath}: ${
           error instanceof Error && "code" in error && error.code === "EEXIST"
             ? `${recipePath} already exists`
             : error instanceof Error
               ? error.message
               : String(error)
-        }. ${NEW_HARD_STOP_SUFFIX}`,
+        }. ${
+          managed
+            ? `It did not run the --init bootstrap. Save the recipe as ${recipePath}, and then run --init --config ${CONFIG_FILE} in ${target}.`
+            : NEW_HARD_STOP_SUFFIX
+        }`,
         { cause: error },
       );
     }
@@ -7689,6 +7932,8 @@ export async function initRecipe(options) {
       );
     }
   }
+  // ADR-0035, Decision 4: the recipe is written before apply runs, so an unknown mode stops init here.
+  if (options.apply) await isManagedProject("run init --apply again");
   if (existingRecipe !== "identical" && !options.dryRun) {
     await writeRecipeFile(options.config, configText, existingRecipe);
   }
@@ -7754,6 +7999,9 @@ export async function initRecipe(options) {
           script,
           digest: String(digest),
         })),
+        // ADR-0035, Decision 6: the mode and the removals the approved dry run showed.
+        approvedManaged: applyDryRun.managed,
+        approvedRemovals: approvedRemovalsOf(applyDryRun),
         overwriteCommands,
         approvalDryRun: options.force
           ? overwriteCommands.forceDryRun
@@ -7783,6 +8031,20 @@ export async function initRecipe(options) {
     applyDryRun,
     applyResult,
   };
+}
+
+/**
+ * The removals that a person approves with a dry run, as its plan would record them.
+ *
+ * @param {ApplyResult} dryRun
+ * @returns {import("./apply-plan.js").PlannedRemoval[]}
+ */
+function approvedRemovalsOf({ removals = [] }) {
+  return removals.flatMap((item) =>
+    "digest" in item && item.digest !== undefined
+      ? [{ kind: item.kind, path: item.path, digest: item.digest }]
+      : [],
+  );
 }
 
 /**
@@ -7977,7 +8239,7 @@ export async function doctor(options, services = {}) {
       // artifact with wiring or inputs (#1125), so doctor reports that refusal, with apply's
       // entries and its `artifacts migrate` remedy, before the findings whose remedy is to run
       // apply.
-      const legacyRefusal = legacyEntryWiringRefusal(
+      const legacyRefusal = await legacyEntryRefusalHere(
         recipe.ai,
         "apply stops before writing anything",
       );
@@ -8378,18 +8640,23 @@ async function cleanManagedItems(options, outcome, holders) {
     return { command: "clean", changes: [], wiringChanges: [], message: "Clean cancelled." };
   };
 
-  if (!hasState) {
+  const state = await readStateIfPresent();
+  const managed = await isManagedProject("run clean again");
+  // ADR-0035, Decision 4: a state in a project that Calavera does not manage lists tooling that belongs
+  // to the person, so clean leaves all of it alone.
+  if (!hasState || !managed) {
     const cancelled = asks && holderRemoval ? await refused([holderRemoval]) : undefined;
     if (cancelled) return cancelled;
     return {
       command: "clean",
       changes: [],
       wiringChanges: [],
-      message: NO_STATE_MESSAGE,
+      message: hasState
+        ? `Calavera does not manage this project, so clean removes nothing that the state lists. To remove Calavera's own files and keep the tooling, run ${calaveraCommand(undefined, CONFIG_FILE, ["eject"])}.`
+        : NO_STATE_MESSAGE,
     };
   }
 
-  const state = await readStateIfPresent();
   const recipe = (await fileExists(options.config))
     ? await readRecipe(options.config)
     : { integrations: [] };
@@ -8560,7 +8827,7 @@ async function cleanManagedItems(options, outcome, holders) {
       // The records of removed wiring describe text the files no longer hold.
       aiWiring: state.aiWiring.filter(({ artifact }) => selectedAiIds.has(artifact)),
     },
-    await managedModeToRecord(),
+    true,
     loadFormatter,
   );
 
@@ -9558,7 +9825,9 @@ const commandRunners = Object.assign(
     init: {
       result: "init",
       run: async (options) => {
-        printResult(await initRecipe(options), options.json);
+        const result = await initRecipe(options);
+        printResult(result, options.json);
+        failUnfinishedCleanup(result.applyResult);
       },
     },
     "agent-init": { result: "agent-init", run: runAgentBootstrap },
@@ -9572,7 +9841,9 @@ const commandRunners = Object.assign(
     apply: {
       result: "apply",
       run: async (options) => {
-        printResult(await applyRecipe(options), options.json, { noInstall: options.noInstall });
+        const result = await applyRecipe(options);
+        printResult(result, options.json, { noInstall: options.noInstall });
+        failUnfinishedCleanup(result);
       },
     },
     doctor: {
@@ -9632,6 +9903,16 @@ const commandRunners = Object.assign(
     },
   }),
 );
+
+/**
+ * ADR-0035, Decision 5: an apply that left some of Calavera's own files behind exits with status 1, as
+ * `eject` does.
+ *
+ * @param {ApplyResult | undefined} result
+ */
+function failUnfinishedCleanup(result) {
+  if (result?.dryRun === false && isUnfinished(result.removals ?? [])) process.exitCode = 1;
+}
 
 /**
  * @param {string} command

@@ -63,7 +63,9 @@ export function phaseIssues(result, { recipe, config, pendingMessage, repository
       check: "managed-file-check",
     });
   }
-  const install = artifactCommand(recipe, config, ["install"]);
+  // `artifacts install` stops in a project that Calavera does not manage (ADR-0035, Decision 4).
+  const install =
+    result.mode?.mode === "not-managed" ? undefined : artifactCommand(recipe, config, ["install"]);
   for (const artifact of result.artifacts) {
     const issue = artifactIssue(artifact, install);
     if (issue) issues.push(issue);
@@ -131,7 +133,7 @@ function managedFileIssue({ path, condition }, apply, { rootApply, forceDryRun, 
  * line. Without a recipe, an artifact's line has no level of its own, so it is a note.
  *
  * @param {import("./project-phase.js").ClassifiedArtifact} artifact
- * @param {string} install
+ * @param {string | undefined} install
  * @returns {DoctorIssue | undefined}
  */
 function artifactIssue({ id, selected, condition }, install) {
@@ -143,7 +145,7 @@ function artifactIssue({ id, selected, condition }, install) {
   if (selected === false) {
     // As artifacts doctor warns only about a deselected entry with a problem (owner decision 6).
     if (!PROBLEMS.has(name)) return undefined;
-    return name === "missing"
+    return name === "missing" && install !== undefined
       ? issue("warning", `${reason} Run ${install}.`)
       : issue("warning", reason);
   }
