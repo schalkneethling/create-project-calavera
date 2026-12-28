@@ -243,7 +243,11 @@ export function cleanupLines({ dryRun, managed, removals = [], footprintNotes = 
  * @returns {SummaryLine[]}
  */
 export function removalLines(removals) {
-  const removed = removals.filter(({ outcome }) => outcome === "removed").map(({ path }) => path);
+  const removed = removals.filter(({ outcome }) => outcome === "removed");
+  const isEdit = (/** @type {(typeof removals)[number]} */ item) =>
+    "action" in item && item.action === "edit";
+  const whole = removed.filter((item) => !isEdit(item)).map(({ path }) => path);
+  const edited = removed.filter(isEdit).map(({ path }) => path);
   return [
     ...removals.flatMap((item) => {
       if (item.outcome === "removed") return [];
@@ -251,7 +255,10 @@ export function removalLines(removals) {
       const stays = item.outcome === "failed" ? "Could not remove" : "Kept";
       return [warn(`${ITEM}${stays} ${item.path}: ${item.reason}`)];
     }),
-    ...(removed.length > 0 ? [info(`${ITEM}Removed ${removed.join(", ")}`)] : []),
+    ...(whole.length > 0 ? [info(`${ITEM}Removed ${whole.join(", ")}`)] : []),
+    ...(edited.length > 0
+      ? [info(`${ITEM}Removed only Calavera's text from ${edited.join(", ")}`)]
+      : []),
   ];
 }
 
@@ -364,7 +371,7 @@ function integrationLines(result, noInstall) {
  * @param {ApplyResult} result
  */
 function fileLines(result) {
-  const { dryRun } = result;
+  const { dryRun, managed } = result;
   /** @type {Set<string>} */
   const listed = new Set();
   const wiringPaths = new Set(result.wiringChanges.map(({ path }) => path));
@@ -379,7 +386,7 @@ function fileLines(result) {
 
   for (const change of result.changes) {
     if (change.category === "ai" || wiringPaths.has(change.path)) continue;
-    const line = fileChangeLine(change, dryRun);
+    const line = fileChangeLine(change, dryRun, managed !== false);
     if (line === undefined) continue;
     lines.push(info(`${ITEM}${line}`));
     listed.add(change.path);
@@ -424,9 +431,10 @@ function fileLines(result) {
 /**
  * @param {Change} change
  * @param {boolean} dryRun
+ * @param {boolean} managed Calavera owns no file in a project that it does not manage.
  * @returns {string | undefined}
  */
-function fileChangeLine(change, dryRun) {
+function fileChangeLine(change, dryRun, managed) {
   const { path } = change;
   if (change.type === "unchanged") return `Unchanged ${path}`;
   // #1566: `apply --tool` adds integrations to the recipe.
@@ -440,7 +448,7 @@ function fileChangeLine(change, dryRun) {
     return `${tense(dryRun, "Would remove", "Removed")} ${path}: ${change.reason}`;
   }
   if (change.type !== "write") return undefined;
-  if (change.ownership === "calavera") {
+  if (change.ownership === "calavera" && managed) {
     return dryRun ? `Would write and own ${path}` : `Wrote ${path}, which Calavera owns`;
   }
   if (change.action === "scaffold")

@@ -359,54 +359,21 @@ async function runPrinted(command) {
 /** The remedy a pin warning prints, after its "run: ". @param {string} message */
 const printedRemedy = (message) => message.slice(message.indexOf("run: ") + "run: ".length);
 
-// Review of PR #1446: under apply-at-ancestor the file that pins lies in the ancestor. Before the
-// apply, --init there would make the ancestor a managed project, where apply-at-ancestor stops, so
-// the dry run names the edit by hand. After a completed apply, the --init remedy runs as printed.
-test("under apply-at-ancestor, the dry run names the pin to change by hand, and apply-at-ancestor still runs", async () => {
+// An apply in a project that Calavera does not manage removes the registration, and a managed ancestor
+// stops apply-at-ancestor, so nothing is left to warn about there (ADR-0035, Decision 4).
+test("under apply-at-ancestor, neither the dry run nor the apply warns about a pin that the apply removes", async () => {
   await belowAnAncestor({ ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async (root) => {
-    const result = JSON.parse(
-      await cli(["apply", "--dry-run", "--json", "--manifest-choice", "apply-at-ancestor"]),
-    );
-    const [finding] = pinFindings(result.projectInspection.findings);
+    const choice = ["--json", "--manifest-choice", "apply-at-ancestor"];
+    const planned = JSON.parse(await cli(["apply", "--dry-run", ...choice]));
+    assert.deepEqual(pinFindings(planned.projectInspection.findings), []);
     assert.ok(
-      finding?.message.startsWith("../.mcp.json pins the Calavera MCP server"),
-      finding?.message,
-    );
-    assert.ok(
-      finding.message.endsWith(
-        `Change create-project-calavera@6.2.1 in that entry to create-project-calavera@${version}.`,
-      ),
-      finding.message,
-    );
-    await cli(["apply", "--no-install", "--yes", "--manifest-choice", "apply-at-ancestor"]);
-    assert.equal(await exists(`${root}/.calavera/state.json`), true);
-  });
-});
-
-test("under apply-at-ancestor, the completed apply's --init remedy runs as printed and updates the ancestor's pin", async () => {
-  await belowAnAncestor({ ".mcp.json": harnessFiles[".mcp.json"]("6.2.1") }, async (root) => {
-    const result = JSON.parse(
-      await cli([
-        "apply",
-        "--no-install",
-        "--yes",
-        "--json",
-        "--manifest-choice",
-        "apply-at-ancestor",
-      ]),
-    );
-    const [finding] = pinFindings(result.projectInspection.findings);
-    const command = printedRemedy(finding.message);
-    assert.equal(
-      command,
-      "cd .. && npm create project-calavera -- --init --mcp-harness claude-code --config sub/calavera.config.json",
+      planned.removals.some((/** @type {{ path: string }} */ { path }) => path === ".mcp.json"),
     );
 
-    await runPrinted(command);
-    assert.match(
-      await readFile(`${root}/.mcp.json`, "utf8"),
-      new RegExp(`create-project-calavera@${version.replaceAll(".", "\\.")}"`),
-    );
+    const applied = JSON.parse(await cli(["apply", "--no-install", "--yes", ...choice]));
+    assert.deepEqual(pinFindings(applied.projectInspection.findings), []);
+    assert.doesNotMatch(await readFile(`${root}/.mcp.json`, "utf8"), /create-project-calavera/);
+    assert.equal(await exists(`${root}/.calavera/state.json`), false);
   });
 });
 

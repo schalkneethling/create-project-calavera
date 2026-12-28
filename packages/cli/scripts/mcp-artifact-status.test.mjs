@@ -359,6 +359,7 @@ test("artifact_status returns the pending-transaction phase instead of recoverin
     assert.deepEqual(report, {
       command: "artifacts status",
       dryRun: false,
+      managed: null,
       offline: true,
       updateAllCommand: null,
       checkUpdatesCommand: null,

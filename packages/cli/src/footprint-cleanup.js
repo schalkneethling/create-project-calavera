@@ -28,7 +28,8 @@ import { isPathInside } from "./utils/fs.js";
  * @typedef {ReturnType<typeof visibleItem> & { outcome: "planned" | "kept", digest?: string }} ListedRemoval
  *   An item a dry run lists. `kept` is one that Calavera cannot read, so it stays. Only an item with a
  *   `digest` is compared later.
- * @typedef {{ kind: import("./eject.js").EjectItemKind, path: string, outcome: "removed" | "kept" | "failed", reason?: string }} FootprintRemoval
+ * @typedef {{ kind: import("./eject.js").EjectItemKind, path: string, outcome: "removed" | "kept" | "failed", action?: "edit", reason?: string }} FootprintRemoval
+ *   `action` is there when only Calavera's text went and the file stays, such as an `AGENTS.md`.
  *   What the cleanup did with an item. `kept` and `failed` have a reason, and leave the cleanup
  *   unfinished.
  *
@@ -463,9 +464,15 @@ async function removeApproved(root, plan, { approved, writes, refuseManaged }) {
   const keptPaths = new Set(kept.map(({ path }) => path));
   return {
     removals: [
-      ...[...outcome.removed, ...gone.filter(({ path }) => !keptPaths.has(path))].map(
-        ({ kind, path }) => ({ kind, path, outcome: /** @type {const} */ ("removed") }),
-      ),
+      ...outcome.removed.map(({ kind, path, action }) => ({
+        kind,
+        path,
+        outcome: /** @type {const} */ ("removed"),
+        ...(action === "edit" ? { action } : {}),
+      })),
+      ...gone
+        .filter(({ path }) => !keptPaths.has(path))
+        .map(({ kind, path }) => ({ kind, path, outcome: /** @type {const} */ ("removed") })),
       ...kept.map((item) => ({ ...item, outcome: /** @type {const} */ ("kept") })),
       ...outcome.skipped.map(({ item: { kind, path }, reason }) => ({
         kind,

@@ -2945,7 +2945,8 @@ async function holdsRecipe(path, recipe) {
 /**
  * Whether the recipe that `forceDryRunFor` names is there to read. In a project that Calavera does not
  * manage, apply removes the recipe in the project at its end, so after it only a recipe elsewhere is
- * left, and before it the caller of an MCP tool may never have saved one (ADR-0035, Decision 4).
+ * left, such as the one in the directory where the person ran an apply at the ancestor, and before it
+ * the caller of an MCP tool may never have saved one (ADR-0035, Decision 4).
  *
  * @param {Recipe} recipe
  * @param {Partial<CliOptions>} applyOptions
@@ -2954,7 +2955,10 @@ async function holdsRecipe(path, recipe) {
 async function keepsRecipeForCommand(recipe, applyOptions, writtenRecipe) {
   const named = applyOptions.commandOrigin?.config ?? resolve(applyOptions.config ?? CONFIG_FILE);
   if (applyOptions.dryRun === false) {
-    return writtenRecipe === undefined && !(await isInWorkingDirectory(named));
+    if (writtenRecipe !== undefined) return false;
+    const applied = resolve(applyOptions.config ?? CONFIG_FILE);
+    const isRemoved = named === applied && (await isInWorkingDirectory(named));
+    return !isRemoved && holdsRecipe(named, recipe);
   }
   // The dry run of `--tool` names the ids that its recipe on disk does not hold yet.
   return applyOptions.recipeEdit !== undefined || holdsRecipe(named, recipe);

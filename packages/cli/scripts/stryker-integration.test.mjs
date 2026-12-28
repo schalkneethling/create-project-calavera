@@ -169,6 +169,7 @@ test("vp create library: a local edit to stryker.config.json is a managed-file c
   await using fixture = await copyReleaseFixture("library");
 
   await inDirectory(fixture.root, async () => {
+    await startManaged();
     const recipe = await composeRecipe(["stryker"]);
     await callMcpTool("apply_recipe", { recipe, noInstall: true });
     const edited = `${JSON.stringify({ ...strykerConfig, reporters: ["progress"] }, null, 2)}\n`;
