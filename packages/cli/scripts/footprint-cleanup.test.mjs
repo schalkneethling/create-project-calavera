@@ -1,6 +1,5 @@
 // ADR-0035 (#1604): an apply in a project that Calavera does not manage installs the tooling and then
-// removes Calavera's own files, and only the ones the person approved or the run itself wrote. No
-// command passes `managed: false` yet, so these tests pass it to `applyRecipeObject`.
+// removes Calavera's own files, and only the ones the person approved or the run itself wrote.
 import assert from "node:assert/strict";
 import fsPromises from "node:fs/promises";
 import {
@@ -139,7 +138,6 @@ const apply = (recipe, options = {}, duringDownload = undefined) =>
       noInstall: true,
       assumeYes: true,
       applyPlan: true,
-      managed: false,
       config: RECIPE,
       ...options,
     },
@@ -147,6 +145,12 @@ const apply = (recipe, options = {}, duringDownload = undefined) =>
   );
 /** @param {any} recipe @param {Record<string, unknown>} [options] */
 const dryRun = (recipe, options = {}) => apply(recipe, { dryRun: true, ...options });
+
+/** Applies `recipe` in a new project that Calavera manages. @param {any} recipe */
+async function applyManaged(recipe) {
+  await startManaged();
+  return apply(recipe);
+}
 
 /** @param {ApplyResult} result @param {string} outcome */
 const withOutcome = ({ removals = [] }, outcome) =>
@@ -233,7 +237,7 @@ const CODE_RABBIT = ".coderabbit.yaml";
 const codeRabbitConfig = await (async () => {
   let config = "";
   await inProject({}, async () => {
-    await apply(SKILL, { managed: true });
+    await applyManaged(SKILL);
     config = await readFile(CODE_RABBIT, "utf8");
   });
   return config;
@@ -246,9 +250,8 @@ test("a run that is not managed leaves the project that a managed run and eject 
   /** @type {Record<string, string>[]} */
   const trees = [];
   await inProject({}, async () => {
-    await startManaged();
-    const result = await apply(FULL, { managed: true });
-    assert.equal(Object.hasOwn(result, "managed"), false);
+    const result = await applyManaged(FULL);
+    assert.equal(result.managed, true);
     assert.equal(Object.hasOwn(result, "removals"), false);
     assert.equal(Object.hasOwn(result, "footprintNotes"), false);
     assert.equal(await mode(), "managed");
@@ -385,15 +388,15 @@ test("a line of the person's in a shared file, and a changed file in .calavera/t
 
 test("a plan of the other mode stops apply in both directions", async () => {
   await inProject(BOOTSTRAPPED, async () => {
-    const managed = await dryRun(PLAIN, { managed: true, force: true });
+    await startManaged();
+    const managed = await dryRun(PLAIN, { force: true });
     assert.equal(managed.planPath, undefined);
-    await dryRun(SKILL, { managed: true });
+    await dryRun(SKILL);
+    await rm(STATE);
     await assertStops(() => apply(SKILL), [/does not manage it now/, /dry run again/]);
     await dryRun(PLAIN);
-    await assertStops(
-      () => apply(PLAIN, { managed: true }),
-      [/it manages it now/, /dry run again/],
-    );
+    await startManaged();
+    await assertStops(() => apply(PLAIN), [/it manages it now/, /dry run again/]);
   });
 });
 
@@ -899,7 +902,7 @@ test("the summary shows what the cleanup removes, what stayed with its reason, a
 
 test("a run that starts with a lock removes what it restores and what it writes again", async () => {
   await inProject({}, async () => {
-    await apply(SKILL, { managed: true });
+    await applyManaged(SKILL);
     await rm(CODE_RABBIT);
     await rm(".calavera/packages", { recursive: true });
     await writeFile(STATE, json({ ...JSON.parse(await readFile(STATE, "utf8")), managed: false }));
@@ -1040,7 +1043,7 @@ for (const [name, files, path, edited, reason, options] of UNLISTED) {
 test("a .gitignore with nothing but Calavera's lines is listed as going whole, and goes", async () => {
   let ignored = "";
   await inProject({}, async () => {
-    await apply(SKILL, { managed: true });
+    await applyManaged(SKILL);
     ignored = await readFile(".gitignore", "utf8");
   });
   await inProject({ ".gitignore": ignored.replace("cache/", "old-cache/") }, async () => {
@@ -1233,7 +1236,7 @@ test("a shared file that became a link since the dry run stops apply", async () 
 
 test("an old package copy in .calavera/.staging/ is left to the cleanup, after the dry run listed it", async () => {
   await inProject({}, async () => {
-    await apply(SKILL, { managed: true });
+    await applyManaged(SKILL);
     await fsPromises.cp(`.calavera/packages/${GOAL}/0.1.0`, `.calavera/.staging/${GOAL}`, {
       recursive: true,
     });
@@ -1473,24 +1476,24 @@ test("an approved empty folder that the run fills and that cannot be removed is 
   });
 });
 
-test("a run that would create a package.json in a managed workspace stops before it does", async () => {
+test("a run that creates a package.json in a managed workspace is managed, and names the folder that decides it", async () => {
   const files = {
     "package.json": json({ name: "root", workspaces: ["packages/*"], scripts: {} }),
     "packages/new/README.md": "# New\n",
     [STATE]: MANAGED_STATE,
   };
   await inProject(files, async (root) => {
-    const before = await snapshotDirectory();
     process.chdir("packages/new");
     try {
-      await assert.rejects(
-        apply(PLAIN, { config: undefined, manifestChoice: "create-here" }),
-        /stopped before writing.*Calavera manages .* now/s,
-      );
+      // Without a package.json the folder is not yet a member, and the run makes it one.
+      const planned = await dryRun(PLAIN, { config: undefined, manifestChoice: "create-here" });
+      assert.deepEqual([planned.managed, planned.managedBy], [true, root]);
+      const result = await apply(PLAIN, { config: undefined, manifestChoice: "create-here" });
+      assert.deepEqual([result.managed, result.managedBy], [true, root]);
+      assert.equal(JSON.parse(await readFile(STATE, "utf8")).managed, true);
     } finally {
       process.chdir(root);
     }
-    assert.deepEqual(await snapshotDirectory(), before);
   });
 });
 
@@ -1537,7 +1540,7 @@ for (const [name, ai, last] of /** @type {const} */ ([
 
 test("records that arrive before the package copies are restored stop the run before it does", async (t) => {
   await inProject({}, async () => {
-    await apply(SKILL, { managed: true });
+    await applyManaged(SKILL);
     await rm(".calavera/packages", { recursive: true });
     await writeFile(STATE, json({ ...JSON.parse(await readFile(STATE, "utf8")), managed: false }));
     const { recipe } = await dryRun(SKILL);
@@ -1604,7 +1607,7 @@ test("an empty folder that a person adds to a package folder the run wrote is ke
 for (const folder of [".calavera/.staging", ".calavera/.transactions", ".agents/skills/calavera"]) {
   test(`a file saved in ${folder}/ while the cleanup deletes the cache is not lost`, async (t) => {
     await inProject({}, async () => {
-      if (folder.startsWith(".agents")) await apply(recipeWith([BASE]), { managed: true });
+      if (folder.startsWith(".agents")) await applyManaged(recipeWith([BASE]));
       else await put(`${folder}/old/file.txt`, "old\n");
       if (await exists(STATE)) {
         const state = JSON.parse(await readFile(STATE, "utf8"));

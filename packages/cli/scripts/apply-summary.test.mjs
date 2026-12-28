@@ -10,7 +10,11 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
-import { listingViolations, namedItems } from "../../../scripts/rehearsal-checks.mjs";
+import {
+  cleanupViolations,
+  listingViolations,
+  namedItems,
+} from "../../../scripts/rehearsal-checks.mjs";
 import { applySummaryLines, ignoreChangeLines } from "../src/apply-summary.js";
 import { applyRecipeObject } from "../src/index.js";
 import {
@@ -525,6 +529,8 @@ test("apply --dry-run, apply, and init --apply name each file, package, and arti
     );
     const appliedText = text(applySummaryLines(applied));
     assert.deepEqual(listingViolations(appliedText, planned), [], appliedText);
+    assert.ok((applied.removals ?? []).length > 0);
+    assert.deepEqual(cleanupViolations(appliedText, applied.removals ?? []), [], appliedText);
 
     // init --apply prints the recipe summary, the defaults it recorded, the apply dry run under
     // its own headline, and the closing lines (src/index.js, runInit), around the same body.
@@ -559,6 +565,7 @@ test("every line the dry run prints for the rich recipe fits in 100 columns, exc
       // The summary prints the cache pointer without the ignore file it names under Files.
       ...dryRun.pointers.map((pointer) => pointer.replace(" in .gitignore,", ",")),
       dispatcherSummary,
+      "Calavera does not manage this project, so apply removes its own files at its end, those it writes in this run included.",
     ]);
     const long = summary(dryRun, root).filter(
       (line) =>

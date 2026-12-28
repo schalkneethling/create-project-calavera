@@ -1172,6 +1172,7 @@ test("apply leaves a journal it did not create, and the transaction it records, 
   // The lock was lost while apply ran, for example because the person removed it, and another
   // command committed a transaction during apply's install.
   await inProject(async (project) => {
+    await startManaged();
     await rm("calavera.config.json");
     const registry = stubRegistry(new Map([["skill-code-review", "0.3.0"]]));
     const extract = registry.extract;

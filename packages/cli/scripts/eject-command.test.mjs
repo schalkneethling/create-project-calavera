@@ -33,7 +33,7 @@ import {
 } from "../src/index.js";
 import { formatErrorChain } from "../src/utils/error-chain.js";
 import { onlyFolder } from "./eject-one-folder.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 
 const cliPath = fileURLToPath(new URL("../bin/create-project-calavera.js", import.meta.url));
 
@@ -1006,6 +1006,7 @@ test("after an approved run, the summary lists each removed item without its tex
 test("after --init and apply, an approved eject leaves no footprint and changes nothing outside it", async () => {
   await inProject(
     async (root) => {
+      await startManaged();
       for (const args of [
         ["--init", "--yes", "--mcp-harness", "claude-code"],
         ["init", "--yes"],

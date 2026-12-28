@@ -67,7 +67,7 @@ function recipeFile(recipe) {
 // ADR-0020, owner decision 2: a project without Calavera's files is `unmanaged`, an error in both
 // doctors, which replaces the earlier "Missing calavera.config.json" error.
 const unmanagedLine =
-  "No recipe, state, or lock exists here, so Calavera does not manage this project. Pass --config <path> when the recipe is saved elsewhere, or run npm create project-calavera init to start.";
+  "No recipe, state, or lock exists here, so Calavera does not manage this project. That is expected after an apply or an eject. If the recipe is saved elsewhere, pass --config <path>. Only --managed --new creates a project that Calavera manages.";
 
 test("Given no recipe, doctor reports the unmanaged phase as an error and does not read further", async () => {
   await using fixture = await createTemporaryFixture("doctor-in-process-no-recipe", {
@@ -185,7 +185,7 @@ test("Given a legacy entry that selects a wired artifact, doctor reports apply's
   assert.equal(result.ok, false);
   assert.deepEqual(
     result.issues.filter(({ level }) => level === "error"),
-    [{ level: "error", message: refusal, check: "recipe" }],
+    [{ level: "error", message: refusal.byHand, check: "recipe" }],
   );
 });
 
@@ -280,7 +280,7 @@ test("Given a selected AI artifact that is not installed, doctor reports it as p
       check: "artifact",
       artifact: "skill-project-goal",
       message:
-        "The recipe selects skill-project-goal, which has no lock entry yet, so artifacts install or apply installs it.",
+        "The recipe selects skill-project-goal, which has no lock entry yet, so apply installs it.",
     },
   ]);
   assert.deepEqual(

@@ -105,6 +105,9 @@ test("init --apply prints the grouped apply summary, and the lines around it rep
       '  Would add script lint:styles: "stylelint \\"**/*.{css,scss}\\" --allow-empty-input"',
       '  Would add script lint:styles:fix: "stylelint \\"**/*.{css,scss}\\" --allow-empty-input --fix"',
       '  Would add script quality: "vp check && vp test --passWithNoTests && pnpm lint:styles"',
+      "",
+      "Cleanup:",
+      "  Calavera does not manage this project, so apply removes its own files at its end, those it writes in this run included.",
       "│",
       "└  Calavera recipe previewed.",
       "",
@@ -138,6 +141,7 @@ test("init without --apply still lists the whole recipe in its summary (#1022)",
 
 test("init --apply prints a pointer the dry run already printed once, not again after applying (#1022)", async () => {
   await inManagedProject(async (root) => {
+    await startManaged(root);
     const varlockArguments = [
       "init",
       "--apply",
@@ -179,6 +183,7 @@ test("init --apply prints a pointer the dry run already printed once, not again 
 // apply that follows, each time with the dry run that shows its replacement.
 test("init --apply names a kept script once in its dry run and once after applying", async () => {
   await inManagedProject(async (root) => {
+    await startManaged(root);
     const manifestPath = join(root, "package.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     manifest.scripts = { ...manifest.scripts, knip: "knip --strict" };

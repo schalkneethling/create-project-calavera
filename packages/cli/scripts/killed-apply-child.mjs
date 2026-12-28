@@ -27,5 +27,5 @@ Object.assign(fsPromises, {
 });
 syncBuiltinESMExports();
 
-const options = { json: true, noInstall: true, assumeYes: true, managed: false };
+const options = { json: true, noInstall: true, assumeYes: true };
 await applyRecipeObject(recipe, options, stubRegistry(new Map(ids.map((id) => [id, "0.1.0"]))));

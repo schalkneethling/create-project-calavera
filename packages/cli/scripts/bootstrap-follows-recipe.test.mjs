@@ -541,6 +541,7 @@ for (const [label, prepare] of [
 ]) {
   test(`--init --config with a recipe outside the project and ${label} at calavera.config.json prints why apply --config would stop and no command`, async () => {
     await using fixture = await project();
+    await startManaged(fixture.root);
     await using outside = await createTemporaryFixture("bootstrap-recipe-outside", {
       "recipe.json": json(noAi),
     });
@@ -688,12 +689,14 @@ test("in-process: the next steps follow each row of ADR-0026's Decision 4 table"
     "recipe.json": json(noAi),
   });
   const source = join(outside.root, "recipe.json");
+  // The copy that these rows are about is one of a managed project (ADR-0035, Decision 5).
   const steps = async (
     /** @type {Record<string, string>} */ files,
     /** @type {string} */ config,
     /** @type {(root: string) => Promise<unknown>} */ prepare = async () => {},
   ) => {
     await using fixture = await project(files);
+    await startManaged(fixture.root);
     await prepare(fixture.root);
     const { nextSteps } = await bootstrapInProcess(fixture.root, {
       config,
@@ -753,6 +756,33 @@ test("in-process: the next steps follow each row of ADR-0026's Decision 4 table"
     `  Applying it with --config would stop: ${noRoot.root} has no package.json, so it is not a project root. apply --config copies a recipe from outside the project into the project root, which is the current directory and must contain a package.json.`,
     `  Change to the project folder that contains package.json, then preview and apply ${source} with --config from there.`,
   ]);
+});
+
+test("in-process: in a project that Calavera does not manage, the next steps name the outside recipe, and nothing at calavera.config.json is in the way", async () => {
+  await using outside = await createTemporaryFixture("bootstrap-recipe-outside", {
+    "recipe.json": json(noAi),
+  });
+  const source = join(outside.root, "recipe.json");
+  for (const prepare of [
+    async () => {},
+    (/** @type {string} */ target) => writeFile(target, "{}\n"),
+    (/** @type {string} */ target) => symlink(source, target),
+    (/** @type {string} */ target) => mkdir(target),
+  ]) {
+    await using fixture = await project({ "package.json": json({ name: "rows" }) });
+    await prepare(join(fixture.root, "calavera.config.json"));
+    const { nextSteps } = await bootstrapInProcess(fixture.root, {
+      config: source,
+      configGiven: true,
+      dryRun: true,
+    });
+    assert.deepEqual(nextSteps, [
+      `Your recipe is at ${source}. Calavera has not applied it.`,
+      "  Preview it, then apply it after you approve the preview:",
+      `    npm create project-calavera apply -- --dry-run --config ${source}`,
+      `    npm create project-calavera apply -- --config ${source}`,
+    ]);
+  }
 });
 
 test("in-process: --init and the aliases name themselves and the remedy in a recipe refusal", async () => {

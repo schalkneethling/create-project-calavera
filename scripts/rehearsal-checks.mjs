@@ -515,7 +515,8 @@ export function listingViolations(output, items, statements = []) {
   // scriptLines in apply-summary.js prints, so other prose that mentions a script still counts
   // (#1144), and to the Project group line that names a kept script (ADR-0025, Decision 9). The
   // Overwrites group shows both versions of each item `--force` replaces, which its own group lists
-  // as well, so nothing in it counts (ADR-0031, Decision 4). A hook group line under the settings file names the artifact whose group it is,
+  // as well, so nothing in it counts (ADR-0031, Decision 4). The Cleanup group names what apply
+  // removes after it wrote it, so nothing in it counts either (ADR-0035, Decision 5). A hook group line under the settings file names the artifact whose group it is,
   // because every artifact's groups sit under the file's one line (owner decision on #1145), so
   // the artifact named there does not count either. That mask applies only to a line in the
   // Artifacts group with one of the exact shapes hookGroupChangeLine in hook-group-lines.js, or
@@ -530,6 +531,7 @@ export function listingViolations(output, items, statements = []) {
       if (isHeading(line) && !(group === "Overwrites:" && /^\s/.test(line)))
         group = plainLine(line);
       if (group === "Overwrites:" && /^\s/.test(line)) return "";
+      if (group === "Cleanup:") return "";
       const masked = line.replace(QUOTED_VALUE, '""');
       if (group === "Scripts:") return withoutNamedSpans(masked, SCRIPT_LINES);
       if (group === "Project:") return withoutNamedSpans(masked, OWNERSHIP_LINES);
@@ -559,6 +561,26 @@ export function listingViolations(output, items, statements = []) {
     .concat(
       items.includes("") ? ["an item has an empty name, so the check cannot look for it"] : [],
     );
+}
+
+/**
+ * The removals of a run that the Cleanup group of its output does not name (ADR-0035, Decision 7).
+ *
+ * @param {string} output
+ * @param {{ path: string }[]} removals
+ */
+export function cleanupViolations(output, removals) {
+  let group = "";
+  const cleanup = output
+    .split("\n")
+    .filter((line) => {
+      if (isHeading(line)) group = plainLine(line);
+      return group === "Cleanup:";
+    })
+    .join("\n");
+  return [...new Set(removals.map(({ path }) => path))]
+    .filter((path) => !cleanup.includes(path))
+    .map((path) => `${path} is not under Cleanup`);
 }
 
 // A JSON string literal, as Calavera quotes a script value or an ignore line.
@@ -748,7 +770,9 @@ function assertListing(result, items, statements = []) {
  * `path`, `destination`, and `file` value, the names in a dependency list or the keys of a
  * dependency map, and artifact IDs. An `integrationInputs` entry's `path` is the input's place in
  * the recipe, such as `integrationOptions.github-repository-controls.defaultBranch`, not a file,
- * and the summary prints the input by its name and value, so the entries name no item (#1143).
+ * and the summary prints the input by its name and value, so the entries name no item (#1143). The
+ * `removals` of a run in a project that Calavera does not manage are left out too, because the
+ * Cleanup group can name a file that another group lists as written; see `cleanupViolations`.
  *
  * @param {unknown} value
  * @returns {string[]}
@@ -768,7 +792,7 @@ export function namedItems(value) {
       return;
     }
     for (const [name, child] of Object.entries(node)) {
-      if (name === "integrationInputs") continue;
+      if (name === "integrationInputs" || name === "removals") continue;
       if (/dependencies$/i.test(name) && Array.isArray(child)) {
         // ApplyResult.dependencies is a list of package names.
         for (const entry of child) {

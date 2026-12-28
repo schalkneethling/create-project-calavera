@@ -181,7 +181,6 @@ import {
   rootOnlyIntegrationRefusal,
 } from "./repository-root.js";
 import { resolveArtifactInputs } from "./ai/artifact-inputs.js";
-import { legacyEntryWiringRefusal } from "./ai/recipe-items.js";
 import { defaultBranchWarnings, resolveIntegrationInputs } from "./integration-inputs.js";
 import {
   artifactWiringWarnings,
@@ -275,6 +274,7 @@ import {
   reportedMode,
   unknownModeError,
   unknownModeReason,
+  legacyEntryRefusalHere,
 } from "./mode-stops.js";
 import { findProjectMode } from "./project-mode.js";
 import {
@@ -3787,20 +3787,6 @@ function errorAfterRollback(error, report, createdPackageJSON) {
   if (!(error instanceof Error)) return new Error(`${prefix} ${rewrite(String(error))}`);
   error.message = rewrite(error.message);
   return new Error(`${prefix} ${error.message}`, { cause: error });
-}
-
-/**
- * The refusal of legacy entries (#1125) with the remedy that works in this project: `artifacts migrate`
- * stops where Calavera does not manage the project (ADR-0035, Decision 4).
- *
- * @param {unknown} ai
- * @param {string} outcome
- */
-async function legacyEntryRefusalHere(ai, outcome) {
-  const refusal = legacyEntryWiringRefusal(ai, outcome);
-  if (refusal === undefined) return undefined;
-  const { mode } = await findProjectMode(".", { createsManifest: true });
-  return mode === "not-managed" ? refusal.byHand : refusal.migrate;
 }
 
 /**
@@ -9432,9 +9418,11 @@ Commands:
   agent-init           Bootstrap agent guidance, MCP notes, and the Calavera skill
                        (with --config, only when the recipe selects skill-calavera)
   bootstrap            Alias for agent-init
-  apply                Apply the recipe in calavera.config.json
+  apply                Apply the recipe in calavera.config.json. In a project that
+                       Calavera does not manage, apply then removes Calavera's
+                       own files, the recipe included
   doctor               Check whether Calavera-managed files are present
-  update               Re-apply the recipe in calavera.config.json
+  update               Re-apply the recipe in calavera.config.json (managed projects only)
   clean                Remove stale Calavera-managed files and wiring when safe
   eject                Remove Calavera's own files and keep the tooling it installed
   artifacts install    Install exact package-backed artifact selections
@@ -9442,6 +9430,7 @@ Commands:
   artifacts doctor     Check installed artifacts and local edits
   artifacts migrate    Convert legacy recipe paths to stable artifact IDs
   artifacts update     Update one artifact ID, or every artifact with --all
+                       (install, migrate, and update work only in managed projects)
   help                 Show this help
 
 Options:
@@ -9449,14 +9438,19 @@ Options:
                        (with --config, only when the recipe selects skill-calavera)
   --new [args]         Scaffold a new project with vp create, then run --init there
                        Every token after --new goes to vp create unchanged
+  --managed            Before --new: Calavera keeps its recipe and records in the new
+                       project and manages its tooling. Nothing else creates a
+                       managed project
   --dry-run            Preview writes. For apply and update, a recipe that selects
-                       an artifact, or a --force run that would replace something,
-                       writes only in .calavera/tmp/, the plan the next apply uses;
-                       any other dry run only deletes an earlier plan
+                       an artifact, or a run that would replace something with
+                       --force or remove something, writes only in
+                       .calavera/tmp/, the plan the next apply uses; any other
+                       dry run only deletes an earlier plan
   --apply              Preview and optionally apply after composing a recipe
   --config <path>      Recipe path, defaults to calavera.config.json
                        Before --new: copy this recipe into the new project
-                       With apply or update: copy a recipe from outside the project into it
+                       With apply or update in a managed project: copy a recipe
+                       from outside the project into it
                        With --init, agent-init, or bootstrap: install the Calavera skill
                        only when this recipe selects skill-calavera
   --package-manager    npm, pnpm, yarn, or bun

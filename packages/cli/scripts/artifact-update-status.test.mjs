@@ -982,6 +982,7 @@ test("an unlocked selection whose lookup fails keeps its install command", async
 
 test("an unlocked selection reports the latest version and the install command", async () => {
   await inProject({ ids: ["skill-project-goal"], locked: [] }, async () => {
+    await startManaged();
     const registry = statusRegistry({ "skill-project-goal": { latest: "0.3.0" } });
     const result = await runArtifactCommand(statusOptions(), registry);
 

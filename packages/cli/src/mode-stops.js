@@ -1,7 +1,9 @@
 // @ts-check
 // What a command says when it stops for the mode of the project (ADR-0035, Decisions 4 and 8), and how
 // a result reports the mode.
+import { legacyEntryWiringRefusal } from "./ai/recipe-items.js";
 import { CONFIG_FILE, artifactCommand, calaveraCommand } from "./project-local-commands.js";
+import { findProjectMode } from "./project-mode.js";
 import { LOCK_PATH } from "./record-paths.js";
 
 /** @typedef {import("./project-mode.js").ProjectMode} ProjectMode */
@@ -66,4 +68,18 @@ export function reportedMode({ mode, directory }, root) {
     managed: mode === "managed",
     ...(mode === "managed" && directory !== root ? { managedBy: directory } : {}),
   };
+}
+
+/**
+ * The refusal of legacy entries (#1125) with the remedy that works in this project: `artifacts migrate`
+ * stops where Calavera does not manage the project (ADR-0035, Decision 4).
+ *
+ * @param {unknown} ai
+ * @param {string} outcome
+ */
+export async function legacyEntryRefusalHere(ai, outcome) {
+  const refusal = legacyEntryWiringRefusal(ai, outcome);
+  if (refusal === undefined) return undefined;
+  const { mode } = await findProjectMode(".", { createsManifest: true });
+  return mode === "not-managed" ? refusal.byHand : refusal.migrate;
 }

@@ -8,6 +8,7 @@
 // PATH record what apply ran.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import test from "node:test";
@@ -20,7 +21,11 @@ import { applyRecipeObject, initRecipe, parseArgs } from "../src/index.js";
 import { callMcpTool, createMcpServer } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { createEmptyState, normalizeState } from "../src/state.js";
-import { listingViolations, namedItems } from "../../../scripts/rehearsal-checks.mjs";
+import {
+  cleanupViolations,
+  listingViolations,
+  namedItems,
+} from "../../../scripts/rehearsal-checks.mjs";
 import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 import {
   copyReleaseFixture,
@@ -483,6 +488,7 @@ test("create-here with Bun keeps the created package.json formatted across a sto
     [],
     dryRun.stdout,
   );
+  assert.deepEqual(cleanupViolations(dryRun.stdout, planned.removals), []);
 
   const applied = await runCli(workspace, ["apply", "--yes"]);
   assert.equal(applied.code, 0, applied.stderr);
@@ -644,9 +650,10 @@ test("create-here formats the created package.json on the next apply when the in
     /To finish the install, run apply again, which installs and formats package\.json, or run the install command in /,
   );
   assert.notEqual((await checkFromRoot(workspace.root)).code, 0);
-  // The failed run leaves this state on disk, so it says that Calavera manages the project (#1604).
+  // The failed run leaves this state on disk, so it says that Calavera does not manage the project
+  // (#1604), and the next apply finishes the cleanup too.
   const left = await readFile(join(workspace.project, ".calavera/state.json"), "utf8");
-  assert.equal(JSON.parse(left).managed, true);
+  assert.equal(JSON.parse(left).managed, false);
 
   const applied = await runCli(workspace, ["apply", "--yes"]);
   assert.equal(applied.code, 0, applied.stderr);
@@ -1086,6 +1093,8 @@ test("an interactive create-here creates package.json without asking again, then
       applyRecipeObject(structuredClone(recipe), {
         noInstall: true,
         askForManifestChoice: async () => "create-here",
+        // The recipe is here, so the run asks before it removes it.
+        confirmOverwrites: async () => true,
       }),
     );
     assert.equal(result.manifestDecision?.choice, "create-here");
@@ -1231,7 +1240,7 @@ test("apply-at-ancestor names the recipe when the ancestor has both a recipe and
   );
 });
 
-test("apply_recipe names the recipe file it wrote: none for abandon, the ancestor's for apply-at-ancestor", async () => {
+test("apply_recipe names the recipe file it wrote: none for abandon, and none after a finished cleanup in the ancestor", async () => {
   await using fixture = await directoryUnderUnmanagedProject();
 
   const abandoned = await inDirectory(fixture.project, false, () =>
@@ -1243,11 +1252,10 @@ test("apply_recipe names the recipe file it wrote: none for abandon, the ancesto
   const applied = await inDirectory(fixture.project, false, () =>
     callMcpTool("apply_recipe", { recipe, noInstall: true, manifestChoice: "apply-at-ancestor" }),
   );
-  assert.equal(applied.configWritten, join(fixture.root, "calavera.config.json"));
-  assert.deepEqual(
-    JSON.parse(await readFile(join(fixture.root, "calavera.config.json"), "utf8")).integrations,
-    recipe.integrations,
-  );
+  // A managed ancestor stops this choice, so the cleanup removes the recipe (ADR-0035, Decision 4).
+  assert.equal(applied.configWritten, null);
+  assert.equal(applied.result.managed, false);
+  assert.equal(existsSync(join(fixture.root, "calavera.config.json")), false);
   assert.deepEqual(await snapshotDirectory(fixture.project), projectBefore);
 });
 

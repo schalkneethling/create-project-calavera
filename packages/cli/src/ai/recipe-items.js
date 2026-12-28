@@ -209,9 +209,7 @@ export function legacyEntryWiringRefusal(aiConfig, outcome) {
     if (needs === "") return [];
     // Only the validated type and src are named, not the person's raw entry.
     const entry = JSON.stringify({ type: item.type, src: item.src });
-    replacements.push(
-      `- ai[${index}]: ${JSON.stringify({ id: artifact.id, ...(item.target === undefined || item.target === DEFAULT_AI_TARGET ? {} : { target: item.target }) })}`,
-    );
+    replacements.push(`- ai[${index}]: ${JSON.stringify({ id: artifact.id })}`);
     return [
       `- ai[${index}] ${entry} selects ${artifact.id} by its legacy type and src, and ${artifact.id} needs ${needs}, which a legacy entry cannot record.`,
     ];

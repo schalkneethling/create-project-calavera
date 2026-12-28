@@ -133,6 +133,7 @@ test("apply says what it rolled back in its summary and its JSON result", async 
 
 test("apply_recipe returns what it rolled back", async () => {
   await inProjectWithPendingTransaction(async () => {
+    await startManaged();
     await writePendingTransaction();
     const { result } = await callMcpTool("apply_recipe", {
       recipe: buildRecipe("minimal", [], "npm"),

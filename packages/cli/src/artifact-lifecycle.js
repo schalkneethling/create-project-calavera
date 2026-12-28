@@ -41,7 +41,7 @@ import {
   CODE_RABBIT_CONFIG_PATH,
   resolveAiArtifacts,
 } from "./ai/artifacts.js";
-import { assertFirstSelection, legacyEntryWiringRefusal } from "./ai/recipe-items.js";
+import { assertFirstSelection } from "./ai/recipe-items.js";
 import { GITIGNORE_PATH, planGitignoreBlocks } from "./ignore-lines.js";
 import { OverwriteRefusal, OverwriteStop, OverwritesDeclined, errorOfType } from "./overwrites.js";
 import { formatterFailure } from "./phase-managed-files.js";
@@ -50,6 +50,7 @@ import {
   notManagedError,
   reportedMode,
   unknownModeError,
+  legacyEntryRefusalHere,
 } from "./mode-stops.js";
 import { phaseLine, unrecordedFileEntries } from "./phase-lines.js";
 import { findProjectMode } from "./project-mode.js";
@@ -2238,15 +2239,11 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
   // selects an artifact needing wiring or inputs (#1125).
   validateRecipe(recipe);
   const command = updating ? "artifacts update" : "artifacts install";
-  const legacyRefusal = legacyEntryWiringRefusal(
+  const legacyRefusal = await legacyEntryRefusalHere(
     recipe.ai,
     "Calavera stopped before writing anything",
   );
-  if (legacyRefusal !== undefined) {
-    // The refusal names `artifacts migrate`, which stops for the mode as well.
-    await requireManagedProject(command, recipe, options.config);
-    throw new Error(legacyRefusal.migrate);
-  }
+  if (legacyRefusal !== undefined) throw new Error(legacyRefusal);
   const selections = normalizeSelections(recipe.ai);
   const currentLock = await readLock();
   const lockedById = new Map(currentLock.artifacts.map((entry) => [entry.id, entry]));
