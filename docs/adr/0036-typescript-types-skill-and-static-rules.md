@@ -106,7 +106,7 @@ In a project that Calavera manages, `doctor` already reports a managed file that
 
 `skill-typescript-types` is an artifact whose catalog entry names the integration it requires. A recipe that selects the skill without the rules is rejected, with an error that names the integration to add. Allowing the combination later breaks no recipe, while rejecting it later would.
 
-`artifacts install` works without a recipe, so there it reports that the rules are missing and how to add them. The rules without the skill are accepted, because the check is useful by itself.
+`artifacts install` installs no integrations, so it does not reject such a recipe. It installs the skill, and reports that the rules are missing and how to add them. The rules without the skill are accepted, because the check is useful by itself.
 
 The payload is the source `SKILL.md`, unchanged. Its self-check already tells an agent to run the project's static rules and to give a reason for a suppression. The script is in `package.json`, and the first lines of `sgconfig.yml` name it for an agent that looks for the configuration. The Calavera skill names it too, where that skill is installed. An agent that runs `ast-grep scan` directly gets all nine rules, which is stricter and hides nothing. The package says that the results were measured with Claude Code only.
 
