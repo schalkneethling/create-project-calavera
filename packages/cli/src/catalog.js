@@ -248,11 +248,11 @@ export const integrationCatalog = [
     // ADR-0027 Decision 3: a run takes minutes and is random, so quality never runs this script.
     // Apply writes it in index.js.
     standaloneScript: "test:explore",
-    // ADR-0027 Decision 2: the managed runner, scripts/explore-ui.mjs, builds the app with vp build
-    // and serves it with vp preview, so apply stops where it does not delegate to Vite+. The reason
-    // completes the stop's "because" clause.
-    requiresVitePlus: true,
-    vitePlusReason: "its runner builds the app with vp build and serves it with vp preview",
+    // ADR-0037 Decision 2: the managed runner, scripts/explore-ui.mjs, builds and serves the app with
+    // vp build and vp preview, or with the commands in integrationOptions.bombadil, so apply stops
+    // where it has neither. The options arrived after the integration.
+    requiresVitePlusOrServeCommand: true,
+    optionsMinimumCliVersion: "8.2.0",
     // A workspace root serves no app of its own, so the integration applies in a single-package
     // project or in a workspace member.
     appliesAt: "package",

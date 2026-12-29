@@ -253,7 +253,8 @@ import {
   selectedTestRunner,
   STRYKER_ID,
 } from "./stryker-options.js";
-import { BOMBADIL_ID, bombadilFindings } from "./bombadil-options.js";
+import { bombadilFindings, serveCommandRequiredFinding } from "./bombadil.js";
+import { BOMBADIL_ID, recordedBombadilCommands } from "./bombadil-options.js";
 import { formatApprovalRecords, readApprovalRecords } from "./approval-record.js";
 import { planBuildApprovals, PNPM_WORKSPACE_FILE } from "./build-approval.js";
 
@@ -494,8 +495,8 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {string} [standaloneScript] The package.json script the integration adds that `quality` does not run, named in the Composer and the MCP descriptions (ADR-0014 Decision 3).
  * @property {string} [existingCodeScript] The package.json script the integration adds that also checks code the project already has, so the notes say that it may fail at first (ADR-0036 Decision 8).
  * @property {string[]} [allowBuilds] The dependencies whose install script the install command approves where pnpm installs them (ADR-0036 Decision 7).
- * @property {boolean} [requiresVitePlus] The integration needs a project that apply delegates to Vite+, so the dry run and apply stop before writing anything anywhere else (ADR-0009, ADR-0014 Decision 2, ADR-0027 Decision 2).
- * @property {string} [vitePlusReason] Why the integration needs Vite+, as the clause after "because" in the stop's message; without it, the message gives the reason for an integration that runs the project's tests, or ADR-0009's.
+ * @property {boolean} [requiresVitePlus] The integration needs a project that apply delegates to Vite+, so the dry run and apply stop before writing anything anywhere else (ADR-0009, ADR-0014 Decision 2).
+ * @property {boolean} [requiresVitePlusOrServeCommand] The integration needs a running app, so the dry run and apply stop before writing anything where apply does not delegate to Vite+ and `integrationOptions[id].serve` records no command that serves it (ADR-0037 Decision 2).
  * @property {boolean} [runsProjectTests] The integration runs the project's own tests, so the dry run warns when no file matches the test files of the selected runner (ADR-0014).
  * @property {string[]} [platforms] The Node.js `platform-arch` pairs the integration's tool runs on, which the dry run names; on any other the tool stops at run time (ADR-0027 Decision 5).
  * @property {import("./stryker-options.js").TestRunner[]} [testRunners] The test runners the integration can drive, chosen with `integrationOptions[id].testRunner`; the first is the default (#736).
@@ -891,16 +892,15 @@ const quotedList = (values) => values.map((value) => JSON.stringify(value)).join
 
 /**
  * Why an integration needs a project that Vite+ manages, as the clause after "because" in the
- * stop's message: the integration's own `vitePlusReason` from the catalog when it has one. An
- * integration that runs the project's tests with Vitest reads the Vitest that vite-plus installs.
+ * stop's message. An integration that runs the project's tests with Vitest reads the Vitest that
+ * vite-plus installs.
  * Every other integration falls under ADR-0009, which gives no JavaScript or TypeScript test tooling
  * to a project that has not adopted Vite+.
  *
  * @param {Integration} integration
  * @param {import("./stryker-options.js").SelectedTestRunner | undefined} runner
  */
-function vitePlusReason({ vitePlusReason: reason, runsProjectTests }, runner) {
-  if (reason !== undefined) return reason;
+function vitePlusReason({ runsProjectTests }, runner) {
   return runsProjectTests && (runner === undefined || runner.id === "vitest")
     ? "it runs the project's tests with the Vitest that vite-plus installs"
     : "Calavera provides no JavaScript or TypeScript test tooling to a project that has not adopted Vite+";
@@ -972,17 +972,19 @@ function testFilesFolderFinding(id, runner, folder) {
 
 /**
  * The findings for selected integrations that need Vite+ (catalog `requiresVitePlus`, ADR-0014
- * Decision 2, ADR-0027 Decision 2), run the project's tests (catalog `runsProjectTests`), or apply
- * only in a package (catalog `appliesAt: "package"`, the owner's decision of 2026-11-09 on #734).
- * An error means the dry run and apply stop before anything is written: where apply does not
- * delegate to Vite+ (ADR-0009), and at a workspace root. A warning, which does not stop, says
- * that no file matches the test files of the runner the recipe selects; for Vitest, a
- * `test.include` in the Vite config can name other files, so that alone is no reason to stop. An
- * info finding names the runner and the config apply writes for it (#736). For bombadil, an info
- * finding names the platforms it runs on, and a warning says when the project has no index.html
- * (ADR-0027, Decisions 2 and 5). Whether `directory` is a workspace root is read from the files on
- * disk for every package manager, so the stop does not depend on which package manager apply
- * resolves. `packageManager` only names the command in the message.
+ * Decision 2), that need Vite+ or a recorded serve command (catalog
+ * `requiresVitePlusOrServeCommand`, ADR-0037 Decision 2), that run the project's tests (catalog
+ * `runsProjectTests`), or that apply only in a package (catalog `appliesAt: "package"`, the owner's
+ * decision of 2026-11-09 on #734). An error means the dry run and apply stop before anything is
+ * written: where apply does not delegate to Vite+ (ADR-0009), and at a workspace root. A warning,
+ * which does not stop, says that no file matches the test files of the runner the recipe selects;
+ * for Vitest, a `test.include` in the Vite config can name other files, so that alone is no reason
+ * to stop. An info finding names the runner and the config apply writes for it (#736). For
+ * bombadil, an info finding names the platforms it runs on, another shows the commands the recipe
+ * records, and a warning says when the runner uses vp and the project has no index.html (ADR-0027,
+ * Decisions 2 and 5, and ADR-0037, Decision 4). Whether `directory` is a workspace root is read
+ * from the files on disk for every package manager, so the stop does not depend on which package
+ * manager apply resolves. `packageManager` only names the command in the message.
  *
  * @param {Integration[]} integrations
  * @param {Record<string, unknown> | undefined} integrationOptions
@@ -1006,7 +1008,8 @@ async function packageTestFindings(
   let workspaceRoot;
 
   for (const integration of integrations) {
-    const { id, requiresVitePlus, runsProjectTests, appliesAt } = integration;
+    const { id, requiresVitePlus, requiresVitePlusOrServeCommand, runsProjectTests, appliesAt } =
+      integration;
     const runner = selectedTestRunner(integration, integrationOptions);
     if (requiresVitePlus && !delegatesToVitePlus(detection)) {
       findings.push({
@@ -1014,6 +1017,15 @@ async function packageTestFindings(
         kind: "vite-plus-required",
         message: `${id} needs a project that Vite+ manages, because ${vitePlusReason(integration, runner)}, and Vite+ does not manage this project. The dry run and apply stop before writing anything. Run vp create or vp migrate to adopt Vite+, then apply again, or remove ${id} from this recipe.`,
       });
+      continue;
+    }
+
+    if (
+      requiresVitePlusOrServeCommand &&
+      !delegatesToVitePlus(detection) &&
+      !recordedBombadilCommands(integrationOptions)
+    ) {
+      findings.push(serveCommandRequiredFinding(id));
       continue;
     }
 
@@ -1048,7 +1060,7 @@ async function packageTestFindings(
     }
 
     if (id === BOMBADIL_ID) {
-      findings.push(...(await bombadilFindings(integration, directory)));
+      findings.push(...(await bombadilFindings(integration, integrationOptions, directory)));
     }
   }
 

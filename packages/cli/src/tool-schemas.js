@@ -45,6 +45,7 @@ import {
   validateRecipeCompositionInput,
 } from "./recipe.js";
 import { CONFIG_FILE } from "./project-local-commands.js";
+import { APP_PATH_PATTERN, BOMBADIL_ID, BOMBADIL_OPTIONS_EXAMPLE } from "./bombadil-options.js";
 import { STRYKER_ID, strykerTestRunners } from "./stryker-options.js";
 
 const nodeOnlyRegistry = z.registry();
@@ -288,6 +289,38 @@ const strykerOptionsSchema = z.strictObject(
 );
 
 /**
+ * Runs the core's Bombadil check on options with a valid serve command and the fields built from
+ * the refused value.
+ *
+ * @param {(value: unknown) => Record<string, unknown>} fields
+ */
+const bombadilCheck = (fields) =>
+  optionCheck(BOMBADIL_ID, (value) => ({
+    serve: BOMBADIL_OPTIONS_EXAMPLE.serve,
+    ...fields(value),
+  }));
+/** @param {"build" | "serve"} field */
+const commandSchema = (field) => {
+  const refusal = coreMessage(bombadilCheck((command) => ({ [field]: command })));
+  const argument = coreMessage(
+    bombadilCheck((value) => ({ [field]: [...BOMBADIL_OPTIONS_EXAMPLE[field], value] })),
+  );
+  return z.array(z.string(argument).min(1), refusal).min(1);
+};
+const bombadilOptionsSchema = z.strictObject(
+  {
+    build: commandSchema("build").optional(),
+    // The core also refuses a command without {port}, a rule that a list schema here cannot state.
+    serve: commandSchema("serve"),
+    path: z
+      .string(coreMessage(bombadilCheck((path) => ({ path }))))
+      .regex(APP_PATH_PATTERN)
+      .optional(),
+  },
+  coreMessage(optionCheck(BOMBADIL_ID)),
+);
+
+/**
  * Runs the core's repository-controls check on options with a valid repository and the fields
  * built from the refused value.
  *
@@ -394,7 +427,7 @@ const githubRepositoryControlsOptionsSchema = z.strictObject(
   coreMessage(optionCheck(GITHUB_REPOSITORY_CONTROLS_ID)),
 );
 
-// normalizeIntegrationOptions refuses an ID other than these four, and a field an option does not
+// normalizeIntegrationOptions refuses an ID other than these five, and a field an option does not
 // define, so the objects are strict. Whether the integration is selected is a check across
 // fields that the schema does not express.
 const integrationOptionsSchema = z.strictObject(
@@ -403,6 +436,7 @@ const integrationOptionsSchema = z.strictObject(
     [HTML_VALIDATE]: htmlValidateOptionsSchema.optional(),
     [GITHUB_REPOSITORY_CONTROLS_ID]: githubRepositoryControlsOptionsSchema.optional(),
     [STRYKER_ID]: strykerOptionsSchema.optional(),
+    [BOMBADIL_ID]: bombadilOptionsSchema.optional(),
   },
   coreMessage((options) => normalizeIntegrationOptions(options, [])),
 );
@@ -457,7 +491,7 @@ const integrationOutputSchema = z.looseObject({
   notes: z
     .array(z.string())
     .describe(
-      "Plain-language conditions to tell the user before selecting the integration, such as that it needs a project that Vite+ manages, applies in a workspace member, not at a workspace root, adds a script that quality does not run, adds a script that also checks existing files, or has a tool that runs only on some platforms.",
+      "Plain-language conditions to tell the user before selecting the integration, such as that it needs a project that Vite+ manages, or a recorded command that serves the app without it, applies in a workspace member, not at a workspace root, adds a script that quality does not run, adds a script that also checks existing files, or has a tool that runs only on some platforms.",
     ),
   testRunners: z
     .array(
