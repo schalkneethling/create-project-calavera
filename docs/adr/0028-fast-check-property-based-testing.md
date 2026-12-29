@@ -134,3 +134,10 @@ The C8 safety properties are unchanged. The integration writes no managed file a
 
 - **The reason for requiring Vite+ has narrowed.** Decision 2 was settled when the plan expected a Vitest-specific package. With one dependency that imports no runner, the remaining reasons are that the evidence covers only projects Vite+ manages and that Calavera points every other project to `vp create` or `vp migrate` (ADR-0009). Whether to drop the requirement is a separate decision issue, not a change in #1502.
 - **Yarn 4.** #1502 runs `apply` under Yarn 4 through `vp add`, as the kickoff (#1546) requires, and posts the evidence on #1502.
+
+## Amendment: Offered Without Vite+
+
+- **Date:** 2026-12-30
+- **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1658
+
+[ADR-0037](./0037-bombadil-and-fast-check-without-vite-plus.md) replaces the part of Decision 2 that limits the integration to projects apply delegates to Vite+. fast-check also applies in a project that Vite+ does not manage.

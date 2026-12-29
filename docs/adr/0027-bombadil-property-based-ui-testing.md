@@ -131,3 +131,10 @@ The C8 safety properties are unchanged. The runner is a managed file under the e
 
 - **Frameworks that are not plain Vite apps.** `vp create` also offers templates such as `svelte` and `react-router`, whose builds and previews may differ. #1497 decides whether the `index.html` warning is enough for them or whether they need their own check.
 - **A scheduled workflow.** Decision 3 leaves it for later, once the integration has users.
+
+## Amendment: Offered Without Vite+
+
+- **Date:** 2026-12-30
+- **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1658
+
+[ADR-0037](./0037-bombadil-and-fast-check-without-vite-plus.md) replaces the part of Decision 2 that limits the integration to projects apply delegates to Vite+. Bombadil also applies without Vite+, when the recipe records the command that serves the app.
