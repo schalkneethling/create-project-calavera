@@ -13,7 +13,8 @@ applies to DevTools (`docs/evolution-brief.md` Section 3, C1; `AGENTS.md`).
 Applied to the whole toolchain, the test resolves to one rule: Calavera
 scaffolds no JavaScript or TypeScript linter, formatter, TypeScript
 configuration, or test runner for any project, whether or not that project has
-adopted Vite+ (ADR-0009, Decision).
+adopted Vite+ (ADR-0009, Decision). The static rules of the `typescript-types`
+skill are the one exception (ADR-0036).
 
 ## What Vite+ provides and what Calavera adds
 
@@ -29,11 +30,12 @@ Vite+ provides the toolchain (`vp --help` and `vp create --help`, vite-plus
 
 Calavera adds, on top of that toolchain:
 
-- The integration catalog's seventeen entries: EditorConfig, Stylelint,
+- The integration catalog's eighteen entries: EditorConfig, Stylelint,
   Stylelint standard config, CSS property ordering, CSS Baseline, SCSS support,
   Stylelint stylistic rules, Logical CSS, CSS property type validation, Knip,
   HTML Validate, Varlock, GitHub repository controls, Stryker mutation testing,
-  Bombadil, fast-check, and React Doctor (`packages/cli/src/catalog.js`).
+  Bombadil, fast-check, TypeScript type rules, and React Doctor
+  (`packages/cli/src/catalog.js`).
 - Mutation testing with Stryker, which neither vite-plus nor Vitest provides.
   Stryker runs the project's Vitest tests with the Vitest that vite-plus
   installs, or, when the recipe sets `integrationOptions.stryker.testRunner` to
@@ -54,6 +56,12 @@ Calavera adds, on top of that toolchain:
   project that Vite+ manages, and not at a workspace root (ADR-0028). It adds
   no script of its own and no step to `quality`. The catalog lists it as
   `optional`.
+- TypeScript type rules, which check what the `typescript-types` skill teaches.
+  In a project that Vite+ manages, the `lint:types` script leaves five rules to
+  the linter in Vite+, run with `static-rules/oxlint.json`, and runs ast-grep
+  only for the three rules the linter has no equivalent for, so each finding is
+  reported once. In any other project, ast-grep checks all nine rules
+  (ADR-0036). The catalog lists the integration as `optional`.
 - AI artifacts: skills, hooks, and subagents under `.agents/`, versioned as npm
   packages and tracked for updates (`docs/evolution-brief.md` Section 3, C3).
 - MCP registration: a project-local server for Claude Code, Codex, Cursor, or

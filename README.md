@@ -311,7 +311,9 @@ a type-check script; JavaScript and TypeScript type checking comes from
 - **Default** (`default`): EditorConfig and Stylelint. In a `vp`-managed
   project, JavaScript and TypeScript linting comes from `vp lint`, formatting
   from `vp fmt`, and type checking from `vp check`; Calavera does not scaffold a
-  linter, formatter, or TypeScript configuration for that language pair.
+  linter, formatter, or TypeScript configuration for that language pair. The
+  optional [TypeScript type rules](#typescript-type-rules-and-the-typescript-types-skill)
+  are the one exception.
 - **Minimal** (`minimal`): EditorConfig only
 
 The Modern and Classic profiles were removed once their defaults became
@@ -340,6 +342,7 @@ Calavera includes curated integration packs grouped by outcome:
 - Property-based UI testing with [Bombadil](https://github.com/antithesishq/bombadil), for apps that
   Vite+ manages (experimental)
 - Property-based testing with [fast-check](https://fast-check.dev), for projects that Vite+ manages
+- TypeScript type rules that check what the `typescript-types` skill teaches, with or without Vite+
 
 React Doctor is a deterministic scanner for React codebases that complements
 `vp lint` with security, performance, correctness, accessibility, bundle-size,
@@ -460,7 +463,7 @@ add `thresholds` to the config when you want one. Calavera treats that as a loca
 apply stops instead of overwriting `stryker.config.json`.
 
 The integration needs a project that Vite+ manages, because Calavera provides no JavaScript or
-TypeScript tooling to a project that has not adopted Vite+ (ADR-0009), and Stryker's Vitest runner
+TypeScript test tooling to a project that has not adopted Vite+ (ADR-0009), and Stryker's Vitest runner
 runs the Vitest that vite-plus installs. A dry run or apply that selects `stryker` in any other project stops before
 it writes anything, and tells you to run `vp create` or `vp migrate` first. It also stops at the
 root of a workspace, because the root has no tests of its own for Stryker to run: apply it in each
@@ -700,7 +703,7 @@ step for them (ADR-0028, Decision 4). To change how many inputs a property check
 `references/property-based-testing.md` shows how to write a first property that can fail.
 
 The integration needs a project that Vite+ manages, because Calavera provides no JavaScript or
-TypeScript tooling to a project that has not adopted Vite+ (ADR-0009). A dry run or apply that
+TypeScript test tooling to a project that has not adopted Vite+ (ADR-0009). A dry run or apply that
 selects `fast-check` in any other project stops before it writes anything, and tells you to run
 `vp create` or `vp migrate` first. It also stops at the root of a workspace, which has no tests of
 its own: apply it in each workspace member instead.
@@ -718,6 +721,104 @@ test fails if the Composer, the MCP descriptions, or the skill name a package th
 not list as a scoped name, in an npm package URL, or in an install or run command, such as
 `vp add` or `vpx`. It does not read `exec` commands, such as `vp exec`, which run a binary the
 project already has.
+
+### TypeScript type rules and the typescript-types skill
+
+The `typescript-types` skill (`skill-typescript-types`) guides an agent while it writes TypeScript:
+literal unions and branded IDs instead of plain strings, discriminated unions, exhaustive switches,
+and `unknown` plus validation for data from outside the program. The optional
+`typescript-types-rules` integration checks the result. Its static rules flag code that the compiler
+accepts and a reviewer would question, for you as much as for an agent, locally and in CI.
+
+A recipe that selects the skill must also select the rules, or Calavera refuses it.
+`artifacts install` installs no integrations, so it installs the skill and reports that the rules
+are missing. You can use the rules without the skill.
+
+#### What apply adds
+
+Apply installs `@ast-grep/cli` as a development dependency, writes the rules to `static-rules/` and
+the runner to `scripts/lint-types.mjs`, and adds a `lint:types` script. When the recipe requests
+`quality`, that script runs `lint:types` under the same conditions as every other check in it.
+Calavera writes no CI workflow, so run one of the two in your own.
+
+The script checks the folder it runs in. To check only some files or folders, pass their paths, as
+in `npm run lint:types -- src` or `vp run lint:types src`. It takes no options.
+
+pnpm 11 refuses to install a package whose install script nobody approved, so where pnpm installs
+`@ast-grep/cli`, the install command carries `--allow-build=@ast-grep/cli`, and the dry run shows
+it. pnpm records the approval in `pnpm-workspace.yaml`, or pnpm 10 records it in a `package.json`
+that has a `pnpm` field. The command leaves the flag out for a pnpm older than 10.4.0, when the
+project has already recorded a decision about the package or about all builds, and when pnpm 10
+settings such as `neverBuiltDependencies` conflict with it.
+
+#### What checks what
+
+| Rule                             | Flags                                                                | Project that Vite+ manages           | Any other project |
+| -------------------------------- | -------------------------------------------------------------------- | ------------------------------------ | ----------------- |
+| `no-explicit-any`                | `any`                                                                | Linter, `no-explicit-any`            | ast-grep          |
+| `no-non-null-assertion`          | `value!`                                                             | Linter, `no-non-null-assertion`      | ast-grep          |
+| `no-inferrable-annotation`       | A type annotation that repeats what a literal already says           | Linter, `no-inferrable-types`        | ast-grep          |
+| `no-ts-ignore`                   | `@ts-ignore` and `@ts-nocheck`                                       | Linter, `ban-ts-comment`             | ast-grep          |
+| `ts-expect-error-needs-reason`   | `@ts-expect-error` without a reason                                  | Linter, `ban-ts-comment`             | ast-grep          |
+| `no-type-assertion`              | A type assertion other than `as const`                               | Linter, `consistent-type-assertions` | ast-grep          |
+| `no-unvalidated-json-parse`      | A `JSON.parse` result given a type that nothing checked              | ast-grep                             | ast-grep          |
+| `switch-default-hides-new-cases` | A `default` branch that accepts future cases (a warning, not a fail) | ast-grep                             | ast-grep          |
+| `suppression-needs-reason`       | An `ast-grep-ignore` comment without a rule and a reason             | ast-grep                             | ast-grep          |
+
+In a project that Vite+ manages, `lint:types` runs `vp lint` with `static-rules/oxlint.json` in
+place of your own lint settings, so those settings neither add findings to `lint:types` nor silence
+one. If your own settings enable one of these linter rules, `vp check` reports the same finding
+again.
+
+#### Silence one finding
+
+Fix the code where you can. When a finding has to stay, the comment depends on the tool that reported
+it. Write it on the line before the finding, and give a reason after `--`.
+
+For a finding from the linter, name the rule with its `typescript/` prefix:
+
+```ts
+// oxlint-disable-next-line typescript/no-explicit-any -- the library ships no types
+let client: any;
+```
+
+For a finding from ast-grep, name the rule as the finding shows it:
+
+```ts
+// ast-grep-ignore: no-unvalidated-json-parse -- the test wrote this file itself
+const fixture: Fixture = JSON.parse(text);
+```
+
+In a `.tsx` file, the name that ast-grep shows ends in `-tsx`, such as
+`no-unvalidated-json-parse-tsx`.
+
+Only ast-grep enforces the reason: `suppression-needs-reason` reads `ast-grep-ignore` comments, and
+nothing checks that an `oxlint-disable` comment says why.
+
+#### Add the rules to an existing project
+
+`lint:types` checks the code you already have, so it, and `quality` with it, fails as soon as that
+code breaks a rule. The dry run says so when the project has TypeScript files. Calavera writes no
+baseline file and has no mode for changed lines only, so plan the findings as part of the change:
+
+1. Preview the recipe with `apply --dry-run`, then apply it.
+2. Run `lint:types` with your package manager, or `vp run lint:types`.
+3. Fix each finding, or silence it with a reason.
+4. Merge the new files and the fixes in one pull request, so your main branch does not fail the
+   check.
+
+#### What is not checked
+
+`lint:types` checks `.ts`, `.mts`, `.cts`, and `.tsx` files. It does not check JavaScript files,
+`.vue`, `.svelte`, or `.astro` files, declaration files (`.d.ts`, `.d.mts`, and `.d.cts`),
+`node_modules`, or the hidden folders it finds. ast-grep reads `.gitignore` only inside a Git
+repository.
+
+The results published for the skill were measured with Claude Code only, and with all nine rules
+checked by ast-grep. How other agents respond to the skill, and how an agent responds to the linter's
+messages in a Vite+ project, is not known.
+[ADR-0036](docs/adr/0036-typescript-types-skill-and-static-rules.md) records these decisions. The
+hosted Composer offers the skill and the rules only when the published CLI is 8.1.0 or later.
 
 ### GitHub repository controls
 
@@ -1558,6 +1659,10 @@ choose their `.agents/hooks/<target>/` or `.agents/agents/<target>/` directory.
 The current bundled hooks and agents come from `claude-toolkit` and default to
 `claude-code`.
 
+The `skill-typescript-types` artifact needs the `typescript-types-rules` integration in the same
+recipe. See [TypeScript type rules and the typescript-types
+skill](#typescript-type-rules-and-the-typescript-types-skill).
+
 `.agents/`, the folders under it, `.codex/`, and `.calavera/` must be real
 folders, not symbolic links. `artifacts install` and `artifacts update` stop
 before they write anything, and `apply` stops before it installs, rebuilds, or
@@ -1718,6 +1823,11 @@ The hosted Composer reads the version currently published under the npm
 integrations can therefore land and deploy without producing recipes that the
 published CLI cannot apply. If the npm registry is unavailable, the Composer
 falls back to the last known-safe v2.2 integration catalog.
+
+When a selected artifact requires an integration that is not selected, the page
+says so on the artifact and above the recipe, offers a button that adds the
+integration, and does not save or download the recipe until you add it or clear
+the artifact.
 
 ```bash
 npm run web:dev
