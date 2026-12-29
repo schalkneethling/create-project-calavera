@@ -4,7 +4,7 @@ A property is a rule that must hold for every input, or for every state a page r
 
 A property that passes proves nothing until you have seen it fail. Most of this reference is about writing a property that can fail, and showing that it does.
 
-The examples were checked against fast-check 4.11.0 and `@antithesishq/bombadil` 0.8.1, in a project made with `vp create vite:application` (vite-plus 1.2.0, Vitest 5.0.4, Node.js 26). Check the installed package before you use an API that is not shown here.
+The examples were checked against fast-check 5.0.1 and `@antithesishq/bombadil` 0.8.1, in a project made with `vp create vite:application` (vite-plus 1.2.0, Vitest 5.0.4, Node.js 26). Check the installed package before you use an API that is not shown here.
 
 ## When a property beats a list of examples
 
@@ -43,16 +43,19 @@ Build values from the allowed parts, so that only the rule under test can refuse
 Measure a generator before you trust it. `fc.statistics` runs a generator and prints how often each label you assign occurs. The percentages vary with the seed; one run printed:
 
 ```javascript
-import fc from "fast-check";
+import * as fc from "fast-check";
 
-fc.statistics(
+const statistics = await fc.statistics(
   fc.oneof(fc.string(), fc.string({ unit: "binary" })),
   (text) => (/[!'()~]/.test(text) ? "form-reserved" : "other"),
   { numRuns: 1000 },
 );
+fc.logStatistics(statistics);
 // other..........89.80%
 // form-reserved..10.20%
 ```
+
+With fast-check 4, `fc.statistics` prints the percentages itself, and there is no `fc.logStatistics`.
 
 If the case under test is rare or absent, change the generator, not the number of runs.
 
@@ -63,7 +66,7 @@ Before you trust a property, make it fail once, in two ways:
 1. **Break the code.** Introduce the bug the property claims to catch, such as removing one step of the encoding, and run the property several times. It should fail every run. If it fails only some runs, the generator rarely reaches the case.
 2. **Break the property.** Assert something false, such as an expected value without the encoding. It should fail on the first few cases. If it passes, the property is not checking what it claims, for example because the value it reads is always empty.
 
-Two mistakes make a property pass without checking anything, and this step catches both. Inside `fc.property`, assert with `expect` or `assert`, which throw on failure, or `return` a boolean: a predicate with a block body and no `return` returns `undefined`, which fast-check counts as a pass. With `fc.asyncProperty`, write `await fc.assert(...)` inside an `async` test, because `fc.assert` then returns a promise, and a test that does not await it finishes before the property fails.
+Two mistakes make a property pass without checking anything, and this step catches both. Inside `fc.property`, assert with `expect` or `assert`, which throw on failure, or `return` a boolean: a predicate with a block body and no `return` returns `undefined`, which fast-check counts as a pass. Write `await fc.assert(...)` inside an `async` test. Since fast-check 5, `fc.assert` returns a promise even when the predicate is synchronous, and a test that does not await it can finish before the property fails.
 
 Then restore both, and confirm that the property passes again. Do this once for each property, and say in the pull request what you broke and what the property reported.
 
@@ -89,11 +92,13 @@ export function toQueryString(pairs: Array<[string, string]>): string {
 }
 ```
 
-The property calls `fc.assert` inside the runner's own `test`. `fc.assert` throws when the property fails, so the runner reports a failed test with no plugin. In a project that Vite+ manages, import `test` and `expect` from `vite-plus/test`, and run the file with `vp test`:
+Import fast-check as a namespace, with `import * as fc from "fast-check"`. fast-check 5 has no default export, so `import fc from "fast-check"` fails the type check with "has no default export". The namespace import also works with fast-check 4.
+
+The property calls `fc.assert` inside the runner's own `test`. `fc.assert` rejects when the property fails, so the runner reports a failed test with no plugin, as long as the test awaits it. In a project that Vite+ manages, import `test` and `expect` from `vite-plus/test`, and run the file with `vp test`:
 
 ```typescript
 // src/query.test.ts
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { expect, test } from "vite-plus/test";
 
 import { toQueryString } from "./query.ts";
@@ -103,14 +108,24 @@ import { toQueryString } from "./query.ts";
 const text = fc.oneof(fc.string(), fc.string({ unit: "binary" }));
 const pairs = fc.array(fc.tuple(text, text));
 
-test("toQueryString matches URLSearchParams for any name and value pairs", () => {
-  fc.assert(
+test("toQueryString matches URLSearchParams for any name and value pairs", async () => {
+  await fc.assert(
     fc.property(pairs, (input) => {
       // The oracle: the platform's own implementation of the same encoding.
       expect(toQueryString(input)).toBe(new URLSearchParams(input).toString());
     }),
   );
 });
+```
+
+In a project that Vite+ does not manage, import `test` and `expect` from `vitest` instead, and run the file with `vitest run`, through the package manager or a `test` script. The rest of the file is the same:
+
+```typescript
+// src/query.test.ts, without Vite+
+import * as fc from "fast-check";
+import { expect, test } from "vitest";
+
+import { toQueryString } from "./query.ts";
 ```
 
 Checked in the scratch project: the property passes. With the `FORM_RESERVED` replacement removed from `encode`, it failed in 20 of 20 runs. With the expected value replaced by the unencoded pairs, it failed on the first case.
@@ -126,7 +141,7 @@ The same property, for a project whose tests run with `node --test`. Node.js run
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 import { toQueryString } from "../src/query.ts";
 
@@ -135,8 +150,8 @@ import { toQueryString } from "../src/query.ts";
 const text = fc.oneof(fc.string(), fc.string({ unit: "binary" }));
 const pairs = fc.array(fc.tuple(text, text));
 
-test("toQueryString matches URLSearchParams for any name and value pairs", () => {
-  fc.assert(
+test("toQueryString matches URLSearchParams for any name and value pairs", async () => {
+  await fc.assert(
     fc.property(pairs, (input) => {
       // The oracle: the platform's own implementation of the same encoding.
       assert.equal(toQueryString(input), new URLSearchParams(input).toString());
@@ -175,7 +190,7 @@ Start from the counterexample: it is usually small enough to show the bug at a g
 To replay the failure, pass the printed object as the second argument to `fc.assert`:
 
 ```typescript
-fc.assert(
+await fc.assert(
   fc.property(pairs, (input) => {
     expect(toQueryString(input)).toBe(new URLSearchParams(input).toString());
   }),
@@ -264,6 +279,6 @@ At the end of the run, Bombadil prints a command with `--reproduce <trace file>`
 - [ ] Each generator reaches the case under test, measured with `fc.statistics` when in doubt
 - [ ] Each property failed once against broken code and once as a false assertion, and passed again after both were restored
 - [ ] `fc.assert` runs inside the runner's own `test`, with no seed or path left in place after a fix
-- [ ] Each predicate asserts or returns a boolean, and each `fc.asyncProperty` is awaited
+- [ ] Each predicate asserts or returns a boolean, and each `fc.assert` is awaited
 - [ ] Properties whose oracle starts another program run in a separate script whose pattern matches its files
 - [ ] Bombadil specifications re-export the defaults and run outside the quality gate
