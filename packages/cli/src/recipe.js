@@ -71,6 +71,8 @@ export const projectLocalCommandNotes = Object.freeze({
     "Optional. Bootstrap Calavera guidance when you want an agent to inspect, compose, preview, and apply recipes with approval.",
   applyDryRun: "Preview the saved recipe before changing files or installing dependencies.",
   applyRecipe: "Apply the saved recipe after reviewing and approving the dry-run output.",
+  managedNew:
+    "Start a new project that Calavera manages, with the saved recipe. Run it in the folder that holds the recipe; it creates the project in a folder below.",
 });
 
 export const aiArtifactTypes = ["skill", "hook", "agent"];
@@ -319,6 +321,12 @@ export function projectLocalCommandSteps(packageManager = "npm") {
       label: "Apply approved recipe",
       command: commands.applyRecipe,
       description: projectLocalCommandNotes.applyRecipe,
+    },
+    {
+      id: "managedNew",
+      label: "Create a new project that Calavera manages",
+      command: commands.managedNew,
+      description: projectLocalCommandNotes.managedNew,
     },
   ];
 }

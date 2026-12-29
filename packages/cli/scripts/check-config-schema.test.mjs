@@ -658,13 +658,32 @@ test("project-local command guidance covers every package manager", () => {
 
     assert.deepEqual(
       steps.map(({ id }) => id),
-      ["agentBootstrap", "applyDryRun", "applyRecipe"],
+      ["agentBootstrap", "applyDryRun", "applyRecipe", "managedNew"],
     );
     assert.equal(
       steps.every(({ command }) => command.includes("project-calavera")),
       true,
     );
   }
+});
+
+test("the command that starts a managed project puts --managed before --new for every package manager", () => {
+  const flags = ["--managed", "--config", "calavera.config.json", "--new"];
+  assert.deepEqual(
+    packageManagers.map((packageManager) => projectLocalCommandCatalog[packageManager].managedNew),
+    [
+      "npm create project-calavera -- --managed --config calavera.config.json --new",
+      "pnpm dlx create-project-calavera --managed --config calavera.config.json --new",
+      "yarn dlx create-project-calavera --managed --config calavera.config.json --new",
+      "bunx create-project-calavera --managed --config calavera.config.json --new",
+    ],
+  );
+  // The CLI accepts the flags as printed, reads the recipe, and records the choice.
+  const { command, managed, newConfig, newArgs } = parseArgs(flags);
+  assert.deepEqual(
+    { command, managed, newConfig, newArgs },
+    { command: "new", managed: true, newConfig: "calavera.config.json", newArgs: [] },
+  );
 });
 
 test("shared composition copies profile defaults before returning recipes", () => {
@@ -1715,9 +1734,8 @@ test("agent bootstrap preserves existing AGENTS.md text and writes CALAVERA.md",
       "Existing project guidance.\n\n<!-- calavera-agent-bootstrap:start -->\n\nWhen you work with Calavera, read this file: @CALAVERA.md\n\n<!-- calavera-agent-bootstrap:end -->\n",
     );
     assert.match(calaveraGuidance, /Calavera Agent Guidance/);
-    assert.match(calaveraGuidance, /Treat files listed by `dry_run_apply`/);
+    assert.match(calaveraGuidance, /Do not hand-write or edit the files `dry_run_apply` lists/);
     assert.doesNotMatch(calaveraGuidance, /\.calavera\/run-if-files\.mjs/);
-    assert.match(calaveraGuidance, /Do not hand-write or edit them/);
     assert.match(calaveraGuidance, /reports `-32000`/);
     assert.match(calaveraGuidance, /treat the outcome as unknown instead of failed/);
     assert.match(calaveraGuidance, /\.calavera\/state\.json/);
@@ -1796,7 +1814,7 @@ test("agent bootstrap preserves existing AGENTS.md text and writes CALAVERA.md",
     assert.match(skill, /bun is unable to write files to tempdir: PermissionDenied/);
     assert.match(skill, /TMPDIR/);
     assert.match(skill, /BUN_INSTALL_CACHE_DIR/);
-    assert.match(skill, /Treat files listed by `dry_run_apply`/);
+    assert.match(skill, /Do not hand-write or edit the files that `dry_run_apply` lists/);
     assert.doesNotMatch(skill, /\.calavera\/run-if-files\.mjs/);
     assert.match(skill, /reports `-32000`/);
     assert.match(skill, /outcome as unknown instead of failed/);

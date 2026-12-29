@@ -16,6 +16,7 @@ export const projectLocalCommandCatalog = Object.freeze({
     agentBootstrap: "npm create project-calavera -- --init",
     applyDryRun: "npm create project-calavera apply -- --dry-run",
     applyRecipe: "npm create project-calavera apply",
+    managedNew: "npm create project-calavera -- --managed --config calavera.config.json --new",
   }),
   pnpm: Object.freeze({
     label: "pnpm",
@@ -24,6 +25,7 @@ export const projectLocalCommandCatalog = Object.freeze({
     agentBootstrap: "pnpm dlx create-project-calavera --init",
     applyDryRun: "pnpm dlx create-project-calavera apply --dry-run",
     applyRecipe: "pnpm dlx create-project-calavera apply",
+    managedNew: "pnpm dlx create-project-calavera --managed --config calavera.config.json --new",
   }),
   yarn: Object.freeze({
     label: "Yarn",
@@ -32,6 +34,7 @@ export const projectLocalCommandCatalog = Object.freeze({
     agentBootstrap: "yarn dlx create-project-calavera --init",
     applyDryRun: "yarn dlx create-project-calavera apply --dry-run",
     applyRecipe: "yarn dlx create-project-calavera apply",
+    managedNew: "yarn dlx create-project-calavera --managed --config calavera.config.json --new",
   }),
   bun: Object.freeze({
     label: "Bun",
@@ -40,6 +43,7 @@ export const projectLocalCommandCatalog = Object.freeze({
     agentBootstrap: "bunx create-project-calavera --init",
     applyDryRun: "bunx create-project-calavera apply --dry-run",
     applyRecipe: "bunx create-project-calavera apply",
+    managedNew: "bunx create-project-calavera --managed --config calavera.config.json --new",
   }),
 });
 

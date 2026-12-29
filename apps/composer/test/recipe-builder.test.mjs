@@ -258,4 +258,8 @@ test("only a Stryker runner other than the default is recorded, and only when st
 test("next commands follow the package manager and default to npm", () => {
   assert.deepEqual(composerNextCommands("pnpm"), projectLocalCommandSteps("pnpm"));
   assert.deepEqual(composerNextCommands(undefined), projectLocalCommandSteps("npm"));
+  assert.equal(
+    composerNextCommands("yarn").find(({ id }) => id === "managedNew")?.command,
+    "yarn dlx create-project-calavera --managed --config calavera.config.json --new",
+  );
 });

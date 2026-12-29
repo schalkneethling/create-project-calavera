@@ -25,6 +25,7 @@ import {
   isFallbackCliIntegration,
   loadPublishedCliCompatibility,
   SAFE_CLI_FALLBACK_VERSION,
+  startsManagedProjects,
   versionSatisfiesCompatibility,
   versionMeetsMinimum,
 } from "../cli-compatibility.js";
@@ -367,4 +368,12 @@ test("stryker is offered from the CLI that added it and hidden from older ones",
       assertRecipeIntegrationsSupported({ integrations: ["stryker"] }, integrationCatalog, "6.1.9"),
     /does not support: stryker/,
   );
+});
+
+test("a managed project can be started from CLI 8.0.0, and not from the fallback version", () => {
+  assert.equal(startsManagedProjects("7.2.0"), false);
+  assert.equal(startsManagedProjects("8.0.0-next.0"), false);
+  assert.equal(startsManagedProjects("8.0.0"), true);
+  assert.equal(startsManagedProjects("8.1.0"), true);
+  assert.equal(startsManagedProjects(SAFE_CLI_FALLBACK_VERSION), false);
 });

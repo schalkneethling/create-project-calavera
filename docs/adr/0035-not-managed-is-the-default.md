@@ -547,7 +547,7 @@ Group N is:
 - **`apply-tool.test.mjs`, 1 test:** "the dry run's apply plan covers the added ids, and an apply whose --tool list differs stops".
 - **`force-option.test.mjs`, 1 test:** "the dry run with force lists every item with both versions, writes only the plan, and apply replaces and records them".
 
-**C8 tests found in the review of the third pull request, waiting for the owner's approval.** All three are dry runs of a project without records. They start managed, and their assertions stay as they are.
+**C8 tests found in the review of the third pull request.** All three are dry runs of a project without records. They start managed, and their assertions stay as they are. The owner approved this on 2026-12-29, [on #1604](https://github.com/schalkneethling/create-project-calavera/issues/1604#issuecomment-8166311233).
 
 - In `artifact-auto-install.test.mjs`: "dry_run_apply through the MCP server resolves artifacts from the registry it was given and passes output validation (#1147)".
 - In `protected-branch-guard-apply.test.mjs`: "dry_run_apply shows the wiring and the warnings, returns the recipe with the value filled in, and writes nothing".

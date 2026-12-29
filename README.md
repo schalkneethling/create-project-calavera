@@ -14,6 +14,53 @@ See [`docs/vite-plus.md`](docs/vite-plus.md) for the litmus test and a full
 statement of what Calavera adds to a `vp create` project and what it leaves to
 Vite+.
 
+## What Stays In Your Project
+
+By default, Calavera does not stay. `apply` installs the tooling your recipe
+selects and then removes Calavera's own files: the recipe, `.calavera/`,
+`CALAVERA.md`, the section in `AGENTS.md` that points to it, the Calavera skill,
+the MCP registration, a `.coderabbit.yaml` that Calavera created, and the marker
+comments. The tooling is yours from then on.
+
+A project that Calavera manages keeps those files, so later commands can update
+the tooling and notice your edits. Only a new project can start that way, with
+`--managed` before `--new`:
+
+```bash
+npm create project-calavera -- --managed --new
+```
+
+|                          | Not managed (the default)                                      | Managed                                                    |
+| ------------------------ | -------------------------------------------------------------- | ---------------------------------------------------------- |
+| How it starts            | `--new`, or any project that already exists                    | `--managed --new`                                          |
+| After `apply`            | Your tooling, and nothing of Calavera's                        | Your tooling, the recipe, and `.calavera/`                 |
+| To add tooling later     | Compose a recipe for the new tools and apply it                | Edit the recipe, or use `apply --tool`, and apply it again |
+| `update` and `artifacts` | `update` and `artifacts install`, `update`, and `migrate` stop | All commands work                                          |
+| To leave                 | Nothing to do                                                  | [`eject`](#stop-calavera-managing-a-project)               |
+
+`apply --dry-run` says which of the two applies, and in a project that Calavera
+does not manage, it lists each file that apply removes. Apply asks before it
+removes anything that was there before the run, unless a dry run listed it.
+Without a terminal, or with `--json`, it needs that dry run or `--yes`, which
+also approves the removal of the recipe. If you want to keep the recipe, save a
+copy outside the project, or pass one that lies outside with `--config`, which
+apply never removes.
+
+When something cannot be removed, or changed while apply was working, the
+tooling is installed, apply names what is left, and it exits with status 1. Do
+what its message says, which is to run `eject` in most cases.
+
+A project that an earlier Calavera release applied stays managed, as long as its
+records are there: `.calavera/state.json` with a profile or installed tooling, or
+`.calavera/artifacts.lock.json` with an entry. Commit both files. In a clone
+without them, Calavera cannot know, and the next apply removes the recipe. No
+command brings an existing project under management. A workspace is managed or
+not as a whole, so one managed folder in it makes every folder managed. When
+Calavera cannot tell, for example because a state file cannot be read, the
+commands that change something stop and name the file. The decision records are
+[ADR-0030](docs/adr/0030-a-project-is-managed-by-calavera-or-not.md) and
+[ADR-0035](docs/adr/0035-not-managed-is-the-default.md).
+
 ## MCP-First Agent Flow
 
 Use Calavera after a project already exists, whether it came from `vp create`,
@@ -46,6 +93,13 @@ Your project needs a recipe before Calavera changes anything.
 `--init` runs inside the project, so it prints the same block without the `cd`
 step; `--init --json` returns it, without the heading, as a `nextSteps` array.
 
+The first apply then removes Calavera's own files, because Calavera does not
+manage a project that `--new` starts. To have Calavera manage it, put `--managed`
+before `--new`: `npm create project-calavera -- --managed --new`. A workspace has
+one mode, so in a workspace that Calavera manages, `--new` starts a managed
+project too, and in one that it does not manage, `--managed --new` stops after
+`vp create` and names what to do.
+
 If you composed a recipe first, pass it with `--config` before `--new`:
 `npm create project-calavera -- --config ~/Downloads/calavera.config.json --new`.
 Calavera validates the recipe before `vp create` runs, copies it into the
@@ -77,6 +131,10 @@ Find the equivalent commands for your package manager in the
 | Yarn            | `yarn dlx create-project-calavera --init` | `yarn dlx create-project-calavera apply --dry-run` | `yarn dlx create-project-calavera apply` |
 | Bun             | `bunx create-project-calavera --init`     | `bunx create-project-calavera apply --dry-run`     | `bunx create-project-calavera apply`     |
 
+In a project that Calavera does not manage, the apply command also removes
+Calavera's own files at its end. The preview lists them. See
+[What stays in your project](#what-stays-in-your-project).
+
 To apply a recipe saved outside the project, such as one downloaded from the
 [Web Composer](#web-composer), run these commands from the project root and pass
 the recipe with `--config <path>`:
@@ -88,20 +146,23 @@ the recipe with `--config <path>`:
 | Yarn            | `yarn dlx create-project-calavera apply --config ~/Downloads/calavera.config.json --dry-run` | `yarn dlx create-project-calavera apply --config ~/Downloads/calavera.config.json` |
 | Bun             | `bunx create-project-calavera apply --config ~/Downloads/calavera.config.json --dry-run`     | `bunx create-project-calavera apply --config ~/Downloads/calavera.config.json`     |
 
-Apply copies the recipe, byte for byte, into the project root as
+In a project that Calavera does not manage, apply reads the recipe where it is.
+It neither copies nor removes it. In a project that Calavera manages, apply
+copies the recipe, byte for byte, into the project root as
 `calavera.config.json`, so later commands such as `apply`, `update`, `doctor`,
 and `clean` find it without `--config`. The dry run lists the copy and does not
 make it; when the recipe selects an artifact, it writes only
-`.calavera/tmp/apply-plan.json` and that folder's `.gitignore`, as every dry run of such a recipe does. The project root is the current directory, and it must contain a
+`.calavera/tmp/apply-plan.json` and that folder's `.gitignore`, as every dry run of such a recipe does. In every project, the project root is the current directory, and it must contain a
 `package.json`: without one, apply refuses and names the directory instead of
-offering to create `package.json`. When the project already has a different
+offering to create `package.json`. When a managed project already has a different
 `calavera.config.json`, apply stops without writing anything, because it never
 replaces a project's recipe.
-When apply asks for a value that the recipe does not record, it writes the
+When apply asks for a value that the recipe does not record, in a managed project it writes the
 recipe with that value to `calavera.config.json` instead of an exact copy, and
 leaves the downloaded file unchanged. A `--config` path inside the project, such
-as `recipes/team.json`, is used where it is and is not copied.
-`update --config <path>` treats a recipe saved outside the project the same
+as `recipes/team.json`, is used where it is and is not copied. In a project that Calavera does not
+manage, apply removes that file at its end, like a `calavera.config.json`.
+`update --config <path>`, which works only in a managed project, treats a recipe saved outside the project the same
 way: it copies the recipe into the project root, with the same checks, before it
 applies it.
 
@@ -150,7 +211,9 @@ Agents should treat `dry_run_apply` as the approval boundary. They should show
 the package manager, integrations, dependency packages and their install
 command, inspection findings,
 omitted script explanations, ownership notes, file changes, and AI artifact
-changes before calling `apply_recipe`.
+changes before calling `apply_recipe`. When `managed` in the dry run is `false`,
+they should also show each entry in `removals`, the files of Calavera's that
+`apply_recipe` removes, and say that the MCP registration goes with them.
 If MCP tools are not exposed, agents should configure or repair MCP setup first;
 they should not inspect npm cache internals or import Calavera source files from
 package cache paths as a substitute for MCP setup.
@@ -160,14 +223,14 @@ is a hard stop or a migration decision the user can still approve. A dry run is
 the best next step when adoption is still possible and the user wants to see the
 impact.
 
-When the recipe selects an artifact, or `--force` would replace something of
-yours, the dry run (`apply --dry-run`,
+When the recipe selects an artifact, `--force` would replace something of
+yours, or apply would remove something of Calavera's, the dry run (`apply --dry-run`,
 `update --dry-run`, or `dry_run_apply`) writes the apply plan,
 `.calavera/tmp/apply-plan.json`, with a `.gitignore` that keeps that folder out
 of Git, and nothing else. The plan records the artifact
-versions and the replacements the dry run showed, so the apply that follows
-installs exactly those versions and replaces only those items. When `apply_recipe` stops on the plan, because the recipe, the
-artifact lock, or an item to replace changed since the dry run, the agent runs `dry_run_apply` again
+versions, the replacements, and the removals the dry run showed, so the apply that follows
+installs exactly those versions and replaces and removes only those items. When `apply_recipe` stops on the plan, because the recipe, the
+artifact lock, or an item to replace or remove changed since the dry run, the agent runs `dry_run_apply` again
 and asks the user to approve the new result before it retries. Any other
 dry run writes nothing, and deletes a plan an earlier dry run left. See
 [Versioned artifacts](#versioned-artifacts) for how the plan works.
@@ -228,13 +291,14 @@ to bypass its own `devEngines` preflight:
 npm --force create project-calavera apply
 ```
 
-## What Calavera Manages
+## What Calavera Installs
 
 - Linting and formatting tools
 - Stylelint and CSS quality plugins
 - AI skills, hooks, and agents under `.agents/`
 - `package.json` scripts
-- A repeatable `calavera.config.json` recipe
+- A repeatable `calavera.config.json` recipe, which stays only in a project that
+  Calavera manages
 
 Editor extensions, global apps, shell setup, and machine-level configuration are
 out of scope. Install the matching editor integrations for your development
@@ -766,10 +830,10 @@ npm create project-calavera apply
 ### Add integrations to an existing project
 
 How you add an integration, such as `bombadil` or `fast-check`, depends on
-whether the project already has a `calavera.config.json`.
+whether Calavera manages the project.
 
-A project that does not use Calavera yet gets a recipe from `init`, which you
-then preview and apply:
+In a project that Calavera does not manage, compose a recipe with `init`, preview
+it, and apply it:
 
 ```bash
 npm create project-calavera init -- --profile minimal --tool bombadil --tool fast-check
@@ -777,7 +841,13 @@ npm create project-calavera apply -- --dry-run
 npm create project-calavera apply
 ```
 
-A project that already uses Calavera keeps its recipe. `apply --tool`, which you
+Do the same each time you want to add something. The recipe needs to name only the
+new tools, because apply removed the earlier recipe and its records. What the
+earlier apply installed is yours now: apply stops on a file of yours that differs
+from the one it would write, and keeps a `package.json` script of yours that has
+another value, such as `quality`.
+
+A project that Calavera manages keeps its recipe. `apply --tool`, which you
 can repeat, adds each id to the recipe's `integrations` and then applies as
 usual:
 
@@ -787,7 +857,7 @@ npm create project-calavera apply -- --tool bombadil --tool fast-check
 ```
 
 The dry run changes no file, apart from the apply plan, and its folder's `.gitignore`, that a recipe selecting
-artifacts, or a run whose `--force` would replace something, gets in `.calavera/tmp/`, and lists the recipe change along with every other write. Apply
+artifacts, or a run that would replace or remove something, gets in `.calavera/tmp/`, and lists the recipe change along with every other write. Apply
 then adds the ids after the recipe's last integration, in the catalog's order,
 and leaves the rest of the recipe's text as you wrote it. When apply asks you
 for a value, such as the test runner Stryker drives, it records the answer in
@@ -801,7 +871,7 @@ the recipe's `integrationOptions`. When the recipe selects artifacts, the apply
 must name the same `--tool` ids as its dry run, or it stops and asks you to run
 the dry run and apply with the same `--tool` flags. If you save an edit
 to the recipe while apply runs, apply stops before writing the recipe and keeps
-your edit. `--tool` works with the project's own recipe only: to apply a recipe
+your edit. In a managed project, `--tool` works with the project's own recipe only: to apply a recipe
 from outside the project with `--config`, apply it first, then run
 `apply --tool`. Under `--manifest-choice apply-at-ancestor`, which writes
 nothing in the folder you ran it in, `--tool` stops and names the commands to
@@ -823,7 +893,9 @@ that `apply` wrote and someone deleted, or that cannot be read, as an error, and
 an edited file that the next `apply` would stop on as a note. It reports each
 artifact at the same level as `artifacts doctor`, and the two never disagree
 about an artifact or the phase. A project with no recipe, state, or lock fails,
-and so does one whose records are only partly there.
+and so does one whose records are only partly there. A project that Calavera does
+not manage has none of the three after an apply, so `doctor` is a check for
+managed projects.
 
 `doctor` exits with status 1 when it reports an error, with or without `--json`,
 so a CI step that runs it fails. Warnings and notes do not change the exit status.
@@ -836,7 +908,8 @@ goes on. `doctor --json` always prints a result for the step to parse: `phase`,
 `phaseLine`, an `issues` list whose entries each name their `check`, and the
 `artifacts` and `managedFiles` it classified.
 
-Update managed tooling from the recipe:
+Update managed tooling from the recipe. `update` stops in a project that Calavera
+does not manage:
 
 ```bash
 npm create project-calavera update
@@ -847,7 +920,8 @@ artifacts the recipe no longer selects. `clean` also removes `.calavera/tmp/appl
 the plan a dry run left that no apply used, with or without `.calavera/state.json`,
 reports it in `removedPlanPath`, and removes `.calavera/tmp/` when nothing else is in it.
 A package folder that an interrupted `eject` left there goes too, after `clean` asks (`--yes` skips the question), and
-is listed in `changes`. A plan an earlier release left at `.calavera/apply-plan.json` goes too, and is listed in `changes`. Run it with `--dry-run` first to see each removal:
+is listed in `changes`. A plan an earlier release left at `.calavera/apply-plan.json` goes too, and is listed in `changes`.
+In a project that Calavera does not manage, `clean` removes only such plans and temporary files. Run it with `--dry-run` first to see each removal:
 
 ```bash
 npm create project-calavera clean
@@ -878,7 +952,9 @@ commands to use instead.
 
 The `--init` bootstrap installs the base Calavera skill, adds concise project
 guidance, optionally writes one project-local MCP config, and prints a
-recommended first prompt for the user to give their agent. Without `--config`,
+recommended first prompt for the user to give their agent. It does not make
+Calavera manage the project: in a project that Calavera does not manage, the next
+apply removes everything the bootstrap wrote. Without `--config`,
 it always installs the skill, even when the project's `calavera.config.json`
 leaves it out. With `--config <path>`, which `agent-init` and `bootstrap`
 accept as well, it reads that recipe and installs the skill only when the
@@ -890,7 +966,7 @@ stays as it is. A recipe that cannot be read, is not JSON, or is not a valid
 recipe stops the bootstrap before it writes anything. The bootstrap only reads
 the recipe, and its next steps name it: the preview and apply commands pass
 `--config <path>` when `apply` can use that path, and otherwise say why `apply`
-would stop. A later `apply` with a recipe that does not select the skill keeps
+would stop. In a managed project, a later `apply` with a recipe that does not select the skill keeps
 the skill and its record, and says so under "Notes"; only `eject` removes it. It writes MCP setup
 notes only when the user chooses skip/manual or project-local MCP config cannot
 be written.
@@ -924,6 +1000,10 @@ it. An `AGENTS.md` that you edited, or merged the old guidance into, gets the
 section at its end, and you can then remove the old text.
 
 ### Stop Calavera managing a project
+
+Use `eject` in a project that Calavera manages, or to finish an apply that could
+not remove all of Calavera's files. In any other project, apply has already done
+what `eject` does.
 
 `eject` removes the files and the text Calavera keeps in a project to manage it,
 and keeps every tool it installed. It is final: it removes everything on its
@@ -988,7 +1068,7 @@ In each folder, `eject` deletes its last record, the state, else the lock, else
 the recipe, only once everything else there is gone. When a removal fails, that
 record stays, `eject` says why and exits with status 1, and running `eject`
 again finishes. Afterward, `doctor`, `artifacts status`, and `artifacts doctor`
-report the project as `unmanaged`. If an earlier release left a block named
+report the project as `unmanaged`, and the project cannot become managed again. If an earlier release left a block named
 `ejected` in your `.gitignore`, no command reads it, so you can delete it. Keep
 any lines you added inside it. The decision record is
 [ADR-0032](docs/adr/0032-remove-the-ejected-marker-and-phase.md).
@@ -1025,13 +1105,18 @@ Project-local config targets:
 - Cursor: `.cursor/mcp.json`
 - OpenCode: `opencode.json`
 
+In a project that Calavera does not manage, the next apply removes the
+registration with Calavera's other files. Run `--init` again when you want the
+tools back.
+
 The config pins the MCP server to the release that wrote it. When you update
 the CLI, update that pin too, for example with `--init --mcp-harness <host>`,
 which updates a pin Calavera wrote. An agent whose MCP server is pinned to an
 earlier release applies recipes with that release, which can undo what a later
 release does: a release from before Calavera recorded who owns each generated
 script replaces the `package.json` scripts a later release keeps as your own
-and drops their record. `apply --dry-run`, the
+and drops their record. A 7.x release also drops the record that Calavera manages
+the project when it writes `.calavera/state.json`. `apply --dry-run`, the
 apply summary, and `doctor` warn when a project MCP config pins a release
 earlier than the CLI that runs them, naming the file, the version, and how to
 update it. The remedy is the `--init --mcp-harness <host> --config <recipe>`
@@ -1183,12 +1268,16 @@ folder Calavera could not remove once it no longer needed it (`temporaryFolderLe
 integration input value with where it came from (`artifactInputs` and
 `integrationInputs`, such as the guard's `protectedBranch` and
 `github-repository-controls.defaultBranch`), warnings when those values disagree
-(`inputWarnings`), and AI artifact changes that would be made. On a
-project where the recipe was already applied and nothing has changed since,
-every change has `type: "unchanged"`. When the recipe selects an artifact, or `force` would replace something,
+(`inputWarnings`), and AI artifact changes that would be made. `managed` says
+whether Calavera manages the project, with `managedBy` when another folder of the
+workspace decides it. When `managed` is `false`, `removals` lists each of
+Calavera's own files in the project now that `apply_recipe` removes at its end. On a
+managed project where the recipe was already applied and nothing has changed since,
+every change has `type: "unchanged"`. When the recipe selects an artifact, or apply would replace or remove something,
 `dry_run_apply` writes `.calavera/tmp/apply-plan.json`, with that folder's
 `.gitignore`, the only files it writes, and returns the plan's path in `planPath`; `apply_recipe` installs the artifact versions
-that plan records and replaces only the items it lists, deletes it, and returns its path in `consumedPlanPath`. Agents
+that plan records and replaces and removes only the items it lists, deletes it, and returns its path in `consumedPlanPath`. Its own `removals` say what
+happened to each of Calavera's files, and `configWritten` is `null` once the recipe is removed. Agents
 should present that dry-run summary to the user first. `apply_recipe` is
 intentionally the approval boundary: call it only after the user explicitly
 approves the proposed recipe and dry-run result.
@@ -1206,6 +1295,8 @@ approves the proposed recipe and dry-run result.
   and agent targets, or omit this flag to select from the interactive option list
 - `--mcp-harness claude-code|codex|cursor|opencode|skip` with `--init` to
   script project-local MCP auto-config
+- `--managed` before `--new` to start a project that Calavera manages. It works in
+  no other place: after `--new`, or without it, Calavera stops before anything runs
 - `--apply` with `init` to preview and then confirm applying the composed recipe;
   without a terminal, with `CI` set, or with `--json`, add `--yes` to apply without
   the confirmation
@@ -1216,6 +1307,8 @@ approves the proposed recipe and dry-run result.
   refuses its confirmation, and names `--yes` and the flag that answers each prompt;
   `--yes` never approves replacing a `calavera.config.json` that differs from the
   composed recipe, so `init --yes` stops there and names the remedy;
+  with `apply` in a project that Calavera does not manage, `--yes` approves the removal of
+  Calavera's own files, the recipe included;
   with `eject`, `--yes` removes everything `eject --dry-run` lists, edited files included, in
   every folder of the workspace
 - `--json`; when the arguments themselves are invalid, such as an unknown flag, a flag
@@ -1358,7 +1451,10 @@ first apply. Apply keeps such a script, records it as yours in the
 `packageScripts` record of `.calavera/state.json`, and names it once in the
 dry run and once in the summary, with your value, Calavera's value, and the
 dry run that shows what replaces it:
-`npm create project-calavera apply -- --dry-run --force`. The
+`npm create project-calavera apply -- --dry-run --force`. After an apply in a
+project that Calavera does not manage, the records and the recipe are gone, so the
+summary names Calavera's value for you to set by hand, unless the recipe lies
+outside the project. The
 command runs as printed from the folder where you ran apply. A dry run's
 command names the recipe you passed with `--config`, even one outside the
 project, and keeps `--tool`, `--package-manager`, and `--manifest-choice`. After a completed apply, it names the
@@ -1538,20 +1634,26 @@ When a recipe installs a skill, Calavera also creates or updates
 `.coderabbit.yaml` so CodeRabbit excludes `.claude/skills/**`,
 `.agents/skills/**`, and `pnpm-lock.yaml`. This avoids spending downstream
 review tokens on vendored skill documentation whose findings belong upstream.
-Existing CodeRabbit settings and path filters are preserved. The file remains
-project-owned rather than Calavera-managed, so `clean` does not remove these
-review preferences. Calavera records in `.calavera/state.json` each filter it
-adds to a `.coderabbit.yaml` that the project already had. When you remove one
-of those filters, later runs do not add it back: the next dry run and summary
-name it once, and the file stays as you left it. A filter Calavera never added
-is still added when the file lacks it.
+Existing CodeRabbit settings and path filters are preserved.
+
+In a project that Calavera does not manage, `apply` removes the file at its end
+when Calavera created it, also when you have edited it since. The dry run lists
+a file that is already there, and says when it holds edits. A `.coderabbit.yaml`
+that Calavera did not create stays, with the filters that Calavera added.
+
+In a project that Calavera manages, the file stays, and `clean` does not remove
+it. Calavera records in `.calavera/state.json` each filter it adds to a
+`.coderabbit.yaml` that the project already had. When you remove one of those
+filters, later runs do not add it back: the next dry run and summary name it
+once, and the file stays as you left it. A filter Calavera never added is still
+added when the file lacks it.
 
 Set an agent item's `target` to `codex` when you want Calavera to generate a
 Codex custom-agent TOML file under `.codex/agents/` instead of preserving the
 source Markdown under `.agents/agents/<target>/`.
 
-Calavera owns the managed AI files it writes, including canonical `.agents/`
-artifacts and Codex-adapted `.codex/agents/` files. Other vendor tools may need
+In a project that Calavera manages, it owns the managed AI files it writes, including canonical `.agents/`
+artifacts and Codex-adapted `.codex/agents/` files. In any other project, they are yours after the apply. Other vendor tools may need
 their own settings, symlinks, or import step before they consume those files. See
 [`docs/ai-adapter-guidance.md`](docs/ai-adapter-guidance.md) for Claude Code,
 Codex, and other agent-tool guidance.
@@ -1632,7 +1734,13 @@ Both options are shown by default so users can choose the flow they are most
 comfortable with. After saving the file, run the displayed next commands from
 the project folder that contains `calavera.config.json`. The optional bootstrap
 command prepares agent guidance; the dry-run command previews local changes; the
-apply command writes approved changes.
+apply command writes approved changes and, in a project that Calavera does not
+manage, then removes Calavera's own files, including the recipe. The page also
+shows the command that starts a new project that Calavera manages. Save the recipe
+in a folder without a `package.json`, and run the command there:
+`npm create project-calavera -- --managed --config calavera.config.json --new`. It
+shows that command, and what apply removes, once CLI 8.0.0 is published, because
+an earlier CLI refuses `--managed`.
 
 When the recipe was saved outside the project, for example in your downloads
 folder, run the commands from the project root and pass the recipe with
@@ -1640,7 +1748,8 @@ folder, run the commands from the project root and pass the recipe with
 `npm create project-calavera apply -- --config ~/Downloads/calavera.config.json --dry-run`,
 then apply with
 `npm create project-calavera apply -- --config ~/Downloads/calavera.config.json`.
-Apply copies the recipe into the project root as `calavera.config.json`. The
+In a project that Calavera manages, apply copies the recipe into the project root
+as `calavera.config.json`; in any other project, it leaves the recipe where it is. The
 [agent-first command table](#agent-first-command-table) lists the commands for
 each package manager.
 
@@ -1699,6 +1808,8 @@ pnpm --filter @calavera/baseline-explorer build
 
 ## Versioned artifacts
 
+In a project that Calavera does not manage, `apply` installs the artifacts and removes the lock, the package copies, and the cache at its end, so the artifacts are ordinary files of yours. There, `artifacts install`, `artifacts update`, and `artifacts migrate` stop before they write anything and name `apply`, and a later apply of a recipe with an artifact installs the version that is current then. For an old entry in a recipe, the error of `apply` prints the ID entry to put in its place. The rest of this section describes a project that Calavera manages.
+
 New recipes select package-backed skills, hooks, and agents by stable ID:
 
 ```json
@@ -1742,13 +1853,13 @@ The commands use the runner for the recipe's package manager, add `--tag next` f
 
 The MCP server's `artifact_status` tool returns the same report as `artifacts status --json`, so an agent can see which artifacts have updates, local edits, or missing files without leaving the MCP tool sequence. Its optional `checkUpdates` input works like `--check-updates`, and its optional `config` input works like `--config`. The tool writes nothing into the project and runs no project code, so it differs from the command in three ways. With `checkUpdates`, it resolves packages through a new temporary cache that it removes afterward, and it writes no artifact cache block, so its `ignoreChanges` and `pointers` are always empty. Because the command reuses a package document that `.calavera/cache/npm` holds for as long as the registry allows, which is a few minutes on the npm registry, the tool can report a release that the command does not report yet. The tool never loads the project's formatter. While an artifact transaction is pending, it does not roll the transaction back as `artifacts status` does. It returns a result with `phase` set to `pending-transaction`, no artifacts, `ok` set to `false`, `rollbackFiles`, which lists the files the rollback would restore from their backups or remove (or is `null` when Calavera cannot read the transaction journal, or the journal fails the checks the rollback runs before it changes anything), and `remedy`, which tells you to save any edits to those files and then run `artifacts status`, which rolls the transaction back. Every other result carries the project's `phase` and its phase line too, and each artifact's `condition`. Because the tool runs no project code, a managed file that needs the project's formatter to classify is `not-checked`, and the phase line then says to run `doctor`. Installing, updating, and migrating artifacts stay CLI commands.
 
-Commit `.calavera/artifacts.lock.json` and `.calavera/packages/`, but not `.calavera/cache/` or `.calavera/tmp/`. The cache is a local npm download cache, and `.calavera/tmp/` holds Calavera's transient files, such as the record of your last dry run, so neither belongs in Git. `.calavera/tmp/` ignores itself with its own `.gitignore`, so your project's `.gitignore` needs no line for it, and a dry run you never apply shows nothing in `git status`. Apply removes the folder after it removes the plan, when nothing else is in it, and so does `clean`; both keep it while `TMPDIR` points into it, as earlier Bun recovery advice had it. `eject` removes it too, with all it holds, and its list names each file there that Calavera did not write. While the recipe selects an artifact, or while the cache folder exists, `apply` keeps the cache out of Git with a marked block in `.gitignore`, between `# calavera:artifact-cache:start` and `# calavera:artifact-cache:end`, which lists `.calavera/cache/`, and says so when it adds the block. The block also keeps `.calavera/artifact-transaction.lock`, and the temporary and claim files written beside it, out of Git, because a lock that an interrupted command left names a process on your computer and would stop Calavera commands on every other computer. A project that an earlier release applied has a block that also lists the plan at its old path; the next apply updates an unedited block, and its dry run lists that change. That apply, and `clean` and `eject`, also delete a plan the earlier release left at `.calavera/apply-plan.json`, and their dry runs list the deletion. If you already committed it, commit the deletion. The dry run lists the block like the integrations' `.gitignore` blocks. Apply does not repeat a line that your `.gitignore` already holds outside Calavera's blocks: the block holds only the missing lines, and with none missing there is no block. This applies to every `.gitignore` block and to the hook lines in `.vite-hooks/`. The line must be exactly the same, apart from the line ending. The dry run and the summary list each skipped line as already there, and when a later line in `.gitignore` is `!` and the same pattern, they name it, because Git then does not ignore that path. `artifacts install`, `artifacts update`, and `artifacts status --check-updates` write and record the same block before they resolve any package. `--check-updates` does so only when `.calavera/state.json` exists and the project is `composed`, `applied`, or `drifted`; in any other phase, such as once the state is gone, it resolves through a temporary cache and writes nothing into the project. A command that writes the block writes it first, so the cache stays out of Git even when the registry fails part way, and their dry runs list it. An edited block stops these commands before they write anything, as it stops `apply`. A `.gitignore` line does not untrack files Git already tracks, so if a project committed the cache before this block existed, run `git rm -r --cached .calavera/cache` once and commit the result.
+Commit `calavera.config.json`, `.calavera/state.json`, `.calavera/artifacts.lock.json`, and `.calavera/packages/`, but not `.calavera/cache/` or `.calavera/tmp/`. The cache is a local npm download cache, and `.calavera/tmp/` holds Calavera's transient files, such as the record of your last dry run, so neither belongs in Git. `.calavera/tmp/` ignores itself with its own `.gitignore`, so your project's `.gitignore` needs no line for it, and a dry run you never apply shows nothing in `git status`. Apply removes the folder after it removes the plan, when nothing else is in it, and so does `clean`; both keep it while `TMPDIR` points into it, as earlier Bun recovery advice had it. `eject` removes it too, with all it holds, and its list names each file there that Calavera did not write. While the recipe selects an artifact, or while the cache folder exists, `apply` keeps the cache out of Git with a marked block in `.gitignore`, between `# calavera:artifact-cache:start` and `# calavera:artifact-cache:end`, which lists `.calavera/cache/`, and says so when it adds the block. The block also keeps `.calavera/artifact-transaction.lock`, and the temporary and claim files written beside it, out of Git, because a lock that an interrupted command left names a process on your computer and would stop Calavera commands on every other computer. A project that an earlier release applied has a block that also lists the plan at its old path; the next apply updates an unedited block, and its dry run lists that change. That apply, and `clean` and `eject`, also delete a plan the earlier release left at `.calavera/apply-plan.json`, and their dry runs list the deletion. If you already committed it, commit the deletion. The dry run lists the block like the integrations' `.gitignore` blocks. Apply does not repeat a line that your `.gitignore` already holds outside Calavera's blocks: the block holds only the missing lines, and with none missing there is no block. This applies to every `.gitignore` block and to the hook lines in `.vite-hooks/`. The line must be exactly the same, apart from the line ending. The dry run and the summary list each skipped line as already there, and when a later line in `.gitignore` is `!` and the same pattern, they name it, because Git then does not ignore that path. `artifacts install`, `artifacts update`, and `artifacts status --check-updates` write and record the same block before they resolve any package. `--check-updates` does so only when `.calavera/state.json` exists and the project is `composed`, `applied`, or `drifted`; in any other phase, such as once the state is gone, it resolves through a temporary cache and writes nothing into the project. A command that writes the block writes it first, so the cache stays out of Git even when the registry fails part way, and their dry runs list it. An edited block stops these commands before they write anything, as it stops `apply`. A `.gitignore` line does not untrack files Git already tracks, so if a project committed the cache before this block existed, run `git rm -r --cached .calavera/cache` once and commit the result.
 
 In a project that Vite+ manages, Calavera writes each file of a package copy in `.calavera/packages/` as the project's `vp fmt` prints it, so `vp check` and the staged `vp check --fix` hook leave the copies unchanged (ADR-0029). It formats only the types whose formatter output it can check: JSON, Markdown, YAML, JavaScript, TypeScript, and CSS. A file of another type stays as the package shipped it, and the dry run names it, because `vp check` may report it. The lock's payload hash is the hash of the payload as written, and the tarball's integrity still decides which package bytes Calavera accepts. When a copy is not in the shape `vp fmt` gives it, for example after you change the formatter settings in `vite.config.ts`, the next apply rewrites it and records the new payload hash; the dry run lists each rewrite and each hash it replaces. Apply checks the copies only when `vite.config.ts`, `.editorconfig`, the installed vite-plus, or a copy changed since the last apply, which `.calavera/state.json` records under `packageCopies`. In a workspace member whose `fmt` settings differ from the workspace root's, the staged hook, which runs from the root, formats the copies with the root's settings, and apply formats them with the member's, so the two undo each other's changes (#1182). A project that Vite+ does not manage keeps the copies as the packages shipped them.
 
 ## macOS update companion
 
-The optional Calavera menu-bar app monitors only project directories that you explicitly register. It reads recipes, artifact locks, and state without changing them; checks npm and GitHub on launch, every six hours, or when you select **Check now**; and deduplicates notifications by component and target version.
+The optional Calavera menu-bar app monitors only project directories that you explicitly register. It is for projects that Calavera manages, because in any other project no recipe, lock, or state is left to read. It reads recipes, artifact locks, and state without changing them; checks npm and GitHub on launch, every six hours, or when you select **Check now**; and deduplicates notifications by component and target version.
 
 For project updates, the app always copies the exact command and never executes it. Opening a terminal is opt-in: save your preferred terminal application's macOS name in the app to open it at the registered directory, or leave the preference blank for copy-only behavior. App updates open a stable GitHub release, and self-updating is intentionally outside v1.
 

@@ -9,7 +9,7 @@ This repository refuses commits, pushes, and agent file edits on one protected b
 
 ## Find the protected branch
 
-The protected branch is the last argument of each guard line in `.vite-hooks/pre-commit`, for example `node .agents/skills/protected-branch-guard/scripts/guard.mjs commit main`. Calavera also records it in `calavera.config.json`, as `inputs.protectedBranch` on the `skill-protected-branch-guard` entry of the `ai` list.
+The protected branch is the last argument of each guard line in `.vite-hooks/pre-commit`, for example `node .agents/skills/protected-branch-guard/scripts/guard.mjs commit main`. Read it there. In a project that Calavera manages, `calavera.config.json` also records it, as `inputs.protectedBranch` on the `skill-protected-branch-guard` entry of the `ai` list. Other projects have no such file, and that is expected.
 
 ## Start work
 

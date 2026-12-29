@@ -33,6 +33,7 @@ import {
   integrationResponseForCli,
   loadPublishedCliCompatibility,
   SAFE_CLI_FALLBACK_VERSION,
+  startsManagedProjects,
   versionSatisfiesCompatibility,
 } from "./cli-compatibility.js";
 import {
@@ -57,8 +58,12 @@ const output = document.querySelector("#output");
 const recipeSummary = document.querySelector("#recipe-summary");
 const nextCommands = document.querySelector("#next-commands");
 const optionalCommand = document.querySelector("#optional-command");
+const managedStart = document.querySelector("#managed-start");
+const managedCommand = document.querySelector("#managed-command");
 const webMcpBanner = document.querySelector("#webmcp-banner");
 const newProject = document.querySelector("#new-project");
+const newProjectMode = document.querySelector("#new-project-mode");
+const applyRemoves = document.querySelector("#apply-removes");
 const baselineOptions = document.querySelector("#baseline-options");
 const baselineAvailable = document.querySelector("#baseline-available");
 const repositoryControlsOptions = document.querySelector("#repository-controls-options");
@@ -224,6 +229,11 @@ function renderCliCompatibility() {
     cliCompatibility.version,
     NEW_PROJECT_CLI_RANGE,
   );
+
+  const offersManagedMode = startsManagedProjects(cliCompatibility.version);
+  for (const part of [newProjectMode, applyRemoves, managedStart]) {
+    part.hidden = !offersManagedMode;
+  }
 }
 
 function syncProfileAvailability() {
@@ -729,6 +739,9 @@ function renderNextCommands() {
   );
   optionalCommand.replaceChildren(
     ...commandStep(step("agentBootstrap"), "Copy the agent bootstrap command"),
+  );
+  managedCommand.replaceChildren(
+    ...commandStep(step("managedNew"), "Copy the managed project command"),
   );
 }
 
