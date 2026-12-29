@@ -15,11 +15,13 @@
  * @property {string} [type]
  * @property {ArtifactTarget[]} [targets]
  * @property {string} [defaultTarget]
+ * @property {readonly string[]} [requiresIntegrations]
  */
 
 /**
  * The hint shows the catalog's display labels, never raw IDs (#990). An option without a
- * `statusLabel`, such as an AI artifact, shows no status, as in the Composer.
+ * `statusLabel`, such as an AI artifact, shows no status, as in the Composer. A required
+ * integration shows here, because init asks for the integrations first and then stops without it.
  *
  * @param {GroupedPromptSourceOption[]} options
  * @returns {Record<string, Array<{ value: string, label: string, hint: string }>>}
@@ -39,6 +41,7 @@ export function groupedPromptOptions(options) {
         option.statusLabel,
         option.type,
         defaultTargetLabel ? `target: ${defaultTargetLabel}` : null,
+        ...(option.requiresIntegrations ?? []).map((id) => `needs ${id}`),
       ]
         .filter(Boolean)
         .join(" · "),

@@ -34,6 +34,7 @@ export const aiArtifactCatalog = artifactCatalog.map((artifact) => ({
   defaultTarget: artifact.defaultTarget,
   inputs: artifact.inputs,
   wiring: artifact.wiring,
+  requiresIntegrations: artifact.requiresIntegrations,
   ...(artifact.id === BOOTSTRAP_SKILL_ID
     ? { bootstrapRule: { minimumCliVersion: BOOTSTRAP_RULE_MINIMUM_CLI_VERSION } }
     : {}),

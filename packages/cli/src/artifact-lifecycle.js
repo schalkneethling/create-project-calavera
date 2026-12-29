@@ -56,7 +56,11 @@ import {
 import { phaseLine, unrecordedFileEntries } from "./phase-lines.js";
 import { findProjectMode } from "./project-mode.js";
 import { deriveProjectPhase } from "./project-phase.js";
-import { validateRecipe } from "./recipe.js";
+import {
+  missingRequiredIntegrations,
+  resolveRecipeIntegrations,
+  validateRecipe,
+} from "./recipe.js";
 import { LOCK_PATH, STATE_PATH, TRANSACTION_PATH } from "./record-paths.js";
 import { artifactReleaseNotesUrl, isArtifactHealthy } from "./artifact-status-report.js";
 import {
@@ -2208,7 +2212,7 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
   // refuses, with apply's message, before anything is written or resolved. That includes an
   // unknown id or legacy src, which the message names by its position, and a legacy entry that
   // selects an artifact needing wiring or inputs (#1125).
-  validateRecipe(recipe);
+  validateRecipe(recipe, { artifactsOnly: true });
   const command = updating ? "artifacts update" : "artifacts install";
   const legacyRefusal = await legacyEntryRefusalHere(
     recipe.ai,
@@ -2307,9 +2311,35 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
     ignoreChanges: cacheBlock.changes,
     pointers: artifactCachePointers(cacheBlock.changes),
     registries: result.registries,
-    warnings: result.warnings,
+    warnings: [
+      ...result.warnings,
+      ...requiredIntegrationWarnings(recipe, options.config, [...requestedIds], state.integrations),
+    ],
     temporaryFolderLeftovers: leftoverFolders,
   };
+}
+
+/**
+ * ADR-0036, Decision 6: `artifacts install` and `artifacts update` install an artifact whose
+ * required integration the project does not have, and say how to add it. The project has an
+ * integration once apply records it in the state.
+ *
+ * @param {any} recipe
+ * @param {string} config
+ * @param {string[]} artifactIds The artifacts this run was asked to install.
+ * @param {string[]} applied The integrations the state records.
+ */
+function requiredIntegrationWarnings(recipe, config, artifactIds, applied) {
+  return missingRequiredIntegrations(applied, artifactIds).map(({ artifactId, integrationId }) => {
+    const selected = resolveRecipeIntegrations(recipe).some(({ id }) => id === integrationId);
+    const command = calaveraCommand(
+      recipe,
+      config,
+      ["apply"],
+      selected ? [] : ["--tool", integrationId],
+    );
+    return `${artifactId} needs the ${integrationId} integration, which this project does not have yet. To add it, run: ${command}`;
+  });
 }
 
 /**

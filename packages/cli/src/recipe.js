@@ -381,18 +381,21 @@ export function listIntegrationOptions(profile) {
 /**
  * The sentences the catalog description, `list_ai_artifacts`, and the Composer add for an AI
  * artifact, read from its catalog metadata: for the base Calavera skill, when the CLI's agent
- * bootstrap installs it (ADR-0026). Built the way `integrationNotes` is.
+ * bootstrap installs it (ADR-0026), and each integration an artifact requires (ADR-0036). Built the way `integrationNotes` is.
  *
- * @param {{ bootstrapRule?: { minimumCliVersion: string } }} artifact
+ * @param {{ bootstrapRule?: { minimumCliVersion: string }, requiresIntegrations?: readonly string[] }} artifact
  * @returns {string[]}
  */
-function aiArtifactNotes({ bootstrapRule }) {
-  return bootstrapRule
-    ? [
-        "With --config, --new and --init install this skill only when the recipe selects it.",
-        "Without --config, the agent bootstrap installs it.",
-      ]
-    : [];
+function aiArtifactNotes({ bootstrapRule, requiresIntegrations = [] }) {
+  return [
+    ...(bootstrapRule
+      ? [
+          "With --config, --new and --init install this skill only when the recipe selects it.",
+          "Without --config, the agent bootstrap installs it.",
+        ]
+      : []),
+    ...requiresIntegrations.map((id) => `Needs the ${id} integration in the same recipe.`),
+  ];
 }
 
 export function listAiArtifactOptions() {
@@ -409,8 +412,9 @@ export function listAiArtifactOptions() {
       packageName,
       compatibility,
       bootstrapRule,
+      requiresIntegrations,
     }) => {
-      const notes = aiArtifactNotes({ bootstrapRule });
+      const notes = aiArtifactNotes({ bootstrapRule, requiresIntegrations });
       return {
         id,
         type,
@@ -423,6 +427,7 @@ export function listAiArtifactOptions() {
         packageName,
         compatibility,
         ...(bootstrapRule ? { bootstrapRule } : {}),
+        ...(requiresIntegrations ? { requiresIntegrations } : {}),
         notes,
         description: `${label}. Type: ${type}. Package: ${packageName}, resolved only during explicit artifact installation and explicit artifact updates. Calavera compatibility: ${compatibility.calavera}. Legacy source: ${src}.${notes.map((note) => ` ${note}`).join("")}`,
       };
@@ -577,12 +582,17 @@ export function validateRecipeCompositionInput({
   }
 
   const normalizedOptions = normalizeIntegrationOptions(integrationOptions, integrationIds);
+  const normalizedAiArtifacts = aiArtifacts ? normalizeAiArtifactInputs(aiArtifacts) : undefined;
+  assertRequiredIntegrations(
+    integrationIds,
+    (normalizedAiArtifacts ?? []).map(({ id }) => id),
+  );
 
   return {
     profile,
     packageManager,
     tools: integrationIds,
-    aiArtifacts: aiArtifacts ? normalizeAiArtifactInputs(aiArtifacts) : undefined,
+    aiArtifacts: normalizedAiArtifacts,
     integrationOptions: normalizedOptions,
   };
 }
@@ -735,6 +745,41 @@ export function normalizeIntegrationOptions(integrationOptions, integrationIds) 
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
+/**
+ * The integrations that the selected artifacts require and `integrationIds` does not select, read
+ * from the artifact catalog. An integration that another one includes counts as selected.
+ *
+ * @param {readonly string[]} integrationIds
+ * @param {readonly string[]} artifactIds Catalog artifact IDs.
+ * @returns {{ artifactId: string, integrationId: string }[]}
+ */
+export function missingRequiredIntegrations(integrationIds, artifactIds) {
+  const selected = new Set(
+    resolveRecipeIntegrations({ integrations: integrationIds }).map(({ id }) => id),
+  );
+
+  return artifactIds.flatMap((artifactId) =>
+    (aiArtifactCatalog.find(({ id }) => id === artifactId)?.requiresIntegrations ?? [])
+      .filter((integrationId) => !selected.has(integrationId))
+      .map((integrationId) => ({ artifactId, integrationId })),
+  );
+}
+
+/**
+ * @param {readonly string[]} integrationIds
+ * @param {readonly string[]} artifactIds
+ */
+function assertRequiredIntegrations(integrationIds, artifactIds) {
+  const problems = missingRequiredIntegrations(integrationIds, artifactIds).map(
+    ({ artifactId, integrationId }) =>
+      `${artifactId} needs the ${integrationId} integration, which is not selected. Add ${integrationId} to the integrations, or remove ${artifactId}.`,
+  );
+
+  if (problems.length > 0) {
+    throw new Error(problems.join(" "));
+  }
+}
+
 export function explainRecipeIntegrations(recipe) {
   const selected = new Set(recipe.integrations ?? []);
   const defaults = new Set(profileDefaults[recipe.profile] ?? []);
@@ -772,7 +817,13 @@ export function explainRecipeIntegrations(recipe) {
   }));
 }
 
-export function validateRecipe(recipe) {
+/**
+ * @param {any} recipe Unchecked input, which this function is what checks.
+ * @param {{ artifactsOnly?: boolean }} [scope] With `artifactsOnly`, as `artifacts install` and
+ *   `artifacts update` check a recipe, an integration that an artifact requires may be missing,
+ *   because those commands install no integrations and report it instead (ADR-0036, Decision 6).
+ */
+export function validateRecipe(recipe, { artifactsOnly = false } = {}) {
   if (recipe === null || typeof recipe !== "object" || Array.isArray(recipe)) {
     throw new TypeError("Recipe must be an object.");
   }
@@ -828,7 +879,9 @@ export function validateRecipe(recipe) {
 
   if (Object.hasOwn(recipe, "ai")) {
     assertObjectArray("ai", recipe.ai);
-    normalizeAiItems(recipe.ai);
+    const artifactIds = normalizeAiItems(recipe.ai).map(({ catalogId }) => catalogId);
+    // Last, so that an unknown integration or AI item is reported as itself.
+    if (!artifactsOnly) assertRequiredIntegrations(recipe.integrations, artifactIds);
   }
 
   return recipe;
