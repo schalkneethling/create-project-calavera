@@ -688,13 +688,13 @@ and a test keeps its Bombadil guidance in step with the catalog entry.
 
 ### fast-check property-based testing
 
-The optional `fast-check` integration installs [fast-check](https://fast-check.dev) as a
-development dependency, so the project's own tests can state a rule that must hold for every input
-and let fast-check generate the inputs. When a rule fails, fast-check shrinks the input to a minimal one
+The optional `fast-check` integration installs [fast-check](https://fast-check.dev) as a development
+dependency, so the project's own tests can state a rule that must hold for every input and let
+fast-check generate the inputs. When a rule fails, fast-check shrinks the input to a minimal one
 that still fails and prints the seed that replays the run. Write each property inside an ordinary
-`async` test with `await fc.assert(fc.property(...))`: Vitest properties run in `vp test` or
-`vitest run`, and `node:test` properties run in `node --test`. The same package serves both
-runners, because fast-check imports no test runner (ADR-0028, Decision 3).
+`async` test with `await fc.assert(fc.property(...))`: Vitest properties run in `vp test` or `vitest
+run`, and `node:test` properties run in `node --test`. The same package serves both runners, because
+fast-check imports no test runner (ADR-0028, Decision 3).
 
 Apply writes nothing else: no script, no configuration, no `.gitignore` line, and no starter test.
 Properties are tests, so they run wherever the project's tests already run, and `quality` gains no
@@ -717,13 +717,14 @@ with npm, pnpm, Yarn 4, and Bun
 ([#1659](https://github.com/schalkneethling/create-project-calavera/issues/1659)).
 
 The hosted Composer offers `fast-check` only when the published CLI is 7.2.0 or later. It marks it
-Optional, lists the workspace-member scope under the Property-based testing heading, and offers no test runner choice. The MCP server builds the same `notes` from the
-catalog entry, and `list_integrations` and `describe_integration` list no `testRunners` for it. The
-Calavera skill tells an agent when to suggest it and not to ask which runner the project uses. A
-test fails if the Composer, the MCP descriptions, or the skill name a package that the catalog does
-not list as a scoped name, in an npm package URL, or in an install or run command, such as
-`vp add` or `vpx`. It does not read `exec` commands, such as `vp exec`, which run a binary the
-project already has.
+Optional, lists the workspace-member scope under the Property-based testing heading, adds the Vite+
+requirement while the published CLI is older than 8.2.0, and offers no test runner choice. The MCP
+server builds the same `notes` from the catalog entry, and `list_integrations` and
+`describe_integration` list no `testRunners` for it. The Calavera skill tells an agent when to
+suggest it and not to ask which runner the project uses. A test fails if the Composer, the MCP
+descriptions, or the skill name a package that the catalog does not list as a scoped name, in an npm
+package URL, or in an install or run command, such as `vp add` or `vpx`. It does not read `exec`
+commands, such as `vp exec`, which run a binary the project already has.
 
 ### TypeScript type rules and the typescript-types skill
 
