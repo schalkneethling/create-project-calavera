@@ -15,7 +15,7 @@ ADR-0009 keeps Calavera from supplying a linter, formatter, TypeScript configura
 
 ## Evidence
 
-The runs were made on 2026-12-30 on macOS on Apple silicon, with Node.js 26.15.1, npm 11.21.3, Next.js 16.5.3, `@antithesishq/bombadil` 0.8.1, and Vitest 5.1.2. The project came from `create-next-app` and has no Vite+. A prototype of the runner in Decision 2 ran `next build`, then `next start --hostname 127.0.0.1 --port <port>`, and requested the URL until it answered.
+The runs were made on 2026-12-30 on macOS on Apple silicon, with Node.js 26.15.1, npm 11.21.3, Next.js 16.5.3, `@antithesishq/bombadil` 0.8.1, Vitest 5.1.2, and fast-check 5.0.1. The project came from `create-next-app` and has no Vite+. A prototype of the runner in Decision 2 ran `next build`, then `next start --hostname 127.0.0.1 --port <port>`, and requested the URL until it answered.
 
 | Run                                                       | Result                                                                 | Exit code |
 | --------------------------------------------------------- | ---------------------------------------------------------------------- | --------- |
@@ -23,13 +23,14 @@ The runs were made on 2026-12-30 on macOS on Apple silicon, with Node.js 26.15.1
 | An uncaught error planted at the third click              | `noUncaughtExceptions was violated`, naming the error                  | 2         |
 | `next start` with an unknown flag                         | Stopped, with the output of Next.js: `unknown option '--no-such-flag'` | 1         |
 | The unchanged starter page, whose links all leave the app | Bombadil stopped with `no actions available`                           | 1         |
-| A fast-check property in `vitest run`                     | Passed                                                                 | 0         |
+| A true fast-check property, awaited, in `vitest run`      | Passed                                                                 | 0         |
+| A false fast-check property, awaited, in `vitest run`     | `Property failed after 1 tests`, with a counterexample                 | 1         |
 
 After the runs, no server process was left. Three findings affect the terms:
 
 - **`next build` runs the type checker**, so a type error in a test file stopped the first exploration. ADR-0027 avoided this by calling `vp build`. Here the person chooses the command.
 - **A page with nothing to do inside the app ends the run with code 1.** This comes from Bombadil, not from the framework.
-- **`import fc from "fast-check"` failed the type check** in this project, with "has no default export". `import * as fc from "fast-check"` passed. The guidance in `skill-frontend-testing` uses the first form.
+- **fast-check 5 changed its API.** The install brought fast-check 5.0.1, and the evidence in ADR-0028 used 4.11.0. Version 5 has no default export, so `import fc from "fast-check"` fails the type check and `import * as fc from "fast-check"` passes. `fc.assert` now returns a promise, so a test that does not await it can pass without checking anything. The guidance in `skill-frontend-testing` follows version 4 on both points, and has to change.
 
 Only npm was run. pnpm, Yarn 4, and Bun were not run.
 
