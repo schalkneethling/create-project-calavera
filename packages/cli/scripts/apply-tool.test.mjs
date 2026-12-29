@@ -235,11 +235,26 @@ test("an id the catalog refuses for this project stops before anything is writte
     const before = await snapshotDirectory(root);
 
     for (const args of [["--dry-run"], []]) {
-      const stopped = await cli(["apply", "--tool", "fast-check", "--yes", ...args]);
+      const stopped = await cli(["apply", "--tool", "stryker", "--yes", ...args]);
       assert.notEqual(stopped.code, 0);
-      assert.match(stopped.stderr, /fast-check needs a project that Vite\+ manages/);
+      assert.match(stopped.stderr, /stryker needs a project that Vite\+ manages/);
       assert.deepEqual(await snapshotDirectory(root), before);
     }
+  });
+});
+
+// #1659: fast-check needs no Vite+, so a managed project without it takes the id.
+test("apply --tool fast-check in a project that Vite+ does not manage passes the dry run and apply", async () => {
+  await inProject(recipeText(), async ({ root, cli }) => {
+    await startManaged(root);
+
+    const preview = await cli(["apply", "--tool", "fast-check", "--dry-run", "--yes"]);
+    assert.equal(preview.code, 0, preview.stderr);
+    assert.ok(preview.stdout.includes("npm install --save-dev fast-check"), preview.stdout);
+
+    const applied = await cli(["apply", "--tool", "fast-check", "--yes", "--no-install"]);
+    assert.equal(applied.code, 0, applied.stderr);
+    assert.deepEqual(JSON.parse(await recipeOn(root)).integrations, ["editorconfig", "fast-check"]);
   });
 });
 

@@ -487,6 +487,10 @@ const integrationOutputSchema = z.looseObject({
     .string()
     .optional()
     .describe("The first CLI version that accepts this integration's integrationOptions entry."),
+  withoutVitePlusMinimumCliVersion: z
+    .string()
+    .optional()
+    .describe("The first CLI version that offers this integration without Vite+."),
   appliesAt: z.string().optional(),
   notes: z
     .array(z.string())

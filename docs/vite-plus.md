@@ -54,8 +54,8 @@ Calavera adds, on top of that toolchain:
   `experimental`.
 - Property-based testing with fast-check, which neither vite-plus nor Vitest
   provides. The project's own tests import fast-check, so its properties run in
-  `vp test` under Vitest, or under `node --test`. Calavera offers it only in a
-  project that Vite+ manages, and not at a workspace root (ADR-0028). It adds
+  `vp test` under Vitest, or under `node --test`. Calavera offers it with or
+  without Vite+, and not at a workspace root (ADR-0028, ADR-0037). It adds
   no script of its own and no step to `quality`. The catalog lists it as
   `optional`.
 - TypeScript type rules, which check what the `typescript-types` skill teaches.

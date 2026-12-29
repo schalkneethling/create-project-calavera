@@ -118,36 +118,6 @@ test("an options minimum CLI version is exact and not below the integration's mi
   }
 });
 
-// #1660, ADR-0037: CLI 8.1.0 stops on bombadil in every project without Vite+ and refuses the
-// options, so the Composer must not offer the serve command until 8.2.0 is published.
-test("bombadil offers a recorded serve command only from CLI 8.2.0", () => {
-  const needsVitePlus = "Needs a project that Vite+ manages.";
-  const orServeCommand =
-    "Needs a project that Vite+ manages, or the command that serves the app, recorded in integrationOptions.bombadil.serve.";
-  /** @param {string} cliVersion */
-  const offered = (cliVersion) =>
-    integrationResponseForCli(listIntegrationsResponse(), cliVersion).integrations.find(
-      ({ id }) => id === "bombadil",
-    );
-  const { recipe } = composeRecipeResponse({ profile: "minimal", tools: ["bombadil"] });
-
-  for (const [cliVersion, note, otherNote] of [
-    ["8.1.0", needsVitePlus, orServeCommand],
-    ["8.2.0", orServeCommand, needsVitePlus],
-  ]) {
-    const { notes, description } = offered(cliVersion);
-    assert.equal(notes[0], note, cliVersion);
-    assert.ok(description.endsWith(` ${notes.join(" ")}`), description);
-    assert.equal(description.includes(otherNote), false, description);
-    const [{ reason }] = explanationResponseForCli(
-      explainRecipeResponse(recipe),
-      cliVersion,
-    ).integrations;
-    assert.ok(reason.endsWith(` ${notes.join(" ")}`), reason);
-    assert.equal(reason.includes(otherNote), false, reason);
-  }
-});
-
 test("v2.2 compatibility excludes post-v2.2 integrations until v2.3 is published", () => {
   const v220Ids = filterIntegrationsForCli(integrationCatalog, "2.2.0").map(({ id }) => id);
   const v230Ids = filterIntegrationsForCli(integrationCatalog, "2.3.0").map(({ id }) => id);
@@ -314,6 +284,66 @@ test("filterArtifactsForCli removes only notes it can find at the end of the des
   const raw = aiArtifactCatalog.find(({ id }) => id === "skill-calavera");
   assert.deepEqual(filterArtifactsForCli([raw], "7.0.1"), [raw]);
 });
+
+// #1659, #1660, ADR-0037: CLI 8.1.0 and earlier stop on both tools where Vite+ does not manage the
+// project, and refuse integrationOptions.bombadil, so the texts must not promise more for them. The
+// notes are written out, as a contract: a catalog change must update them.
+const needsVitePlus = "Needs a project that Vite+ manages.";
+const appliesInPackage =
+  "Applies in a single-package project or a workspace member, not at a workspace root.";
+const bombadilNotes = [
+  "Adds a test:explore script, which quality does not run.",
+  "Its tool runs only on macOS on Apple silicon, Linux on x64, and Linux on arm64.",
+  appliesInPackage,
+];
+for (const { id, before, from } of [
+  {
+    id: "fast-check",
+    before: [needsVitePlus, appliesInPackage],
+    from: [appliesInPackage],
+  },
+  {
+    id: "bombadil",
+    before: [needsVitePlus, ...bombadilNotes],
+    from: [
+      "Needs a project that Vite+ manages, or the command that serves the app, recorded in integrationOptions.bombadil.serve.",
+      ...bombadilNotes,
+    ],
+  },
+]) {
+  test(`${id} says that it needs Vite+ before CLI 8.2.0, when listed, described, and explained`, () => {
+    const current = describeIntegrationResponse(id);
+    const explanation = explainRecipeResponse(
+      composeRecipeResponse({ profile: "minimal", tools: [id] }).recipe,
+    );
+    assert.equal(current.withoutVitePlusMinimumCliVersion, "8.2.0");
+
+    for (const [cliVersion, notes] of /** @type {const} */ ([
+      ["8.1.0", before],
+      ["8.2.0", from],
+    ])) {
+      const listed = integrationResponseForCli(
+        listIntegrationsResponse(),
+        cliVersion,
+      ).integrations.find((integration) => integration.id === id);
+      const [described] = filterIntegrationsForCli([current], cliVersion);
+      const [explained] = explanationResponseForCli(explanation, cliVersion).integrations;
+
+      const sentences = `${current.summary} ${current.label}. Category: ${current.group}. Status: ${current.status}.`;
+      for (const integration of [listed, described]) {
+        assert.deepEqual(integration.notes, notes, cliVersion);
+        assert.equal(integration.description, `${sentences} ${notes.join(" ")}`, cliVersion);
+      }
+      assert.equal(
+        explained.reason,
+        `Explicitly selected in the recipe. ${notes.join(" ")}`,
+        cliVersion,
+      );
+    }
+    assert.deepEqual(filterIntegrationsForCli([current], "8.2.0"), [current]);
+    assert.deepEqual(explanationResponseForCli(explanation, "8.2.0"), explanation);
+  });
+}
 
 test("published CLI lookup fails closed to the known v2.2 catalog", async () => {
   const compatibility = await loadPublishedCliCompatibility(async () => {

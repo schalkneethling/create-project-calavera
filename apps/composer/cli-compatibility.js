@@ -101,19 +101,31 @@ function minimumCliVersionForIntegration(integration) {
   );
 }
 
+function noteSuffix(notes) {
+  return notes.map((note) => ` ${note}`).join("");
+}
+
 /**
- * The integration as the CLI treats it when the CLI is older than the release that accepts a
- * recorded serve command (ADR-0037): there, the integration needs a project that Vite+ manages.
+ * The integration as the CLI treats it when the CLI is older than the first version that offers it
+ * without Vite+ (`withoutVitePlusMinimumCliVersion`, ADR-0037). That CLI still stops apply where
+ * Vite+ does not manage the project, so the person has to be told. A catalog entry without notes
+ * passes through unchanged.
  */
-function withoutServeCommandBefore(integration, cliVersion) {
-  return integration.requiresVitePlusOrServeCommand &&
-    !integrationOptionsSupported(integration, cliVersion)
-    ? describedIntegration({
-        ...integration,
-        requiresVitePlus: true,
-        requiresVitePlusOrServeCommand: false,
-      })
-    : integration;
+function withVitePlusNoteBefore(integration, cliVersion) {
+  const minimumCliVersion = integration.withoutVitePlusMinimumCliVersion;
+  if (
+    !minimumCliVersion ||
+    !integration.notes ||
+    versionMeetsMinimum(cliVersion, minimumCliVersion)
+  ) {
+    return integration;
+  }
+
+  return describedIntegration({
+    ...integration,
+    requiresVitePlus: true,
+    requiresVitePlusOrServeCommand: undefined,
+  });
 }
 
 export function filterIntegrationsForCli(integrations, cliVersion) {
@@ -121,7 +133,7 @@ export function filterIntegrationsForCli(integrations, cliVersion) {
     .filter((integration) =>
       versionMeetsMinimum(cliVersion, minimumCliVersionForIntegration(integration)),
     )
-    .map((integration) => withoutServeCommandBefore(integration, cliVersion));
+    .map((integration) => withVitePlusNoteBefore(integration, cliVersion));
 }
 
 /** `explain_recipe` ends each reason with the integration's notes, so an older CLI needs its own. */
@@ -129,12 +141,17 @@ export function explanationResponseForCli(response, cliVersion) {
   return {
     ...response,
     integrations: response.integrations.map((explained) => {
-      const entry = integrationCatalog.find(({ id }) => id === explained.id);
-      const earlier = withoutServeCommandBefore(entry, cliVersion);
-      if (earlier === entry) return explained;
+      const current = describedIntegration(
+        integrationCatalog.find(({ id }) => id === explained.id),
+      );
+      const earlier = withVitePlusNoteBefore(current, cliVersion);
+      const suffix = noteSuffix(current.notes);
+      if (earlier === current || !explained.reason.endsWith(suffix)) return explained;
 
-      const notes = describedIntegration(entry).notes.join(" ");
-      return { ...explained, reason: explained.reason.replace(notes, earlier.notes.join(" ")) };
+      return {
+        ...explained,
+        reason: `${explained.reason.slice(0, -suffix.length)}${noteSuffix(earlier.notes)}`,
+      };
     }),
   };
 }
@@ -163,7 +180,7 @@ function withoutBootstrapRuleNotesBefore(artifact, cliVersion) {
     return artifact;
   }
 
-  const suffix = artifact.notes.map((note) => ` ${note}`).join("");
+  const suffix = noteSuffix(artifact.notes);
   return {
     ...artifact,
     notes: [],

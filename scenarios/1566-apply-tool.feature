@@ -51,7 +51,7 @@ Feature: Add integrations to a project that already uses Calavera
       Examples:
         | id         | message                                           |
         | nope       | Unknown integrations: nope.                       |
-        | fast-check | fast-check needs a project that Vite+ manages     |
+        | stryker    | stryker needs a project that Vite+ manages        |
 
     Scenario: A recipe from outside the project is not edited
       When "apply --config ../recipe.json --tool knip" runs

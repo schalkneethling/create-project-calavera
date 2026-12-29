@@ -497,6 +497,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {string[]} [allowBuilds] The dependencies whose install script the install command approves where pnpm installs them (ADR-0036 Decision 7).
  * @property {boolean} [requiresVitePlus] The integration needs a project that apply delegates to Vite+, so the dry run and apply stop before writing anything anywhere else (ADR-0009, ADR-0014 Decision 2).
  * @property {boolean} [requiresVitePlusOrServeCommand] The integration needs a running app, so the dry run and apply stop before writing anything where apply does not delegate to Vite+ and `integrationOptions[id].serve` records no command that serves it (ADR-0037 Decision 2).
+ * @property {string} [withoutVitePlusMinimumCliVersion] The first CLI version that offers the integration without Vite+. The hosted Composer says that it needs Vite+ while the published CLI is older.
  * @property {boolean} [runsProjectTests] The integration runs the project's own tests, so the dry run warns when no file matches the test files of the selected runner (ADR-0014).
  * @property {string[]} [platforms] The Node.js `platform-arch` pairs the integration's tool runs on, which the dry run names; on any other the tool stops at run time (ADR-0027 Decision 5).
  * @property {import("./stryker-options.js").TestRunner[]} [testRunners] The test runners the integration can drive, chosen with `integrationOptions[id].testRunner`; the first is the default (#736).
