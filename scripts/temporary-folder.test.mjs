@@ -2,7 +2,8 @@
 // removal in one call (#1076).
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, lstat, mkdir, stat, symlink, writeFile } from "node:fs/promises";
+import fsPromises, { chmod, lstat, mkdir, rmdir, stat, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
@@ -80,6 +81,69 @@ test("permissions are restored without following a link to a folder outside", as
   assert.equal(await exists(folder), false);
   assert.equal((await stat(outside)).mode & 0o777, 0o500);
 });
+
+/**
+ * Removes a temporary folder that holds the read-only folder `locked`, and runs `before` right before
+ * the helper calls `step` on `locked`. The first `rm` only reports the permission error, because the
+ * real one can still be removing entries when it rejects, at a moment that a test cannot choose (#1626).
+ * @param {import("node:test").TestContext} t
+ * @param {"lstat" | "chmod" | "readdir"} step
+ * @param {(locked: string) => Promise<void>} before
+ */
+async function removeWithInterruption(t, step, before) {
+  const folder = await temporaryFolder(t, "calavera-temporary-folder-");
+  const locked = join(folder, "locked");
+  await mkdir(locked);
+  await chmod(locked, 0o500);
+  await chmod(folder, 0o500);
+
+  const { rm } = fsPromises;
+  const original = /** @type {(...parameters: unknown[]) => Promise<unknown>} */ (fsPromises[step]);
+  let removals = 0;
+  let interruptions = 0;
+  const mocks = [
+    t.mock.method(fsPromises, "rm", async (/** @type {Parameters<typeof rm>} */ ...parameters) => {
+      removals += 1;
+      if (removals > 1) return rm(...parameters);
+      throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+    }),
+    t.mock.method(fsPromises, step, async (/** @type {unknown[]} */ ...parameters) => {
+      if (parameters[0] === locked) {
+        interruptions += 1;
+        await before(locked);
+      }
+      return original(...parameters);
+    }),
+  ];
+  syncBuiltinESMExports();
+  try {
+    await removeTemporaryFolder(folder);
+  } finally {
+    for (const { mock } of mocks) mock.restore();
+    syncBuiltinESMExports();
+    assert.equal(interruptions, 1, `the helper called ${step} on the read-only folder once`);
+  }
+  return folder;
+}
+
+for (const step of /** @type {const} */ (["lstat", "chmod", "readdir"])) {
+  test(`a folder inside that disappears right before ${step} does not stop the removal`, async (t) => {
+    const folder = await removeWithInterruption(t, step, (locked) => rmdir(locked));
+
+    assert.equal(await exists(folder), false);
+  });
+
+  test(`another error from ${step} while permissions are restored is still reported`, async (t) => {
+    const failure = Object.assign(new Error("input/output error"), { code: "EIO" });
+
+    await assert.rejects(
+      removeWithInterruption(t, step, async () => {
+        throw failure;
+      }),
+      (error) => error === failure,
+    );
+  });
+}
 
 test("removing a folder that is already gone succeeds", async () => {
   const context = recordingContext();
