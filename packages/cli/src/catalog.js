@@ -276,12 +276,6 @@ export const integrationCatalog = [
     // ADR-0028 Decision 6: fast-check is well past 1.0.
     status: "optional",
     minimumCliVersion: "7.2.0",
-    // ADR-0028 Decision 2: Calavera offers fast-check only in a project that Vite+ manages
-    // (ADR-0009), so apply stops where it does not delegate to Vite+. The entry gives no
-    // vitePlusReason, so the stop gives ADR-0009's reason, and it does not declare
-    // runsProjectTests, because fast-check has no runner of its own whose test files the dry run
-    // could look for.
-    requiresVitePlus: true,
     // A workspace root has no tests of its own, so the integration applies in a single-package
     // project or in a workspace member.
     appliesAt: "package",

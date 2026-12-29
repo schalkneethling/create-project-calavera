@@ -22,8 +22,7 @@ const packageFixture = {
 };
 integrationCatalog.push(/** @type {any} */ (packageFixture));
 
-// #1497: an integration that needs Vite+ but runs no tests and gives no reason of its own, as
-// fast-check does (ADR-0028), stops with the reason ADR-0009 gives.
+// #1497: an integration that needs Vite+ but runs no tests and gives no reason of its own stops with the reason ADR-0009 gives.
 const vitePlusFixture = {
   id: "vite-plus-fixture",
   label: "Vite+ fixture",

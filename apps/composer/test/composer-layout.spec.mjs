@@ -202,7 +202,7 @@ test("fast-check is offered from CLI 7.2.0 as optional, with no runner choice", 
     has: page.getByRole("heading", { name: "Property-based testing", exact: true }),
   });
   const notes =
-    "Needs a project that Vite+ manages. Applies in a single-package project or a workspace member, not at a workspace root.";
+    "Applies in a single-package project or a workspace member, not at a workspace root.";
 
   await openComposer(page, "7.1.0");
   await expect(fastCheckRow).toHaveCount(0);
