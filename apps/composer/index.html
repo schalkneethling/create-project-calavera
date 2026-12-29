@@ -361,14 +361,25 @@
             <ul class="chips" id="recipe-summary" aria-label="Recipe summary"></ul>
           </div>
           <div class="actions">
-            <button class="button button-secondary" id="download" type="button">
+            <button
+              class="button button-secondary"
+              id="download"
+              type="button"
+              aria-describedby="recipe-problem"
+            >
               Download JSON
             </button>
-            <button class="button button-primary" id="save" type="button">
+            <button
+              class="button button-primary"
+              id="save"
+              type="button"
+              aria-describedby="recipe-problem"
+            >
               Save calavera.config.json
             </button>
           </div>
         </div>
+        <p class="problem" id="recipe-problem" role="status"></p>
         <div class="recipe-body">
           <div class="recipe-commands">
             <section class="next-commands" aria-labelledby="next-commands-heading">
@@ -421,7 +432,14 @@
         <strong id="sticky-bar-profile"></strong>
         <span class="hint" id="sticky-bar-counts"></span>
       </div>
-      <button class="button button-primary" id="save-sticky" type="button">Save recipe</button>
+      <button
+        class="button button-primary"
+        id="save-sticky"
+        type="button"
+        aria-describedby="recipe-problem"
+      >
+        Save recipe
+      </button>
     </div>
 
     <script type="module" src="./script.js"></script>
