@@ -775,6 +775,10 @@ place of your own lint settings, so those settings neither add findings to `lint
 one. If your own settings enable one of these linter rules, `vp check` reports the same finding
 again.
 
+When a project adopts Vite+ after you added the rules, apply again. In a project that Calavera does
+not manage, apply keeps your existing `lint:types` script and says so. Add `--vite-plus` to the end of
+that script yourself.
+
 #### Silence one finding
 
 Fix the code where you can. When a finding has to stay, the comment depends on the tool that reported
