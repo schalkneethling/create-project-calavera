@@ -8,7 +8,7 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const root = dirname(import.meta.dirname);
 const require = createRequire(import.meta.url);
@@ -17,8 +17,9 @@ const require = createRequire(import.meta.url);
 const AST_GREP_ONLY =
   "^(no-unvalidated-json-parse|switch-default-hides-new-cases|suppression-needs-reason)(-tsx)?$";
 const LEFT_OUT = ["**/node_modules/**", "**/*.d.{ts,mts,cts}"];
-// ast-grep skips hidden folders and reads only TypeScript, so the linter does the same.
-const LEFT_OUT_OF_LINTER = [...LEFT_OUT, ".*", "**/*.{js,jsx,mjs,cjs}"];
+// ast-grep skips hidden folders and reads only TypeScript files, so the linter leaves out the other
+// files it knows: JavaScript, and components with a script inside.
+const LEFT_OUT_OF_LINTER = [...LEFT_OUT, ".*", "**/*.{js,jsx,mjs,cjs}", "**/*.{vue,svelte,astro}"];
 
 // Knip reads a package name inside require.resolve as a dependency. That is right for @ast-grep/cli,
 // but a project without Vite+ does not have this one.
@@ -29,6 +30,10 @@ const vitePlus = args.includes("--vite-plus");
 const given = args.filter((arg) => arg !== "--vite-plus");
 const option = given.find((arg) => arg.startsWith("-"));
 const missing = given.find((path) => !existsSync(path));
+const outside = given.find((path) => {
+  const fromRoot = relative(root, resolve(path));
+  return fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot);
+});
 
 if (option !== undefined) {
   stop(`lint:types takes only file and folder paths, not the option ${option}.`);
@@ -36,6 +41,10 @@ if (option !== undefined) {
 // Neither tool fails for a path that does not exist, so a mistyped path would pass.
 if (missing !== undefined) {
   stop(`lint:types cannot find ${missing}.`);
+}
+// The two tools treat such a path differently.
+if (outside !== undefined) {
+  stop(`lint:types checks only files in ${root}, and ${outside} is outside it.`);
 }
 
 // Both tools run from the project root, wherever the script was started. ast-grep checks a file it is
@@ -70,7 +79,7 @@ if (paths.length === 0) {
       ...paths,
     ]),
   ];
-  process.exitCode = results.every((passed) => passed) ? 0 : 1;
+  process.exitCode = results.every(Boolean) ? 0 : 1;
 }
 
 /**
@@ -98,7 +107,9 @@ function run(program, findManifest, programArgs) {
       ? [process.execPath, [path, ...programArgs]]
       : [path, programArgs];
     result = spawnSync(command, commandArgs, { cwd: root, stdio: "inherit" });
-    if (result.error) throw result.error;
+    if (result.error) {
+      throw result.error;
+    }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     process.stderr.write(`lint:types could not run ${program}: ${reason}\n`);

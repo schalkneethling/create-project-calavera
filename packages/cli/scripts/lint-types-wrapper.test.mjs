@@ -98,9 +98,13 @@ const linterCall = [
   "-c",
   "static-rules/oxlint.json",
   "--no-error-on-unmatched-pattern",
-  ...["**/node_modules/**", "**/*.d.{ts,mts,cts}", ".*", "**/*.{js,jsx,mjs,cjs}"].flatMap(
-    (pattern) => ["--ignore-pattern", pattern],
-  ),
+  ...[
+    "**/node_modules/**",
+    "**/*.d.{ts,mts,cts}",
+    ".*",
+    "**/*.{js,jsx,mjs,cjs}",
+    "**/*.{vue,svelte,astro}",
+  ].flatMap((pattern) => ["--ignore-pattern", pattern]),
 ];
 const scanCall = ["scan", "--config", "static-rules/sgconfig.yml"];
 
@@ -193,6 +197,24 @@ test("a path that does not exist, or an option, stops with status 2 before a too
     const option = await run(["--fix"]);
     assert.deepEqual([option.status, option.calls], [2, []]);
     assert.match(option.stderr, /not the option --fix/);
+  });
+});
+
+test("a path outside the project stops with status 2 before a tool runs, in both modes", async () => {
+  await inProject(async ({ root, run }) => {
+    await mkdir(join(root, "..data"));
+    for (const mode of [[], ["--vite-plus"]]) {
+      for (const path of ["..", "../", tmpdir()]) {
+        const { status, stderr, calls } = await run([...mode, "src/a.ts", path]);
+        assert.deepEqual([status, calls], [2, []], path);
+        assert.equal(
+          stderr,
+          `lint:types checks only files in ${root}, and ${path} is outside it.\n`,
+        );
+      }
+      // Its name starts with two dots, and it is inside.
+      assert.equal((await run([...mode, "..data"])).status, 0);
+    }
   });
 });
 
@@ -346,13 +368,20 @@ test("oxlint.json reports each seeded finding once, whatever the project's own l
   });
 });
 
-test("the linter's options leave out declarations, JavaScript, hidden folders, and node_modules, and pass with nothing left", async () => {
+test("the linter's options leave out declarations, JavaScript, components, hidden folders, and node_modules, and pass with nothing left", async () => {
   await inProject(async ({ root }) => {
     await writeFile(join(root, "src/a.ts"), "export const a = 1;\n");
     for (const path of ["src/x.d.ts", "src/x.js", ".hidden/x.ts", "node_modules/x/x.ts"]) {
       await mkdir(dirname(join(root, path)), { recursive: true });
       await writeFile(join(root, path), "// @ts-ignore\nexport {};\n");
     }
+    for (const name of ["x.vue", "x.svelte"]) {
+      await writeFile(
+        join(root, "src", name),
+        '<script lang="ts">\nexport const a: any = 1;\n</script>\n',
+      );
+    }
+    await writeFile(join(root, "src/x.astro"), "---\nconst a: any = 1;\n---\n");
     const run = (/** @type {string} */ path) =>
       spawnSync(process.execPath, [oxlint, ...linterCall.slice(1), path], {
         cwd: root,
@@ -363,4 +392,20 @@ test("the linter's options leave out declarations, JavaScript, hidden folders, a
     await writeFile(join(root, "src/a.ts"), "export const a: any = 1;\n");
     assert.equal(run(".").status, 1);
   });
+});
+
+test("the wrapper passes the lint rules that the monorepo template of Vite+ adds", () => {
+  const { status, stdout } = spawnSync(
+    process.execPath,
+    [
+      oxlint,
+      "-D",
+      "curly",
+      "-D",
+      "unicorn/prefer-native-coercion-functions",
+      join(templates, "lint-types.mjs"),
+    ],
+    { cwd: templates, encoding: "utf8" },
+  );
+  assert.equal(status, 0, stdout);
 });
