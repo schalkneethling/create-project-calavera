@@ -1,0 +1,11 @@
+id: suppression-needs-reason
+language: TypeScript
+severity: error
+message: "This `ast-grep-ignore` comment must name the rule it silences and give a reason."
+note: "Write `// ast-grep-ignore: <rule-id> -- <reason>`. A rule is never silenced without saying why."
+rule:
+  kind: comment
+  all:
+    - regex: ^(//|/\*)[\s*]*ast-grep-ignore
+    - not:
+        regex: ^(//|/\*)[\s*]*ast-grep-ignore:\s*[a-z0-9-]+(\s*,\s*[a-z0-9-]+)*\s+--\s+[^\s*/]

@@ -1,0 +1,14 @@
+{
+  "plugins": ["typescript"],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "typescript/ban-ts-comment": "error",
+    "typescript/consistent-type-assertions": ["error", { "assertionStyle": "never" }],
+    "typescript/no-explicit-any": "error",
+    "typescript/no-inferrable-types": [
+      "error",
+      { "ignoreParameters": true, "ignoreProperties": true }
+    ],
+    "typescript/no-non-null-assertion": "error"
+  }
+}

@@ -1,0 +1,19 @@
+id: no-inferrable-annotation
+language: TypeScript
+severity: error
+message: "This annotation repeats what TypeScript already infers from the literal."
+note: "Remove the annotation and let inference work."
+rule:
+  kind: variable_declarator
+  all:
+    - has:
+        field: type
+        regex: ^:\s*(string|number|boolean)$
+    - has:
+        field: value
+        any:
+          - kind: string
+          - kind: template_string
+          - kind: number
+          - kind: "true"
+          - kind: "false"

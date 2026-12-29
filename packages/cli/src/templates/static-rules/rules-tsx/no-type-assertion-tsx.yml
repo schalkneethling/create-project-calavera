@@ -1,0 +1,12 @@
+# Generated from rules/no-type-assertion.yml by scripts/generate-tsx.ts. Do not edit.
+id: no-type-assertion-tsx
+language: Tsx
+severity: error
+message: "A type assertion states a type the compiler could not prove."
+note: "Narrow the value with a check or a type guard, or fix the type that is too wide. `as const` and `satisfies` are fine."
+rule:
+  any:
+    - all:
+        - kind: as_expression
+        - not:
+            pattern: $VALUE as const

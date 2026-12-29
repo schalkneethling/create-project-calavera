@@ -1,0 +1,9 @@
+# Generated from rules/ts-expect-error-needs-reason.yml by scripts/generate-tsx.ts. Do not edit.
+id: ts-expect-error-needs-reason-tsx
+language: Tsx
+severity: error
+message: "`@ts-expect-error` hides a compiler error without saying why."
+note: "Write the reason after the directive, for example `// @ts-expect-error: the test passes a number on purpose`."
+rule:
+  kind: comment
+  regex: ^(//|/\*)[\s*]*@ts-expect-error[^A-Za-z0-9]*$
