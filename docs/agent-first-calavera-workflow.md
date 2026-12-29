@@ -225,7 +225,9 @@ If the MCP transport closes or reports `-32000` during or immediately after
 `apply_recipe`, agents should treat the apply outcome as unknown instead of
 failed. Inspect `calavera.config.json`, `.calavera/state.json`, generated files,
 and package metadata before retrying the apply. In a project that Calavera does
-not manage, a finished apply has removed the first two.
+not manage, a finished apply has removed the first two. A
+`.calavera/state.json` that is still there can also mean that the tooling is
+installed and only the removal of Calavera's files is not finished.
 Agents should not hand-write or edit the files that `dry_run_apply` lists;
 `apply_recipe` or `create-project-calavera apply`
 creates them after approval.

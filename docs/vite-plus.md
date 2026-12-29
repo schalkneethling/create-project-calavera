@@ -120,8 +120,9 @@ scaffolded project as `calavera.config.json`, and prints the preview and apply
 commands for it. It does not apply the recipe.
 
 Calavera does not manage a project that starts this way: the first apply installs
-the tooling and then removes Calavera's own files, including the recipe. To start
-a project that Calavera manages, put `--managed` before `--new`, for example
+the tooling and then removes Calavera's own files, including the recipe. The
+exception is a project in a workspace that Calavera already manages. To start a
+project that Calavera manages, put `--managed` before `--new`, for example
 `npm create project-calavera -- --managed --new` (ADR-0035).
 
 ## Add Calavera to an existing Vite+ project

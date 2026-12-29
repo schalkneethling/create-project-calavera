@@ -47,8 +47,8 @@ copy outside the project, or pass one that lies outside with `--config`, which
 apply never removes.
 
 When something cannot be removed, or changed while apply was working, the
-tooling is installed, apply names what is left, and it exits with status 1. Run
-`eject` to finish.
+tooling is installed, apply names what is left, and it exits with status 1. Do
+what its message says, which is to run `eject` in most cases.
 
 A project that an earlier Calavera release applied stays managed, as long as its
 records are there: `.calavera/state.json` with a profile or installed tooling, or
@@ -1736,8 +1736,8 @@ the project folder that contains `calavera.config.json`. The optional bootstrap
 command prepares agent guidance; the dry-run command previews local changes; the
 apply command writes approved changes and, in a project that Calavera does not
 manage, then removes Calavera's own files, including the recipe. The page also
-shows the command that starts a new project that Calavera manages, for the folder
-that holds the saved recipe:
+shows the command that starts a new project that Calavera manages. Save the recipe
+in a folder without a `package.json`, and run the command there:
 `npm create project-calavera -- --managed --config calavera.config.json --new`. It
 shows that command, and what apply removes, once CLI 8.0.0 is published, because
 an earlier CLI refuses `--managed`.

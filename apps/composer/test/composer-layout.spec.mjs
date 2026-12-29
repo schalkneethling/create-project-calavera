@@ -57,8 +57,14 @@ test("the managed command and the words about the new default are offered only f
   await expect(removal).toContainText("removes Calavera's own files, including the recipe");
   await expect(newProjectMode).toBeVisible();
   await expect(newProjectMode).toContainText("does not manage");
+  await expect(newProjectMode).toContainText("in a workspace that Calavera already manages");
   await expect(managedStart).toBeVisible();
-  await expect(managedStart.locator("code")).toHaveText(
+  // The command stops in a folder that has a package.json, so it is not a step in the project folder.
+  await expect(managedStart).toContainText("a folder without a package.json");
+  await expect(
+    page.getByRole("region", { name: "Then, in your project folder" }).locator("#managed-start"),
+  ).toHaveCount(0);
+  await expect(managedStart.locator("#managed-command code")).toHaveText(
     "npm create project-calavera -- --managed --config calavera.config.json --new",
   );
   await expect(
@@ -66,7 +72,7 @@ test("the managed command and the words about the new default are offered only f
   ).toBeVisible();
 
   await page.getByRole("radio", { name: "pnpm" }).check();
-  await expect(managedStart.locator("code")).toHaveText(
+  await expect(managedStart.locator("#managed-command code")).toHaveText(
     "pnpm dlx create-project-calavera --managed --config calavera.config.json --new",
   );
 });

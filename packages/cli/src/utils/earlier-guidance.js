@@ -94,7 +94,7 @@ const GUIDANCE = [
     // (#1600): `force`, and that the plan also records the items it replaces. ADR-0033, Decision 1
     // (#1602): the text says that Calavera generated the file. ADR-0035 (#1604): what an apply removes.
     releases: ["8.0.0"],
-    sha256: ["6e26a17a24c0627e8c8eb513c951388eb5d9937a29bdfeca8e7043190a9aad1c"],
+    sha256: ["e1c61d0d6c68e6f3e33cc3c1824a8b886c786c6496074de46c02ff4b0fe071f0"],
   },
 ];
 
@@ -273,10 +273,10 @@ const MCP = [
     releases: ["8.0.0"],
     pinned: true,
     sha256: [
-      "38540518e5d21e7efcf0bd98e6f52b61f50ce468563073f341d1ce6780e496e3",
-      "70dc33fc024278b3af9d92eb3bcbd1c20f840fbcb59395db3f77ccbefaab3b5e",
-      "ed298e0730732dc54386c06d1b1738ec6c3dd7372aebcff7abce3126c3444a43",
-      "4ff64583e0a71f24af51e8bdc327d3157a1c18fd0b1449aa183dc0cf696e36b5",
+      "2b418cb289120103e89ef84e90731829784ba44ec3eae2017c501de2be0690fb",
+      "577a66cd61899901ce1164ee92289231040a97f4df3c1bf1df1b59ec1b19819e",
+      "189c493890360108256e6333ca455396512413fff223d4d621646a224607dd72",
+      "4cea84591d2282361770d05674659548a5032d22f4e7b03d5b38695583c38d08",
     ],
   },
 ];
