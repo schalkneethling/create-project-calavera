@@ -678,8 +678,10 @@ export async function prepareArtifactSources(recipe, dryRun, services = {}, pref
 
 /**
  * Installs selections that have no lock entry, keeping every existing lock entry. On failure, rolls
- * back a started transaction and removes the directories this attempt created, then reports the
- * underlying cause. Registry cache entries written to an existing `.calavera/cache/npm` remain.
+ * back a started transaction, removes a `.calavera/cache/npm` this attempt created and each folder it
+ * created that is empty by then, and reports the underlying cause. Any other file stays, because
+ * someone else wrote it, and nothing is removed through a symbolic link (#1629). Registry cache
+ * entries written to an existing `.calavera/cache/npm` remain.
  *
  * @param {ArtifactSelection[]} unlocked
  * @param {{ artifacts: ArtifactLockEntry[] }} lock
@@ -701,30 +703,28 @@ async function installUnlockedArtifacts(
   approval,
   loadFormatter,
 ) {
-  const createdDirectories = [".calavera", CACHE_ROOT, CACHE_PATH, TRANSACTION_ROOT];
   // The transaction creates the parent directories of the outputs it moves into place, and a
-  // rollback restores files only, so remove the parents this attempt created, deepest first.
-  const outputParents = new Set();
+  // rollback restores files only, so remove the parents this attempt created, deepest first. The
+  // staging folder in `.calavera/.transactions` is not listed, because the install and the rollback
+  // each remove their own.
+  const createdFolders = new Set([dirname(CACHE_ROOT), CACHE_ROOT]);
   for (const artifact of resolveAiArtifacts({ ai: unlocked })) {
     for (const path of aiArtifactOutputPaths(artifact)) {
       for (let parent = dirname(path); parent !== "." && parent !== dirname(parent);) {
-        outputParents.add(parent);
+        createdFolders.add(parent);
         parent = dirname(parent);
       }
     }
   }
   const existedBefore = new Set();
-  for (const path of [...createdDirectories, ...outputParents]) {
+  for (const path of [CACHE_PATH, ...createdFolders]) {
     // `lstat`, not `fileExists`, so a symbolic link whose target is missing counts as existing,
     // and the cleanup below never removes a link the person made (#1193).
     try {
       await lstat(path);
-      // #611: a `.calavera` that holds only the transaction lock held nothing of this install's
-      // before it, so the cleanup removes what the install put in it, but not the lock. Releasing
-      // the lock removes the folder too when taking the lock created it.
-      if (path !== ".calavera" || (await holdsMoreThanTransactionLock(path))) {
-        existedBefore.add(path);
-      }
+      // This includes a `.calavera` that holds only the transaction lock (#611). Releasing the lock
+      // removes that folder once it is empty, when taking the lock created it.
+      existedBefore.add(path);
     } catch {
       // Missing, so this attempt may create it and the cleanup may remove it.
     }
@@ -800,30 +800,20 @@ async function installUnlockedArtifacts(
       }
       /** @type {unknown[]} */
       const cleanupErrors = [];
-      for (const path of createdDirectories) {
-        if (existedBefore.has(path)) continue;
+      const created = [CACHE_PATH, ...createdFolders].filter((path) => !existedBefore.has(path));
+      for (const path of created.sort((a, b) => b.length - a.length)) {
         try {
-          // ADR-0035, Decision 5: a not-managed run recorded its mode right before the commit. A lock
-          // or a package folder is here only when it arrived meanwhile, because the rollback removed
-          // the ones of this install, and then it can belong to a managed project.
-          if (path === ".calavera")
-            await removeAllBut(path, [
-              TRANSACTION_LOCK_PATH,
-              ...(approval.managed ? [] : [STATE_PATH, LOCK_PATH, PACKAGE_PATH]),
-            ]);
-          else await rm(path, { recursive: true, force: true });
+          // A link that appeared meanwhile is not this install's, and can lead out of the project.
+          if ((await firstLinkedFolder([path])) !== null) continue;
+          // Only npm writes in its cache, so all of it goes. `rmdir` removes only an empty folder, so
+          // nothing written by anyone else is lost.
+          if (path === CACHE_PATH) await rm(path, { recursive: true, force: true });
+          else await rmdir(path);
         } catch (cleanupError) {
-          cleanupErrors.push(cleanupError);
-        }
-      }
-      const newParents = [...outputParents].filter((path) => !existedBefore.has(path));
-      for (const path of newParents.sort((a, b) => b.length - a.length)) {
-        try {
-          // rmdir removes only an empty directory, so nothing written by anyone else is lost.
-          await rmdir(path);
-        } catch (cleanupError) {
-          const code = /** @type {NodeJS.ErrnoException} */ (cleanupError).code;
-          if (code !== "ENOENT" && code !== "ENOTEMPTY") cleanupErrors.push(cleanupError);
+          const code = /** @type {NodeJS.ErrnoException} */ (cleanupError).code ?? "";
+          // A cache that is not empty after its removal is a failure, unlike a folder that stays.
+          const isKept = KEPT_FOLDER_CODES.has(code) && (path !== CACHE_PATH || code === "ENOTDIR");
+          if (!isKept) cleanupErrors.push(cleanupError);
         }
       }
       if (cleanupErrors.length > 0) {
@@ -843,37 +833,6 @@ async function installUnlockedArtifacts(
     if (errorOfType(error, OverwritesDeclined)) throw error;
     throw new Error(message, { cause: error });
   }
-}
-
-/**
- * Removes everything in `folder` except `kept`, such as the transaction lock, which the command still
- * holds.
- *
- * @param {string} folder
- * @param {string[]} kept Files directly in `folder`.
- */
-async function removeAllBut(folder, kept) {
-  const keptNames = kept.map((path) => nodePath.basename(path));
-  let names;
-  try {
-    names = await readdir(folder);
-  } catch (error) {
-    if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return;
-    throw error;
-  }
-  for (const name of names) {
-    if (!keptNames.includes(name)) await rm(join(folder, name), { recursive: true, force: true });
-  }
-}
-
-/**
- * Whether `folder` holds anything besides the transaction lock.
- *
- * @param {string} folder
- */
-async function holdsMoreThanTransactionLock(folder) {
-  const lockName = nodePath.basename(TRANSACTION_LOCK_PATH);
-  return (await readdir(folder)).some((name) => name !== lockName);
 }
 
 /**
@@ -3505,8 +3464,8 @@ async function removeEmptyFolder(folder) {
     // rmdir removes only an empty folder, so nothing written by anyone else is lost.
     await rmdir(folder);
   } catch (error) {
-    const code = /** @type {NodeJS.ErrnoException} */ (error).code;
-    if (code !== "ENOENT" && code !== "ENOTEMPTY") throw error;
+    const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "";
+    if (!KEPT_FOLDER_CODES.has(code)) throw error;
   }
 }
 
