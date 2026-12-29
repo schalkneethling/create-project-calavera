@@ -14,9 +14,10 @@ and project-specific app commands.
 
 By default, Calavera does not stay in the project. Apply installs the tooling and
 then removes Calavera's own files: the recipe, `.calavera/`, the guidance, the
-Calavera skill, the MCP registration, and the marker comments. Only a project
-that starts with `--managed --new`, or one that an earlier release applied and
-whose records are still there, keeps them. See
+Calavera skill, the MCP registration, a `.coderabbit.yaml` that Calavera
+created, and the marker comments. Only a project that starts with
+`--managed --new`, or one that an earlier release applied and whose records are
+still there, keeps them. See
 [What stays in your project](../README.md#what-stays-in-your-project).
 
 ## Recommended MCP-First Agent Flow

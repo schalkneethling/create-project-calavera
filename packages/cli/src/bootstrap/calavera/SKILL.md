@@ -9,7 +9,7 @@ description: Compose, preview, and apply JavaScript, TypeScript, CSS, and AI-too
 
 Use Calavera to compose and apply project tooling through its MCP tools whenever they are available. This skill guides the active agent; it is not a subagent by itself.
 
-By default, Calavera does not stay in the project. An apply installs the tooling the recipe selects and then removes Calavera's own files: the recipe, `.calavera/`, `CALAVERA.md` and the section in `AGENTS.md` that points to it, this skill, the MCP registration, and the marker comments. The tooling belongs to the user from then on. A project keeps these files only when Calavera manages it: one that started with `--managed --new`, or one that an earlier release applied and whose records are still there.
+By default, Calavera does not stay in the project. An apply installs the tooling the recipe selects and then removes Calavera's own files: the recipe, `.calavera/`, `CALAVERA.md` and the section in `AGENTS.md` that points to it, this skill, the MCP registration, a `.coderabbit.yaml` that Calavera created, and the marker comments. The tooling belongs to the user from then on. A project keeps these files only when Calavera manages it: one that started with `--managed --new`, or one that an earlier release applied and whose records are still there.
 
 ## Start Here
 

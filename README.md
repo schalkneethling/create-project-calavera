@@ -19,7 +19,8 @@ Vite+.
 By default, Calavera does not stay. `apply` installs the tooling your recipe
 selects and then removes Calavera's own files: the recipe, `.calavera/`,
 `CALAVERA.md`, the section in `AGENTS.md` that points to it, the Calavera skill,
-the MCP registration, and the marker comments. The tooling is yours from then on.
+the MCP registration, a `.coderabbit.yaml` that Calavera created, and the marker
+comments. The tooling is yours from then on.
 
 A project that Calavera manages keeps those files, so later commands can update
 the tooling and notice your edits. Only a new project can start that way, with
@@ -1633,13 +1634,19 @@ When a recipe installs a skill, Calavera also creates or updates
 `.coderabbit.yaml` so CodeRabbit excludes `.claude/skills/**`,
 `.agents/skills/**`, and `pnpm-lock.yaml`. This avoids spending downstream
 review tokens on vendored skill documentation whose findings belong upstream.
-Existing CodeRabbit settings and path filters are preserved. The file remains
-project-owned rather than Calavera-managed, so `clean` does not remove these
-review preferences. Calavera records in `.calavera/state.json` each filter it
-adds to a `.coderabbit.yaml` that the project already had. When you remove one
-of those filters, later runs do not add it back: the next dry run and summary
-name it once, and the file stays as you left it. A filter Calavera never added
-is still added when the file lacks it.
+Existing CodeRabbit settings and path filters are preserved.
+
+In a project that Calavera does not manage, `apply` removes the file at its end
+when Calavera created it, also when you have edited it since. The dry run lists
+a file that is already there, and says when it holds edits. A `.coderabbit.yaml`
+that Calavera did not create stays, with the filters that Calavera added.
+
+In a project that Calavera manages, the file stays, and `clean` does not remove
+it. Calavera records in `.calavera/state.json` each filter it adds to a
+`.coderabbit.yaml` that the project already had. When you remove one of those
+filters, later runs do not add it back: the next dry run and summary name it
+once, and the file stays as you left it. A filter Calavera never added is still
+added when the file lacks it.
 
 Set an agent item's `target` to `codex` when you want Calavera to generate a
 Codex custom-agent TOML file under `.codex/agents/` instead of preserving the
