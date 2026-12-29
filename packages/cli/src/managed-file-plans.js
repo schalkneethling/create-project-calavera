@@ -15,6 +15,7 @@ import {
   STRYKER_CONFIG_PATH,
 } from "./project-inspection.js";
 import { selectedTestRunner } from "./stryker-options.js";
+import { TYPESCRIPT_TYPES_RULES_ID, typescriptTypesFiles } from "./typescript-types-options.js";
 import { CALAVERA_EDITORCONFIG, renderEditorConfig } from "./utils/editorconfig.js";
 import { readBoundedTemplate } from "./utils/fs.js";
 import { formatGeneratedText } from "./utils/generated-text.js";
@@ -275,6 +276,7 @@ const managedFileContents = {
   bombadil: () => ({
     [EXPLORE_UI_RUNNER_PATH]: readBoundedTemplate(EXPLORE_UI_RUNNER_TEMPLATE, "Bombadil runner"),
   }),
+  [TYPESCRIPT_TYPES_RULES_ID]: typescriptTypesFiles,
   [GITHUB_REPOSITORY_CONTROLS_ID]: (_integration, integrations, integrationOptions) =>
     Object.fromEntries(
       githubRepositoryControlManagedFiles(

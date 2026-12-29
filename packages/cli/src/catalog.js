@@ -291,6 +291,24 @@ export const integrationCatalog = [
     dependencies: ["fast-check"],
   },
   {
+    id: "typescript-types-rules",
+    label: "TypeScript type rules",
+    summary:
+      "Static rules that flag weak types the compiler accepts, such as any, non-null assertions, and unvalidated JSON.",
+    homepage: "https://github.com/schalkneethling/skills-autoresearch-typescript",
+    group: "TypeScript types",
+    platform: "ast-grep",
+    // ADR-0036 Decision 9.
+    status: "optional",
+    minimumCliVersion: "8.1.0",
+    // ADR-0036 Decision 8: the script also checks the code that is already there, so the dry run and
+    // the notes say that it may fail. quality runs it.
+    existingCodeScript: "lint:types",
+    dependencies: ["@ast-grep/cli"],
+    // ADR-0036 Decision 7: the dependencies whose install script pnpm may run.
+    allowBuilds: ["@ast-grep/cli"],
+  },
+  {
     id: "react-doctor",
     label: "React Doctor",
     summary:

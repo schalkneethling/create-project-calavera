@@ -254,6 +254,7 @@ import {
   STRYKER_ID,
 } from "./stryker-options.js";
 import { BOMBADIL_ID, bombadilFindings } from "./bombadil-options.js";
+import { buildApprovals } from "./build-approval.js";
 
 import {
   aiArtifactOutputPaths,
@@ -325,6 +326,12 @@ import {
   STRYKER_CONFIG_PATH,
 } from "./project-inspection.js";
 import { calaveraCommand } from "./project-local-commands.js";
+import {
+  hasTypeScriptFiles,
+  LINT_TYPES_SCRIPT,
+  LINT_TYPES_WRAPPER_PATH,
+  TYPESCRIPT_TYPES_RULES_ID,
+} from "./typescript-types-options.js";
 import {
   assertKnownProfile,
   composeRecipe,
@@ -484,6 +491,8 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {import("./github-repository-controls.js").DependabotGroups} [dependabotGroups] The Dependabot groups the integration needs in the managed .github/dependabot.yml when the recipe also selects github-repository-controls (#880).
  * @property {string} [appliesAt] "repository-root" for an integration that applies only at the repository root, "package" for one that applies in a single-package project or a workspace member but not at a workspace root.
  * @property {string} [standaloneScript] The package.json script the integration adds that `quality` does not run, named in the Composer and the MCP descriptions (ADR-0014 Decision 3).
+ * @property {string} [existingCodeScript] The package.json script the integration adds that also checks code the project already has, so the notes say that it may fail at first (ADR-0036 Decision 8).
+ * @property {string[]} [allowBuilds] The dependencies whose install script the install command approves where pnpm installs them (ADR-0036 Decision 7).
  * @property {boolean} [requiresVitePlus] The integration needs a project that apply delegates to Vite+, so the dry run and apply stop before writing anything anywhere else (ADR-0009, ADR-0014 Decision 2, ADR-0027 Decision 2).
  * @property {string} [vitePlusReason] Why the integration needs Vite+, as the clause after "because" in the stop's message; without it, the message gives the reason for an integration that runs the project's tests, or ADR-0009's.
  * @property {boolean} [runsProjectTests] The integration runs the project's own tests, so the dry run warns when no file matches the test files of the selected runner (ADR-0014).
@@ -1253,26 +1262,32 @@ async function isPnpmWorkspaceRoot(directory) {
  * Calavera does not translate it per package manager. npm, Yarn, and Bun
  * commands are unchanged.
  *
+ * `allowBuilds` names the packages whose install script the command approves (ADR-0036, Decision 7).
+ * The caller takes it from `buildApprovals`, because only some versions of pnpm accept the option.
+ *
  * @param {PackageManager} packageManager
  * @param {VitePlusDetection} detection
  * @param {string[]} dependencies
- * @param {{ pnpmWorkspaceRoot?: boolean }} [options]
+ * @param {{ pnpmWorkspaceRoot?: boolean, allowBuilds?: string[] }} [options]
  * @returns {[string, string[]]}
  */
 export function devDependencyInstallCommand(
   packageManager,
   detection,
   dependencies,
-  { pnpmWorkspaceRoot = false } = {},
+  { pnpmWorkspaceRoot = false, allowBuilds = [] } = {},
 ) {
-  const workspaceRoot = pnpmWorkspaceRoot ? ["-w"] : [];
+  const pnpmOptions = [
+    ...(pnpmWorkspaceRoot ? ["-w"] : []),
+    ...allowBuilds.map((name) => `--allow-build=${name}`),
+  ];
 
   if (delegatesToVitePlus(detection)) {
-    return ["vp", ["add", "-D", ...workspaceRoot, ...dependencies]];
+    return ["vp", ["add", "-D", ...pnpmOptions, ...dependencies]];
   }
 
   return packageManager === "pnpm"
-    ? packageManagerCommands.pnpm.installDev([...workspaceRoot, ...dependencies])
+    ? packageManagerCommands.pnpm.installDev([...pnpmOptions, ...dependencies])
     : packageManagerCommands[packageManager].installDev(dependencies);
 }
 
@@ -1430,6 +1445,27 @@ async function resolveProjectVpBin(projectDirectory) {
 }
 
 /**
+ * The version of the pnpm that runs in the project, which can be another one than package.json pins.
+ * Nothing when pnpm does not say, and the install then shows why.
+ *
+ * @param {string} projectDirectory
+ * @returns {Promise<string | undefined>}
+ */
+async function installedPnpmVersion(projectDirectory) {
+  try {
+    const { stdout } = await execa("pnpm", ["--version"], {
+      cwd: projectDirectory,
+      env: withCorepackAutoPinOff(process.env),
+      extendEnv: false,
+      stdin: "ignore",
+    });
+    return stdout.trim();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The install apply runs, decided once from one detection made before
  * anything is written, so a dry run and the apply that follows it always name
  * the same command. `spawn` is what apply starts: for `vp`, the project's own
@@ -1441,17 +1477,25 @@ async function resolveProjectVpBin(projectDirectory) {
  * @param {VitePlusDetection} detection
  * @param {string[]} dependencies
  * @param {string} projectDirectory
- * @param {{ explicitPackageManager: boolean }} options
+ * @param {{ explicitPackageManager: boolean, allowBuilds: string[] }} options `allowBuilds` names
+ *   the dependencies whose install script the catalog says has to run.
  */
 async function planDevDependencyInstall(
   packageManager,
   detection,
   dependencies,
   projectDirectory,
-  { explicitPackageManager },
+  { explicitPackageManager, allowBuilds },
 ) {
   const command = devDependencyInstallCommand(packageManager, detection, dependencies, {
     pnpmWorkspaceRoot: await isPnpmWorkspaceRoot(projectDirectory),
+    allowBuilds: await buildApprovals({
+      packages: allowBuilds,
+      directory: projectDirectory,
+      vitePlus: delegatesToVitePlus(detection),
+      packageManager,
+      pnpmVersion: () => installedPnpmVersion(projectDirectory),
+    }),
   });
   /** @type {string[]} */
   const notes = [];
@@ -2069,9 +2113,10 @@ async function ensurePackageJSON(packageManager, dryRun, assumeYes, json, before
  * @param {Integration[]} integrations
  * @param {PackageManager} packageManager
  * @param {{ steps: string[], omittedSteps: QualityStepOmission[] }} vitePlusQuality the Vite+ commands `quality` runs first, and those left out, from `vitePlusQualitySteps`
+ * @param {boolean} vitePlus whether apply delegates to Vite+
  * @returns {ScriptPlan}
  */
-function buildScripts(recipe, integrations, packageManager, vitePlusQuality) {
+function buildScripts(recipe, integrations, packageManager, vitePlusQuality, vitePlus) {
   const supportedPackageManager = assertSupportedPackageManager(packageManager);
   /** @param {string} id */
   const has = (id) => integrations.some((integration) => integration.id === id);
@@ -2135,6 +2180,11 @@ function buildScripts(recipe, integrations, packageManager, vitePlusQuality) {
     scripts["lint:html"] = `node ${HTML_VALIDATE_WRAPPER_PATH} "**/*.html"`;
   }
 
+  // ADR-0036 Decision 2: with Vite+, its linter checks the rules it has an equivalent for.
+  if (has(TYPESCRIPT_TYPES_RULES_ID)) {
+    scripts[LINT_TYPES_SCRIPT] = `node ${LINT_TYPES_WRAPPER_PATH}${vitePlus ? " --vite-plus" : ""}`;
+  }
+
   if (usesVarlock) {
     scripts["env:load"] = "varlock load";
   }
@@ -2162,6 +2212,7 @@ function buildScripts(recipe, integrations, packageManager, vitePlusQuality) {
     const qualityCandidates = [
       "lint:styles",
       usesHtmlValidate ? "lint:html" : null,
+      LINT_TYPES_SCRIPT,
       usesKnip ? "knip" : null,
       usesReactDoctor ? "react:doctor" : null,
       usesVarlock ? "env:load" : null,
@@ -2747,6 +2798,7 @@ function invalidManifestFinding(reason) {
  * @param {Integration[]} input.integrations
  * @param {PackageManager} input.packageManager
  * @param {{ steps: string[], omittedSteps: QualityStepOmission[] }} input.vitePlusQuality
+ * @param {boolean} input.vitePlus Whether apply delegates to Vite+.
  * @param {Record<string, unknown>} input.packageScripts The project's scripts before apply.
  * @param {CalaveraState} input.previousState
  * @param {boolean} input.force Whether the run replaces the scripts it would otherwise keep.
@@ -2760,13 +2812,14 @@ async function planPackageScripts({
   integrations,
   packageManager,
   vitePlusQuality,
+  vitePlus,
   packageScripts,
   previousState,
   force,
   completed = false,
   forceDryRun,
 }) {
-  const scriptPlan = buildScripts(recipe, integrations, packageManager, vitePlusQuality);
+  const scriptPlan = buildScripts(recipe, integrations, packageManager, vitePlusQuality, vitePlus);
   const { scripts, omittedScripts } = scriptPlan;
   // ADR-0013, Decision 6: only after an earlier apply is a script under its old name Calavera's to
   // rename. A rename that would overwrite the user's script under the new name does not happen,
@@ -2839,6 +2892,24 @@ async function planPackageScripts({
       message: `package.json defines "${from}" with a value Calavera wrote, and "${to}" with a value of your own. Calavera does not rename "${from}" to "${to}", because that would overwrite your "${to}"; it keeps both scripts as they are.${
         writesQuality ? ` Until then, the generated quality script runs your "${to}".` : ""
       } Rename or remove your "${to}" and apply again to complete the rename.`,
+    });
+  }
+  const lintTypes = classification.written[LINT_TYPES_SCRIPT];
+  if (
+    lintTypes !== undefined &&
+    packageScripts[LINT_TYPES_SCRIPT] !== lintTypes &&
+    (await hasTypeScriptFiles(process.cwd()))
+  ) {
+    const command = packageManagerCommands[packageManager].run(LINT_TYPES_SCRIPT);
+    const inQuality = classification.written.quality?.split(" && ").includes(command);
+    findings.push({
+      severity: "warning",
+      kind: "existing-typescript-files",
+      path: "package.json",
+      script: LINT_TYPES_SCRIPT,
+      message: `This project has TypeScript files. ${LINT_TYPES_SCRIPT} checks all of them, so ${
+        inQuality ? `${LINT_TYPES_SCRIPT}, and quality with it, may fail` : "it may fail"
+      } until existing findings are addressed. After apply, run \`${command}\` to list them.`,
     });
   }
 
@@ -3146,6 +3217,7 @@ export async function inspectProject(recipe, options = {}) {
               packageJSON,
               plannedPackageManager,
             ),
+            vitePlus: delegatesToVitePlus(vitePlus),
             packageScripts: isPlainObject(packageJSON.scripts) ? packageJSON.scripts : {},
             previousState,
             force: options.force === true,
@@ -4172,6 +4244,7 @@ async function applyRecipeHere(
     integrations,
     packageManager,
     vitePlusQuality,
+    vitePlus: delegatesToVitePlus(vitePlusDetection),
     packageScripts: isPlainObject(scriptsToClassify) ? scriptsToClassify : {},
     previousState,
     force,
@@ -4196,7 +4269,10 @@ async function applyRecipeHere(
           vitePlusDetection,
           dependencyList,
           process.cwd(),
-          { explicitPackageManager: applyOptions.packageManager !== undefined },
+          {
+            explicitPackageManager: applyOptions.packageManager !== undefined,
+            allowBuilds: integrations.flatMap((integration) => integration.allowBuilds ?? []),
+          },
         )
       : undefined;
 

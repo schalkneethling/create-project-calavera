@@ -1,7 +1,7 @@
 // Issue #735: the Composer and the MCP server say where an integration works. The notes come
-// from catalog metadata (`appliesAt`, `requiresVitePlus`, `standaloneScript`), so a client that
-// lists or describes an integration reads the Vite+ requirement, the `test:mutation` script, and
-// the workspace-member scope without reading the README.
+// from catalog metadata (`appliesAt`, `requiresVitePlus`, `standaloneScript`,
+// `existingCodeScript`), so a client that lists or describes an integration reads the Vite+
+// requirement, the `test:mutation` script, and the workspace-member scope without the README.
 import assert from "node:assert/strict";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -47,8 +47,8 @@ test("github-repository-controls keeps only its repository-root note", () => {
 
 test("an integration without placement metadata has no notes", () => {
   const withoutMetadata = integrationCatalog.filter(
-    ({ appliesAt, requiresVitePlus, standaloneScript }) =>
-      !appliesAt && !requiresVitePlus && !standaloneScript,
+    ({ appliesAt, requiresVitePlus, standaloneScript, existingCodeScript }) =>
+      !appliesAt && !requiresVitePlus && !standaloneScript && !existingCodeScript,
   );
 
   assert.ok(withoutMetadata.length > 0);
@@ -57,6 +57,18 @@ test("an integration without placement metadata has no notes", () => {
     assert.deepEqual(integration?.notes, [], id);
     assert.equal(integration?.description.includes("Applies"), false, id);
   }
+});
+
+test("typescript-types-rules says that its script also checks existing files, and explain_recipe repeats it", async () => {
+  const note =
+    "Adds a lint:types script, which also checks existing files, so it, and quality with it, may fail until their findings are addressed.";
+  assert.deepEqual(describeIntegrationResponse("typescript-types-rules").notes, [note]);
+
+  const explained = await callMcpTool("explain_recipe", {
+    recipe: buildRecipe("minimal", ["typescript-types-rules"], "npm"),
+  });
+  const { reason } = explained.integrations.find(({ id }) => id === "typescript-types-rules");
+  assert.ok(reason.includes(note), reason);
 });
 
 test("list_integrations, describe_integration, and explain_recipe carry the stryker notes", async () => {

@@ -337,14 +337,22 @@ export function projectLocalCommandSteps(packageManager = "npm") {
  * that Vite+ manages, the script it adds that `quality` does not run, and the platforms its tool
  * runs on (ADR-0027 Decision 5).
  *
- * @param {{ appliesAt?: string, requiresVitePlus?: boolean, standaloneScript?: string, platforms?: string[] }} integration
+ * @param {{ appliesAt?: string, requiresVitePlus?: boolean, standaloneScript?: string, existingCodeScript?: string, platforms?: string[] }} integration
  * @returns {string[]}
  */
-function integrationNotes({ appliesAt, requiresVitePlus, standaloneScript, platforms }) {
+function integrationNotes({
+  appliesAt,
+  requiresVitePlus,
+  standaloneScript,
+  existingCodeScript,
+  platforms,
+}) {
   return [
     appliesAt === "repository-root" && "Applies at the repository root.",
     requiresVitePlus && "Needs a project that Vite+ manages.",
     standaloneScript && `Adds a ${standaloneScript} script, which quality does not run.`,
+    existingCodeScript &&
+      `Adds a ${existingCodeScript} script, which also checks existing files, so it, and quality with it, may fail until their findings are addressed.`,
     platforms?.length && `Its tool runs only on ${platformSentence(platforms)}.`,
     appliesAt === "package" &&
       "Applies in a single-package project or a workspace member, not at a workspace root.",
