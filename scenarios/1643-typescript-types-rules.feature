@@ -61,15 +61,16 @@ Feature: One command that checks the types, with one tool for each rule
       | condition                                                                                     |
       | uses npm, Yarn, or Bun                                                                        |
       | uses pnpm 9                                                                                   |
-      | sets "@ast-grep/cli", or one version of it, to true or false in allowBuilds of its workspace  |
+      | sets "@ast-grep/cli" to true or false in allowBuilds of its workspace                         |
       | uses pnpm 10 and has neverBuiltDependencies in package.json or pnpm-workspace.yaml            |
 
   Scenario: vp check still passes after pnpm records the approval
     Given a project that Vite+ manages and that uses pnpm 11, where "vp check" passes
     When the person runs "apply --dry-run"
-    Then it names pnpm-workspace.yaml as the file that records the approval
+    Then it says that pnpm records the approval in pnpm-workspace.yaml or package.json
     When apply runs
-    Then pnpm-workspace.yaml holds the approval in the shape of the project's formatter
+    Then its summary lists pnpm-workspace.yaml as updated
+    And pnpm-workspace.yaml holds the approval in the shape of the project's formatter
     And "vp check" passes
 
   Scenario: An existing project is told before it applies

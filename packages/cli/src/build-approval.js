@@ -15,7 +15,7 @@ import { isPlainObject } from "./utils/guards.js";
 
 /** The first pnpm whose `pnpm add` takes `--allow-build`, as pnpm's changelog and vp add state. */
 const ALLOW_BUILD_VERSIONS = ">=10.4.0";
-const PNPM_WORKSPACE_FILE = "pnpm-workspace.yaml";
+export const PNPM_WORKSPACE_FILE = "pnpm-workspace.yaml";
 
 /**
  * The files that tell Vite+ 1.12.0 which package manager to use when neither package.json nor the
@@ -160,10 +160,6 @@ function takesAllowBuild(version) {
  * @param {{ workspace: Record<string, unknown>, manifest: Record<string, unknown>, pnpm10: boolean }} settings
  */
 function isDecided(dependency, { workspace, manifest, pnpm10 }) {
-  /** @param {unknown} key */
-  const names = (key) =>
-    typeof key === "string" && (key === dependency || key.startsWith(`${dependency}@`));
-
   return (pnpm10 ? [workspace, manifest] : [workspace]).some(
     ({
       allowBuilds,
@@ -173,23 +169,36 @@ function isDecided(dependency, { workspace, manifest, pnpm10 }) {
       onlyBuiltDependencies,
     }) =>
       dangerouslyAllowAllBuilds === true ||
-      // pnpm 11 writes a text, not a decision, for a package it blocked.
-      Object.entries(isPlainObject(allowBuilds) ? allowBuilds : {}).some(
-        ([key, decision]) => typeof decision === "boolean" && names(key),
-      ) ||
+      // pnpm 11 writes a text, not a decision, for a package it blocked. An entry for one version
+      // does not count: pnpm keeps it beside the approval, and without the approval the install
+      // fails for every other version.
+      (isPlainObject(allowBuilds) && typeof allowBuilds[dependency] === "boolean") ||
       (pnpm10 &&
         (neverBuiltDependencies !== undefined ||
-          [ignoredBuiltDependencies, onlyBuiltDependencies].flat().some(names))),
+          [ignoredBuiltDependencies, onlyBuiltDependencies].flat().includes(dependency))),
   );
 }
 
-/** @param {string} directory The folder whose settings pnpm reads for `directory`. */
-function pnpmSettingsRoot(directory) {
-  return (
-    [...directoryAndAncestors(directory)].find((path) =>
-      existsSync(join(path, PNPM_WORKSPACE_FILE)),
-    ) ?? directory
-  );
+/** @param {string} directory The nearest folder above it with a pnpm-workspace.yaml, if any. */
+export function nearestPnpmWorkspaceAbove(directory) {
+  return [...directoryAndAncestors(directory)]
+    .slice(1)
+    .find((path) => existsSync(join(path, PNPM_WORKSPACE_FILE)));
+}
+
+/**
+ * The folder whose settings pnpm reads for `directory`. pnpm 10 takes the nearest pnpm-workspace.yaml
+ * above it, and pnpm 11 takes that one only when it lists `directory` as a member.
+ *
+ * @param {string} directory
+ * @param {boolean} pnpm10
+ */
+async function pnpmSettingsRoot(directory, pnpm10) {
+  if (existsSync(join(directory, PNPM_WORKSPACE_FILE))) return directory;
+  const above = nearestPnpmWorkspaceAbove(directory);
+  if (above === undefined) return directory;
+  const patterns = memberPatternsIn((await readPnpmWorkspace(above)).packages) ?? [];
+  return pnpm10 || listsMember(patterns, relative(above, directory)) ? above : directory;
 }
 
 /** @param {string | undefined} version Nobody knows it when it is undefined, and then it counts as current. */
@@ -202,22 +211,8 @@ function isPnpm10(version) {
 }
 
 /**
- * The file in which pnpm records an approval that the install command gives: pnpm-workspace.yaml, or
- * for pnpm 10 a package.json that already has a `pnpm` field.
- *
- * @param {string} directory
- * @param {string | undefined} version
- * @returns {Promise<{ directory: string, file: string }>}
- */
-export async function approvalRecordFile(directory, version) {
-  const root = pnpmSettingsRoot(directory);
-  const inManifest = isPnpm10(version) && isPlainObject((await readManifest(root)).pnpm);
-  return { directory: root, file: inManifest ? "package.json" : PNPM_WORKSPACE_FILE };
-}
-
-/**
  * The packages the install command approves with `--allow-build`, from those the catalog says need
- * their install script, and the file in which pnpm records the approval.
+ * their install script.
  *
  * @param {object} input
  * @param {string[]} input.packages
@@ -227,7 +222,7 @@ export async function approvalRecordFile(directory, version) {
  * @param {() => Promise<string | undefined>} input.pnpmVersion The version of the pnpm that runs in
  *   the project, for a project whose install Vite+ does not run.
  * @param {NodeJS.ProcessEnv} [input.env]
- * @returns {Promise<{ packages: string[], record?: { directory: string, file: string } }>}
+ * @returns {Promise<string[]>}
  */
 export async function planBuildApprovals({
   packages,
@@ -237,23 +232,21 @@ export async function planBuildApprovals({
   pnpmVersion,
   env = process.env,
 }) {
-  if (packages.length === 0) return { packages: [] };
+  if (packages.length === 0) return [];
   const installer = vitePlus
     ? await vitePlusPackageManager(directory, env)
     : { name: packageManager, version: undefined };
-  if (installer.name !== "pnpm") return { packages: [] };
+  if (installer.name !== "pnpm") return [];
   const version = vitePlus ? installer.version : await pnpmVersion();
-  if (!takesAllowBuild(version)) return { packages: [] };
+  if (!takesAllowBuild(version)) return [];
 
-  const root = pnpmSettingsRoot(directory);
+  const pnpm10 = isPnpm10(version);
+  const root = await pnpmSettingsRoot(directory, pnpm10);
   const { pnpm } = await readManifest(root);
   const settings = {
     workspace: await readPnpmWorkspace(root),
     manifest: isPlainObject(pnpm) ? pnpm : {},
-    pnpm10: isPnpm10(version),
+    pnpm10,
   };
-  const approved = packages.filter((dependency) => !isDecided(dependency, settings));
-  return approved.length === 0
-    ? { packages: [] }
-    : { packages: approved, record: await approvalRecordFile(directory, version) };
+  return packages.filter((dependency) => !isDecided(dependency, settings));
 }
