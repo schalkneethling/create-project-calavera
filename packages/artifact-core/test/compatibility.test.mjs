@@ -6,11 +6,14 @@ import { fileURLToPath } from "node:url";
 
 import semver from "semver";
 
-const artifactPackagesRoot = fileURLToPath(new URL("../../artifacts/", import.meta.url));
-const cliManifestPath = fileURLToPath(new URL("../../cli/package.json", import.meta.url));
+import { nextReleaseVersion } from "../../cli/scripts/next-release-version.mjs";
 
-test("every artifact compatibility range admits the workspace create-project-calavera version", async () => {
-  const { version: cliVersion } = JSON.parse(await readFile(cliManifestPath, "utf8"));
+const artifactPackagesRoot = fileURLToPath(new URL("../../artifacts/", import.meta.url));
+
+// An artifact may require the release it ships in, which package.json names only once the version
+// pull request has run.
+test("every artifact compatibility range admits the next create-project-calavera release", async () => {
+  const cliVersion = await nextReleaseVersion();
   const entries = await readdir(artifactPackagesRoot, { withFileTypes: true });
   const artifactIds = entries.filter((entry) => entry.isDirectory()).map(({ name }) => name);
   assert.ok(artifactIds.length > 0);

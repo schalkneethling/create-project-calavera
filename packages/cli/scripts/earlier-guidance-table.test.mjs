@@ -6,17 +6,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { assembleReleasePlan } from "@changesets/assemble-release-plan";
-import { readConfig } from "@changesets/config";
-import { readPreState } from "@changesets/pre";
-import { readChangesets } from "@changesets/read";
-import { getPackages } from "@manypkg/get-packages";
 import semver from "semver";
 
 import packageJson from "../package.json" with { type: "json" };
+import { nextReleaseVersion } from "./next-release-version.mjs";
 import {
   EARLIER_TEMPLATES,
   findEarlierGuidance,
@@ -246,22 +241,6 @@ function unexpectedListedVersions(kindEpochs, { previous, version, next }) {
     .filter((release) => semver.gt(release, previous) && release !== version && release !== next);
 }
 
-/** The version the pending changesets give create-project-calavera, read offline as Changesets does. */
-async function nextVersion() {
-  const root = fileURLToPath(new URL("../../..", import.meta.url));
-  const packages = await getPackages(root);
-  const { config, errors } = await readConfig(root, packages);
-  assert.equal(errors, undefined, "the Changesets config reads without errors");
-  // No `since` reference, so Changesets reads the files in .changeset and never asks Git.
-  const plan = assembleReleasePlan(
-    await readChangesets(root),
-    packages,
-    config,
-    await readPreState(root),
-  );
-  return plan.releases.find(({ name }) => name === packageJson.name)?.newVersion ?? version;
-}
-
 /** The newest release in CHANGELOG.md older than package.json's version. */
 async function previousRelease() {
   const changelog = await readFile(new URL("../CHANGELOG.md", import.meta.url), "utf8");
@@ -280,7 +259,7 @@ test("Given the pending changesets, then the table names no unpublished version 
     semver.lt(previous, version),
     `the release before ${version} is older than ${version}, not ${previous}`,
   );
-  const next = await nextVersion();
+  const next = await nextReleaseVersion();
   for (const [file, kindEpochs] of [
     ["CALAVERA.md", epochs.guidance],
     ["AGENTS.md", epochs.section],
