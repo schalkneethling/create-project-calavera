@@ -6,7 +6,9 @@ import { integrationCatalog } from "../../../packages/cli/src/catalog.js";
 import { aiArtifactCatalog } from "../../../packages/cli/src/ai/catalog.js";
 import {
   aiArtifactsResponse,
+  composeRecipeResponse,
   describeIntegrationResponse,
+  explainRecipeResponse,
   listAiArtifactOptions,
   listIntegrationsResponse,
   profileCatalog,
@@ -18,6 +20,7 @@ import {
   assertRecipeIntegrationsSupported,
   assertRecipeProfileSupported,
   CLI_VERSION_PATTERN,
+  explanationResponseForCli,
   filterArtifactsForCli,
   filterIntegrationsForCli,
   filterProfilesForCli,
@@ -126,6 +129,7 @@ test("bombadil offers a recorded serve command only from CLI 8.2.0", () => {
     integrationResponseForCli(listIntegrationsResponse(), cliVersion).integrations.find(
       ({ id }) => id === "bombadil",
     );
+  const { recipe } = composeRecipeResponse({ profile: "minimal", tools: ["bombadil"] });
 
   for (const [cliVersion, note, otherNote] of [
     ["8.1.0", needsVitePlus, orServeCommand],
@@ -135,6 +139,12 @@ test("bombadil offers a recorded serve command only from CLI 8.2.0", () => {
     assert.equal(notes[0], note, cliVersion);
     assert.ok(description.endsWith(` ${notes.join(" ")}`), description);
     assert.equal(description.includes(otherNote), false, description);
+    const [{ reason }] = explanationResponseForCli(
+      explainRecipeResponse(recipe),
+      cliVersion,
+    ).integrations;
+    assert.ok(reason.endsWith(` ${notes.join(" ")}`), reason);
+    assert.equal(reason.includes(otherNote), false, reason);
   }
 });
 

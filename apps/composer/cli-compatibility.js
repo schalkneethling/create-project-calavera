@@ -1,6 +1,7 @@
 import satisfies from "semver/functions/satisfies.js";
 import validRange from "semver/ranges/valid.js";
 
+import { integrationCatalog } from "../../packages/cli/src/catalog.js";
 import { describedIntegration } from "../../packages/cli/src/recipe.js";
 
 export const NPM_LATEST_CLI_URL = "https://registry.npmjs.org/create-project-calavera/latest";
@@ -121,6 +122,21 @@ export function filterIntegrationsForCli(integrations, cliVersion) {
       versionMeetsMinimum(cliVersion, minimumCliVersionForIntegration(integration)),
     )
     .map((integration) => withoutServeCommandBefore(integration, cliVersion));
+}
+
+/** `explain_recipe` ends each reason with the integration's notes, so an older CLI needs its own. */
+export function explanationResponseForCli(response, cliVersion) {
+  return {
+    ...response,
+    integrations: response.integrations.map((explained) => {
+      const entry = integrationCatalog.find(({ id }) => id === explained.id);
+      const earlier = withoutServeCommandBefore(entry, cliVersion);
+      if (earlier === entry) return explained;
+
+      const notes = describedIntegration(entry).notes.join(" ");
+      return { ...explained, reason: explained.reason.replace(notes, earlier.notes.join(" ")) };
+    }),
+  };
 }
 
 export function integrationResponseForCli(response, cliVersion) {
