@@ -1,6 +1,8 @@
 import satisfies from "semver/functions/satisfies.js";
 import validRange from "semver/ranges/valid.js";
 
+import { describedIntegration } from "../../packages/cli/src/recipe.js";
+
 export const NPM_LATEST_CLI_URL = "https://registry.npmjs.org/create-project-calavera/latest";
 export const SAFE_CLI_FALLBACK_VERSION = "2.2.0";
 export const CLI_VERSION_PATTERN =
@@ -98,10 +100,27 @@ function minimumCliVersionForIntegration(integration) {
   );
 }
 
+/**
+ * The integration as the CLI treats it when the CLI is older than the release that accepts a
+ * recorded serve command (ADR-0037): there, the integration needs a project that Vite+ manages.
+ */
+function withoutServeCommandBefore(integration, cliVersion) {
+  return integration.requiresVitePlusOrServeCommand &&
+    !integrationOptionsSupported(integration, cliVersion)
+    ? describedIntegration({
+        ...integration,
+        requiresVitePlus: true,
+        requiresVitePlusOrServeCommand: false,
+      })
+    : integration;
+}
+
 export function filterIntegrationsForCli(integrations, cliVersion) {
-  return integrations.filter((integration) =>
-    versionMeetsMinimum(cliVersion, minimumCliVersionForIntegration(integration)),
-  );
+  return integrations
+    .filter((integration) =>
+      versionMeetsMinimum(cliVersion, minimumCliVersionForIntegration(integration)),
+    )
+    .map((integration) => withoutServeCommandBefore(integration, cliVersion));
 }
 
 export function integrationResponseForCli(response, cliVersion) {

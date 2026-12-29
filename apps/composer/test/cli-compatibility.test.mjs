@@ -115,6 +115,29 @@ test("an options minimum CLI version is exact and not below the integration's mi
   }
 });
 
+// #1660, ADR-0037: CLI 8.1.0 stops on bombadil in every project without Vite+ and refuses the
+// options, so the Composer must not offer the serve command until 8.2.0 is published.
+test("bombadil offers a recorded serve command only from CLI 8.2.0", () => {
+  const needsVitePlus = "Needs a project that Vite+ manages.";
+  const orServeCommand =
+    "Needs a project that Vite+ manages, or the command that serves the app, recorded in integrationOptions.bombadil.serve.";
+  /** @param {string} cliVersion */
+  const offered = (cliVersion) =>
+    integrationResponseForCli(listIntegrationsResponse(), cliVersion).integrations.find(
+      ({ id }) => id === "bombadil",
+    );
+
+  for (const [cliVersion, note, otherNote] of [
+    ["8.1.0", needsVitePlus, orServeCommand],
+    ["8.2.0", orServeCommand, needsVitePlus],
+  ]) {
+    const { notes, description } = offered(cliVersion);
+    assert.equal(notes[0], note, cliVersion);
+    assert.ok(description.endsWith(` ${notes.join(" ")}`), description);
+    assert.equal(description.includes(otherNote), false, description);
+  }
+});
+
 test("v2.2 compatibility excludes post-v2.2 integrations until v2.3 is published", () => {
   const v220Ids = filterIntegrationsForCli(integrationCatalog, "2.2.0").map(({ id }) => id);
   const v230Ids = filterIntegrationsForCli(integrationCatalog, "2.3.0").map(({ id }) => id);
