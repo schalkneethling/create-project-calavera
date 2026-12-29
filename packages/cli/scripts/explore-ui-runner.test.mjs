@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -471,8 +472,7 @@ test("descendantProcesses lists grandchildren with their command lines, and isRu
  * The stand-in for the project's own tool. Each call records its argv, working directory, and
  * process ID as one JSON line in APP_STUB_LOG. `build` exits with APP_STUB_BUILD_EXIT. Any other
  * call serves on the port after `--port`: it prints APP_STUB_OUTPUT, exits with APP_STUB_EXIT when
- * that is set, and otherwise answers each request with APP_STUB_STATUS after APP_STUB_DELAY
- * milliseconds. With APP_STUB_SILENT it accepts connections and never answers. With
+ * that is set, and otherwise answers each request with APP_STUB_STATUS. With APP_STUB_SILENT it accepts connections and never answers. With
  * APP_STUB_LATE_EXIT it exits with that code once Bombadil has started. With APP_STUB_BACKGROUND
  * it leaves a process in the background and exits, as a server that detaches does.
  */
@@ -624,6 +624,7 @@ test("a recorded server that exits before it answers stops the run with code 1 a
   assert.equal(code, 1);
   assert.match(stderr, /app start --hostname 127\.0\.0\.1 --port \d+ exited with code 2/);
   assert.match(stderr, /error: unknown option '--no-such-flag'/);
+  assert.doesNotMatch(stderr, /foreground/);
   assert.deepEqual(await readLog(project.bombadilLog), []);
 });
 
@@ -675,6 +676,52 @@ test("an error status counts as an answer, because Bombadil reports it", async (
   assert.equal((await readLog(project.bombadilLog)).length, 1);
 });
 
+test("the readiness request goes to the server, not to a proxy from the environment", async () => {
+  await using project = await runnerProject({}, { serve: serveCommand });
+  let proxied = 0;
+  // As a proxy does for an address it cannot reach.
+  const proxy = createServer((_request, response) => {
+    proxied += 1;
+    response.writeHead(502).end();
+  });
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const { port } = /** @type {import("node:net").AddressInfo} */ (proxy.address());
+
+  try {
+    const { code, stderr } = await startRunner(project, [], {
+      NODE_USE_ENV_PROXY: "1",
+      HTTP_PROXY: `http://127.0.0.1:${port}`,
+      http_proxy: `http://127.0.0.1:${port}`,
+      NO_PROXY: "",
+      no_proxy: "",
+    }).done;
+
+    assert.equal(code, 0, stderr);
+    assert.equal(proxied, 0, "the proxy received the readiness request");
+    const [, ...requests] = await readLog(project.appLog);
+    assert.deepEqual(requests, [{ request: "/" }]);
+  } finally {
+    proxy.close();
+  }
+});
+
+test("a command that exited and left nothing behind receives no signal, because its number can be reused", async () => {
+  await using project = await runnerProject({}, { build: ["app", "build"], serve: serveCommand });
+  const signalLog = join(project.root, "signals.log");
+  // Records each signal the runner sends. Signal 0 only checks whether a process exists.
+  const preload = `data:text/javascript,${encodeURIComponent(`import { appendFileSync } from "node:fs"; const kill = process.kill; process.kill = (pid, signal) => { if (signal !== 0) appendFileSync(${JSON.stringify(signalLog)}, JSON.stringify({ pid, signal }) + "\\n"); return kill.call(process, pid, signal); };`)}`;
+
+  const { code, stderr } = await startRunner(project, [], {
+    NODE_OPTIONS: `--import=${preload}`,
+  }).done;
+
+  assert.equal(code, 0, stderr);
+  const [build, server] = await readLog(project.appLog);
+  assert.deepEqual(build.argv, ["build"]);
+  assert.deepEqual(await readLog(signalLog), [{ pid: -server.pid, signal: "SIGTERM" }]);
+  await assertServerStopped(project);
+});
+
 test("a serve command that exits and leaves a process in the background fails, and that process is stopped", async () => {
   await using project = await runnerProject({}, { serve: serveCommand });
 
@@ -682,6 +729,7 @@ test("a serve command that exits and leaves a process in the background fails, a
 
   assert.equal(code, 1);
   assert.match(stderr, /exited with code 0/);
+  assert.match(stderr, /The serve command must stay in the foreground/);
   const { background } = (await readLog(project.appLog)).find((entry) => entry.background);
   assert.equal(isRunning(background), false, "the background process is still running");
 });

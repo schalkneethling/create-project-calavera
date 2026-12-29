@@ -652,7 +652,9 @@ the commands in the recipe, because Calavera does not guess them from the framew
 - `serve` is required. It is a list of one command and its arguments, and starts a server that
   answers over HTTP on `127.0.0.1`. The runner replaces `{port}` with a free port, so two worktrees
   do not share a server. For a server that reads its port from the environment, use `env`, as in
-  `["env", "PORT={port}", "node", "server.js"]`.
+  `["env", "PORT={port}", "node", "server.js"]`. The command must stay in the foreground until the
+  runner stops it. The runner cannot stop a server that the command detaches, so that server keeps
+  running.
 - `build` is optional and has the same form. Leave it out when the server needs no build. `next build`
   also checks types, so a type error stops the exploration.
 - `path` is optional and defaults to `/`. Set it for an app served under a base path. It starts with
@@ -996,6 +998,12 @@ npm create project-calavera init -- --profile minimal --tool bombadil --tool fas
 npm create project-calavera apply -- --dry-run
 npm create project-calavera apply
 ```
+
+In a project that Vite+ does not manage, `bombadil` also needs the command that serves the app.
+After `init`, and before the dry run, add `integrationOptions.bombadil` with `serve` to the
+`calavera.config.json` that `init` wrote. See
+[Bombadil property-based UI testing](#bombadil-property-based-ui-testing) for an example. Without it,
+the dry run stops.
 
 Do the same each time you want to add something. The recipe needs to name only the
 new tools, because apply removed the earlier recipe and its records. What the

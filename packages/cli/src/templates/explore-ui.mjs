@@ -22,6 +22,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
+import { Agent, get } from "node:http";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -51,6 +52,10 @@ const PREVIEW_TIMEOUT_MILLIS = 30_000;
 
 /** How long the recorded serve command may take to answer a request before the run fails. */
 const SERVER_TIMEOUT_MILLIS = 60_000;
+
+/** The advice when the recorded serve command ends without an error. */
+const STAY_IN_FOREGROUND =
+  "The serve command must stay in the foreground until the runner stops it. If it started a server in the background, that server may still be running.";
 
 /** How much of the recorded server's latest output the runner keeps, to print when it fails. */
 const SERVER_OUTPUT_LENGTH = 64 * 1024;
@@ -195,6 +200,25 @@ function freePort() {
 }
 
 /**
+ * Resolves when `url` gives any response, without following a redirect. An agent of its own keeps
+ * the request away from a proxy: with NODE_USE_ENV_PROXY, fetch and the global agent send it to
+ * HTTP_PROXY, whose error response would look like the server's answer.
+ *
+ * @param {string} url
+ * @param {AbortSignal} signal
+ * @returns {Promise<void>}
+ */
+function requestOnce(url, signal) {
+  return new Promise((resolve, reject) => {
+    const request = get(url, { agent: new Agent(), signal }, (response) => {
+      response.destroy();
+      resolve();
+    });
+    request.on("error", reject);
+  });
+}
+
+/**
  * Requests `url` until it gets any response, an error status included, because Bombadil reports
  * that one. Rejects when none arrives within SERVER_TIMEOUT_MILLIS.
  *
@@ -206,12 +230,11 @@ async function waitForAnswer(url) {
   let lastError;
   while (!signal.aborted) {
     try {
-      const response = await fetch(url, { redirect: "manual", signal });
-      await response.body?.cancel();
+      await requestOnce(url, signal);
       return;
     } catch (error) {
-      // Until the server listens, the connection is refused. fetch keeps that reason in the cause.
-      if (!signal.aborted) lastError = error instanceof Error ? (error.cause ?? error) : error;
+      // Until the server listens, the connection is refused.
+      if (!signal.aborted) lastError = error;
       await delay(200);
     }
   }
@@ -246,7 +269,7 @@ function startRecordedServer({ serve, path }, port) {
       const report = () =>
         reject(
           new Error(
-            `${name} exited with ${code === null ? `signal ${signal}` : `code ${code}`}, so there is nothing to explore.\n${output}`,
+            `${name} exited with ${code === null ? `signal ${signal}` : `code ${code}`}, so there is nothing to explore.${code === 0 ? ` ${STAY_IN_FOREGROUND}` : ""}\n${output}`,
           ),
         );
       // The last output can arrive after the exit. A process the server left behind can hold the
@@ -377,8 +400,9 @@ async function stopAll(children) {
   }
   for (const [child, stopSignal] of children) {
     if (child.pid === undefined) continue;
-    // A command that has exited can leave processes in its group, such as a server it put in the
-    // background. They are no longer descendants, so the wait below follows the group instead.
+    // A command that has exited is still in the map only because it left processes in its group,
+    // such as a server it put in the background. They are no longer descendants, so the wait below
+    // follows the group instead.
     if ((child.exitCode !== null || child.signalCode !== null) && isRunning(-child.pid)) {
       processes.push({ pid: -child.pid, command: `the processes ${child.spawnfile} left behind` });
     }
@@ -411,6 +435,19 @@ async function main() {
 
   /** @type {Map<import("node:child_process").ChildProcess, NodeJS.Signals>} */
   const children = new Map();
+  /**
+   * Adds a child for stopAll. One that exits and leaves nothing in its process group is dropped at
+   * once, because the operating system can give its number to an unrelated group later.
+   *
+   * @param {import("node:child_process").ChildProcess} child
+   * @param {NodeJS.Signals} stopSignal
+   */
+  const track = (child, stopSignal) => {
+    children.set(child, stopSignal);
+    child.on("exit", () => {
+      if (child.pid !== undefined && !isRunning(-child.pid)) children.delete(child);
+    });
+  };
   /** @type {Promise<void> | undefined} */
   let stopping;
   const stop = () => (stopping ??= stopAll(children));
@@ -436,7 +473,7 @@ async function main() {
     if (buildCommand) {
       const [command, ...args] = buildCommand;
       const build = start(command, args);
-      children.set(build, "SIGTERM");
+      track(build, "SIGTERM");
       const buildCode = await exitCode(build);
       if (signalExitCode !== undefined) return signalExitCode;
       if (buildCode !== 0) {
@@ -458,7 +495,7 @@ async function main() {
       RECORDED_COMMANDS === null || port === undefined
         ? { ...startPreview(), failed: undefined }
         : startRecordedServer(RECORDED_COMMANDS, port);
-    children.set(served.server, "SIGTERM");
+    track(served.server, "SIGTERM");
     const url = await served.url;
     if (signalExitCode !== undefined) return signalExitCode;
 
@@ -480,7 +517,7 @@ async function main() {
       ...spec,
     ]);
     // WORKAROUND(@antithesishq/bombadil): on SIGTERM the binary exits and leaves Chrome running; on SIGINT it closes Chrome and prints the reproduce command | upstream: https://github.com/antithesishq/bombadil/issues/551 | remove-when: Bombadil closes Chrome on SIGTERM
-    children.set(bombadil, "SIGINT");
+    track(bombadil, "SIGINT");
     const explored = exitCode(bombadil);
     return await (served.failed ? Promise.race([explored, served.failed]) : explored);
   } catch (error) {

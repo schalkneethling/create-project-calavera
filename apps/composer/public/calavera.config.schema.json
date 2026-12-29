@@ -398,7 +398,7 @@
           "items": { "type": "string", "minLength": 1 }
         },
         "serve": {
-          "description": "The command that serves the app on 127.0.0.1, as a list of the command and its arguments, such as [\"next\", \"start\", \"--hostname\", \"127.0.0.1\", \"--port\", \"{port}\"]. test:explore replaces {port} with a free port and starts the command without a shell.",
+          "description": "The command that serves the app on 127.0.0.1, as a list of the command and its arguments, such as [\"next\", \"start\", \"--hostname\", \"127.0.0.1\", \"--port\", \"{port}\"]. test:explore replaces {port} with a free port and starts the command without a shell. The command must stay in the foreground while the server runs.",
           "type": "array",
           "minItems": 1,
           "items": { "type": "string", "minLength": 1 },
