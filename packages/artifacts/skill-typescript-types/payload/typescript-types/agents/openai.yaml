@@ -1,0 +1,4 @@
+interface:
+  display_name: "TypeScript Types"
+  short_description: "Precise types that make the compiler check the code"
+  default_prompt: "Use $typescript-types to give this TypeScript change precise types."

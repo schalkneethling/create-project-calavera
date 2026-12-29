@@ -16,12 +16,13 @@ const DEFAULT_COMPATIBILITY = ">=2.2.0";
 const ARTIFACT_TARGETS = Object.freeze(Object.keys(ARTIFACT_TARGET_LABELS));
 
 /**
- * The optional manifest members a definition can carry. The artifact schema allows them on skills
- * only; see `inputs` and `wiring` in `calavera-artifact.schema.json`.
+ * The optional manifest members a definition can carry. The artifact schema allows `inputs` and
+ * `wiring` on skills only; see `calavera-artifact.schema.json`. `requiresIntegrations` names the
+ * integrations a recipe must select along with the artifact (ADR-0036, Decision 6).
  *
  * @typedef {{ prompt: string, default?: "repository-default-branch", check: "branch-name" }} ArtifactInput
  * @typedef {{ viteHooks?: Partial<Record<"pre-commit" | "prepare-commit-msg" | "pre-push", string>>, claudeCode?: string }} ArtifactWiring
- * @typedef {{ inputs?: Record<string, ArtifactInput>, wiring?: ArtifactWiring }} ArtifactExtensions
+ * @typedef {{ inputs?: Record<string, ArtifactInput>, wiring?: ArtifactWiring, requiresIntegrations?: readonly string[] }} ArtifactExtensions
  */
 
 /** @type {readonly (readonly [string, string, string?, ArtifactExtensions?])[]} */
@@ -64,6 +65,12 @@ const definitions = Object.freeze([
   ],
   ["skill-refined-plan-mode", "Refined plan mode"],
   ["skill-release-with-confidence", "Release with confidence", ">=2.4.0-next.0"],
+  [
+    "skill-typescript-types",
+    "TypeScript types",
+    ">=8.0.0",
+    { requiresIntegrations: ["typescript-types-rules"] },
+  ],
   ["hook-auto-approve-safe-commands", "Auto-approve safe commands"],
   ["hook-block-dangerous-commands", "Block dangerous commands"],
   ["agent-technical-devils-advocate", "Technical devil's advocate"],
@@ -90,6 +97,9 @@ function createArtifact([id, displayName, calavera = DEFAULT_COMPATIBILITY, exte
     compatibility: { calavera },
     ...(extensions.inputs ? { inputs: extensions.inputs } : {}),
     ...(extensions.wiring ? { wiring: extensions.wiring } : {}),
+    ...(extensions.requiresIntegrations
+      ? { requiresIntegrations: extensions.requiresIntegrations }
+      : {}),
     packageName: `@schalkneethling/calavera-${id}`,
     legacyPath: `${type}s/${slug}${isAgent ? ".md" : ""}`,
     group: type === "skill" ? "Skills" : type === "hook" ? "Hooks" : "Agents",

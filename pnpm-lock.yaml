@@ -208,6 +208,8 @@ importers:
 
   packages/artifacts/skill-release-with-confidence: {}
 
+  packages/artifacts/skill-typescript-types: {}
+
   packages/baseline-core:
     dependencies:
       baseline-browser-mapping:
