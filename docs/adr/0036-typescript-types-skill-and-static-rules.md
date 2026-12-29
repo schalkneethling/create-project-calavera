@@ -90,7 +90,7 @@ When the recipe requests `quality`, that script runs `lint:types` under the cond
 
 ### 4. The rule files are the same in every project
 
-Calavera writes all nine rules, their `.tsx` copies, `sgconfig.yml`, and `oxlint.json` to `static-rules/`, as managed files. In a Vite+ project the script selects three rules with `--filter`. When a project adopts Vite+ later, the next apply changes one script, and no file has to be removed. The rule tests and the generator stay in the source repository. `sgconfig.yml` is therefore written without its `testConfigs`, and without the comment that names the generator.
+Calavera writes all nine rules, their `.tsx` copies, `sgconfig.yml`, and `oxlint.json` to `static-rules/`, as managed files. In a Vite+ project the script selects three rules with `--filter`. When a managed project adopts Vite+ later, the next apply changes one script, and no file has to be removed. In a project that Calavera does not manage, no record shows that Calavera wrote the script, so apply keeps it and names it (ADR-0025). All nine ast-grep rules then keep running until the person adds `--vite-plus` to the script or applies with `--force`. The rule tests and the generator stay in the source repository. `sgconfig.yml` is therefore written without its `testConfigs`, and without the comment that names the generator.
 
 ### 5. Calavera owns a pinned copy
 
@@ -108,7 +108,7 @@ In a project that Calavera manages, `doctor` already reports a managed file that
 
 `artifacts install` installs no integrations, so it does not reject such a recipe. It installs the skill, and reports that the rules are missing and how to add them. The rules without the skill are accepted, because the check is useful by itself.
 
-The payload is the source `SKILL.md`, unchanged. Its self-check already tells an agent to run the project's static rules and to give a reason for a suppression. The script is in `package.json`, and the first lines of `sgconfig.yml` name it for an agent that looks for the configuration. The Calavera skill names it too, where that skill is installed. An agent that runs `ast-grep scan` directly gets all nine rules, which is stricter and hides nothing. The package says that the results were measured with Claude Code only.
+The payload is the source `SKILL.md`, unchanged. Its self-check already tells an agent to run the project's static rules and to give a reason for a suppression. The script is in `package.json`, and the first lines of `sgconfig.yml` name it for an agent that looks for the configuration. The Calavera skill names it too, where that skill is installed. An agent that runs `ast-grep scan --config static-rules/sgconfig.yml` directly gets all nine rules, which is stricter and hides nothing. The package says that the results were measured with Claude Code only.
 
 ### 7. The install command approves the build where pnpm asks for it
 
