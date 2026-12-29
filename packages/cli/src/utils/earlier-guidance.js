@@ -12,15 +12,15 @@ import semver from "semver";
 // The full texts are the fixtures in packages/cli/fixtures/agent-guidance, and
 // earlier-guidance-table.test.mjs checks that these digests and those texts agree. They were
 // recovered by running each release tag's own `agentBootstrap` in an empty project, once for each
-// package manager. To recognize a release this table does not list yet, add its version to the
-// matching `releases` list, or, when the template text changed, add the new text to the fixtures
-// and its digest here; that test fails until both agree. It also fails when no template lists the
-// version in package.json, so the Version Packages pull request cannot pass until the table lists
-// the release it publishes. Make that change on main: Changesets regenerates the Version Packages
-// branch, so a commit there is lost. A new template text lists the release that will publish it:
-// the version the pending changesets produce, which the same test computes with Changesets, and
-// it fails when a template lists any other unpublished version (#1219). When a later changeset
-// changes that version, rename the listed one to match.
+// package manager. `pnpm release:version`, which builds the Version Packages branch, adds the
+// version it releases to the last template of each kind, unless a template lists it already
+// (#1405). When a template text changes, add the new text to the fixtures and its digest here; the
+// test fails until both agree. It also fails when no template lists the version in package.json. A
+// new template text lists the release that will publish it: the version the pending changesets
+// produce, which the same test computes with Changesets, and it fails when a template lists any
+// other unpublished version (#1219). When a later changeset changes that version, rename the
+// listed one to match, on main: Changesets regenerates the Version Packages branch, so a commit
+// there is lost.
 //
 // The text a release wrote is the text compared, except that a Windows line ending (`\r\n`) counts
 // as the Unix one (`\n`), and the version `.agents/calavera/mcp.md` pins in its launch command is
