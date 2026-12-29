@@ -186,34 +186,37 @@ function incompleteMessage(result, run, config) {
  * and `detail`, which does not, for a report that prints the note under the artifact's line. The
  * remedies keep the person's file and do not offer `--force`, which would replace it
  * (ADR-0031). A match with the cached package is still a note, because `apply` resolves
- * the current version online, and the dry run runs `apply`'s own check without writing.
+ * the current version online, and the dry run runs `apply`'s own check without writing. While the
+ * mode is unknown that dry run stops too, so the note does not name it.
  *
  * @param {string} id
  * @param {import("./phase-unrecorded-files.js").UnrecordedFile} file
- * @param {{ recipe: unknown, config: string }} options
+ * @param {{ recipe: unknown, config: string, isModeUnknown: boolean }} options
  * @returns {{ message: string, detail: string }}
  */
 export function unrecordedFileNote(
   id,
   { path, comparedVersion, matches, notCompared },
-  { recipe, config },
+  { recipe, config, isModeUnknown },
 ) {
   const dryRun = calaveraCommand(recipe, config, ["apply"], ["--dry-run"]);
   /** @param {string | undefined} name */
   const words = (name) => {
     const artifact = name ? `the ${name} package` : "the package";
     const keep = `To keep your file, rename or move it, deselect ${name ?? "the artifact"}, or move its contents into a file of your own.`;
-    const check = `Run ${dryRun} to see whether apply accepts it, without writing to the project.`;
+    const check = isModeUnknown
+      ? ""
+      : ` Run ${dryRun} to see whether apply accepts it, without writing to the project.`;
     if (comparedVersion === null) {
-      return `${path} already exists without a state record, and apply stops on it unless it matches ${artifact}. Calavera could not compare it offline, because ${notCompared}. ${keep} ${check}`;
+      return `${path} already exists without a state record, and apply stops on it unless it matches ${artifact}. Calavera could not compare it offline, because ${notCompared}. ${keep}${check}`;
     }
     if (matches === null) {
-      return `${path} already exists without a state record, and Calavera could not compare it with version ${comparedVersion} of ${artifact} in the artifact cache, because ${notCompared}. apply stops on it too, so make it a readable file, or ${keep.charAt(0).toLowerCase()}${keep.slice(1)} ${check}`;
+      return `${path} already exists without a state record, and Calavera could not compare it with version ${comparedVersion} of ${artifact} in the artifact cache, because ${notCompared}. apply stops on it too, so make it a readable file, or ${keep.charAt(0).toLowerCase()}${keep.slice(1)}${check}`;
     }
     if (matches) {
-      return `${path} already exists without a state record and matches version ${comparedVersion} of ${artifact} in the artifact cache. apply resolves the current version online and accepts the file only if that version matches too. ${check}`;
+      return `${path} already exists without a state record and matches version ${comparedVersion} of ${artifact} in the artifact cache. apply resolves the current version online and accepts the file only if that version matches too.${check}`;
     }
-    return `${path} already exists without a state record and differs from version ${comparedVersion} of ${artifact} in the artifact cache, so apply stops on it unless the version it resolves online matches the file. ${keep} ${check}`;
+    return `${path} already exists without a state record and differs from version ${comparedVersion} of ${artifact} in the artifact cache, so apply stops on it unless the version it resolves online matches the file. ${keep}${check}`;
   };
   return { message: words(id), detail: words(undefined) };
 }
@@ -224,12 +227,11 @@ export function unrecordedFileNote(
  *
  * @param {string} id
  * @param {import("./phase-unrecorded-files.js").UnrecordedFile[]} files
- * @param {unknown} recipe
- * @param {string} config
+ * @param {{ recipe: unknown, config: string, isModeUnknown: boolean }} options
  */
-export function unrecordedFileEntries(id, files, recipe, config) {
+export function unrecordedFileEntries(id, files, options) {
   return files.map((file) => ({
     ...file,
-    reason: unrecordedFileNote(id, file, { recipe, config }).detail,
+    reason: unrecordedFileNote(id, file, options).detail,
   }));
 }

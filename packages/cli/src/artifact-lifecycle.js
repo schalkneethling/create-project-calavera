@@ -1531,9 +1531,10 @@ async function artifactStatus(
   // them only there (ADR-0035, Decision 4). While the mode is unknown apply stops too, so it names no
   // command, and the phase line says what settles the mode.
   const namesWriters = phase.mode?.mode === "managed";
+  const isModeUnknown = phase.mode?.mode === "unknown";
   const install = namesWriters
     ? command(["install"])
-    : phase.mode?.mode === "unknown"
+    : isModeUnknown
       ? null
       : calaveraCommand(recipe, options.config, ["apply"], ["--dry-run"]);
   const state = await readState();
@@ -1710,7 +1711,11 @@ async function artifactStatus(
         selected: true,
         updateCheckFailure,
         condition,
-        unrecordedFiles: unrecordedFileEntries(id, unrecordedFiles, recipe, options.config),
+        unrecordedFiles: unrecordedFileEntries(id, unrecordedFiles, {
+          recipe,
+          config: options.config,
+          isModeUnknown,
+        }),
       });
     }
     // `--all` moves every selected artifact to the one channel `--tag` names, so it is offered only

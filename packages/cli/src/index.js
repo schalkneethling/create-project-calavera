@@ -8452,7 +8452,11 @@ export async function doctor(options, services = {}) {
       id,
       selected,
       condition,
-      unrecordedFiles: unrecordedFileEntries(id, unrecordedFiles, recipe, options.config),
+      unrecordedFiles: unrecordedFileEntries(id, unrecordedFiles, {
+        recipe,
+        config: options.config,
+        isModeUnknown: phase.mode?.mode === "unknown",
+      }),
     })),
     managedFiles: phase.managedFiles.map(({ path, integration, condition }) => ({
       path,
