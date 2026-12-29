@@ -211,11 +211,11 @@ importers:
   packages/baseline-core:
     dependencies:
       baseline-browser-mapping:
-        specifier: 2.11.41
-        version: 2.11.41
+        specifier: 2.11.46
+        version: 2.11.46
       web-features:
-        specifier: 3.48.0
-        version: 3.48.0
+        specifier: 3.51.0
+        version: 3.51.0
 
   packages/cli:
     dependencies:
@@ -1892,13 +1892,13 @@ packages:
     resolution: {integrity: sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA==}
     engines: {node: 18 || 20 || >=22}
 
-  baseline-browser-mapping@2.11.39:
-    resolution: {integrity: sha512-Q9buOYhr2ggrEZpImICecZTJHCCd8yXkRUokFlUEQ8uiD6oP82F4W4jWnhOHZYV+wlvrC51V7Wy0ULyWjil5Wg==}
+  baseline-browser-mapping@2.11.41:
+    resolution: {integrity: sha512-yjL/sZCpbpL0ocwmrUe1YFUelyMcifcByF4UYCBDyubFXQRs3lUjo9VoPKdjoFFhmzLAAGNJb1GBBCQJ6B4eyg==}
     engines: {node: '>=6.0.0'}
     hasBin: true
 
-  baseline-browser-mapping@2.11.41:
-    resolution: {integrity: sha512-yjL/sZCpbpL0ocwmrUe1YFUelyMcifcByF4UYCBDyubFXQRs3lUjo9VoPKdjoFFhmzLAAGNJb1GBBCQJ6B4eyg==}
+  baseline-browser-mapping@2.11.46:
+    resolution: {integrity: sha512-Jk24mGVzPSBapc3c6BQYCfVl0utM/TSF2m45rv7N751py9N6Xyfu+gDyAXEUxxREstjLmpCgHq4ucYuQaP9BQQ==}
     engines: {node: '>=6.0.0'}
     hasBin: true
 
@@ -3481,8 +3481,8 @@ packages:
   weapon-regex@2.0.6:
     resolution: {integrity: sha512-iJC2vqYp+bh3r4X6zjuP0h65XqXjgUX3nJgmhj0PQMrdhAbUwCfN76CSTEEQqV3G7468kjOJ69PmytTG8l/8Gg==}
 
-  web-features@3.48.0:
-    resolution: {integrity: sha512-DGylVu/cuMJuumL5O4q7dwzid9aV8Hhtth/JXuc7WU5jZAwPpBRnhcypfIqNzwDgsoCNaTkrLdmT89eveubOUQ==}
+  web-features@3.51.0:
+    resolution: {integrity: sha512-cQ5ukSa2VlHO8aUog12K4oEJhAZwDLSI8yyD+7ig/f6wDDmf8MzbJbpjTga0O22LGuWJ1/EkMkH5Q+8bTdlfrg==}
 
   which-command@0.1.0:
     resolution: {integrity: sha512-XZyoF5/5hZtXitIwzrU4NKK+Wtbb9aB9CezUEw2Q0wlYK8NUYQxC1rRXgNueYLtBAJwXIb+/tFVk4dozciNJMA==}
@@ -4892,9 +4892,9 @@ snapshots:
 
   balanced-match@4.0.4: {}
 
-  baseline-browser-mapping@2.11.39: {}
-
   baseline-browser-mapping@2.11.41: {}
+
+  baseline-browser-mapping@2.11.46: {}
 
   body-parser@2.4.0(supports-color@10.2.2):
     dependencies:
@@ -4920,7 +4920,7 @@ snapshots:
 
   browserslist@4.29.5:
     dependencies:
-      baseline-browser-mapping: 2.11.39
+      baseline-browser-mapping: 2.11.41
       caniuse-lite: 1.0.30001820
       electron-to-chromium: 1.5.468
       node-releases: 2.0.61
@@ -6550,7 +6550,7 @@ snapshots:
 
   weapon-regex@2.0.6: {}
 
-  web-features@3.48.0: {}
+  web-features@3.51.0: {}
 
   which-command@0.1.0: {}
 
