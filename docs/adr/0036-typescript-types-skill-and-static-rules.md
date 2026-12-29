@@ -112,7 +112,7 @@ The payload is the source `SKILL.md`, unchanged. Its self-check already tells an
 
 ### 7. The install command approves the build where pnpm asks for it
 
-The catalog entry declares that the install script of `@ast-grep/cli` may run. Where pnpm installs the dependency, directly or through `vp add`, the command carries `--allow-build=@ast-grep/cli`. It does not when pnpm is too old to know the flag, because that pnpm runs install scripts without asking. It also does not when the project has already recorded a decision for the package, because that decision stands. The dry run prints that command, so the approval is part of what a person approves, and pnpm records it. Running the script adds little risk, because the script belongs to the same package whose program the project runs anyway.
+The catalog entry declares that the install script of `@ast-grep/cli` may run. Where pnpm installs the dependency, directly or through `vp add`, the command carries `--allow-build=@ast-grep/cli`. It does not when pnpm is too old to know the flag, because that pnpm runs install scripts without asking. It also does not when the project has already recorded a decision for the package or for one of its versions, because that decision stands. The same holds when the project lists `neverBuiltDependencies`, because pnpm 10 refuses to combine that list with an approval. The dry run prints that command, so the approval is part of what a person approves, and pnpm records it in `pnpm-workspace.yaml`. pnpm 11 writes the entry in single quotes, which `vp check` rejects. Calavera therefore formats that file after the install when it was absent, or already in the formatter's shape, before it. Running the script adds little risk, because the script belongs to the same package whose program the project runs anyway.
 
 Recording a refusal was not chosen. It would also make the install pass, but Calavera would have to edit `pnpm-workspace.yaml` itself, and every run would print a warning.
 
@@ -128,6 +128,7 @@ The integration is `optional`.
 
 - **In a Vite+ project, a rule that the linter owns can be silenced without a reason.** `suppression-needs-reason` reads only `ast-grep-ignore` comments. Extending it to `oxlint-disable` and `eslint-disable` comments belongs in the source repository, and a new pin brings it here.
 - **The split was not measured with an agent.** The published results come from all nine ast-grep rules with their own messages. An agent in a Vite+ project reads the linter's messages for six of them.
+- **Only TypeScript files are checked.** ast-grep does not read `.vue`, `.svelte`, or `.astro` files. The linter does, and the script leaves them out, so that both kinds of project check the same files.
 - **`switch-default-hides-new-cases` is a warning,** so it is printed and does not fail the script.
 
 ## Consequences
