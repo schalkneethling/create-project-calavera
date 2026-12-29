@@ -6,7 +6,7 @@
   "displayName": "TypeScript types",
   "payload": "payload/typescript-types",
   "compatibility": {
-    "calavera": ">=8.0.0"
+    "calavera": ">=8.1.0-next.0"
   },
   "requiresIntegrations": ["typescript-types-rules"]
 }

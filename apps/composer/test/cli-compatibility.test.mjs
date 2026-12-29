@@ -224,6 +224,16 @@ test("release-with-confidence remains hidden until CLI 2.4.0 is published", () =
   assert.equal(v240Ids.includes("skill-release-with-confidence"), true);
 });
 
+// ADR-0036, Decision 6: CLI 8.0.0 does not know that the skill requires its rules, so it would
+// accept a recipe without them.
+test("typescript-types remains hidden until CLI 8.1.0 is published", () => {
+  const v800Ids = filterArtifactsForCli(aiArtifactCatalog, "8.0.0").map(({ id }) => id);
+  const v810Ids = filterArtifactsForCli(aiArtifactCatalog, "8.1.0").map(({ id }) => id);
+
+  assert.equal(v800Ids.includes("skill-typescript-types"), false);
+  assert.equal(v810Ids.includes("skill-typescript-types"), true);
+});
+
 // ADR-0026, Decision 8: the note about the bootstrap's rule describes CLI behavior that starts at
 // bootstrapRule.minimumCliVersion, so an older published CLI gets the row without it.
 test("filterArtifactsForCli keeps the bootstrap rule notes only for a CLI that follows the rule", () => {

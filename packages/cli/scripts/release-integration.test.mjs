@@ -11,7 +11,10 @@ import { fileURLToPath } from "node:url";
 import { promisify, stripVTControlCharacters } from "node:util";
 
 import { artifactForId } from "@schalkneethling/calavera-artifact-core";
-import { hashArtifactPayload } from "@schalkneethling/calavera-artifact-core/registry";
+import {
+  extractArtifactPackage,
+  hashArtifactPayload,
+} from "@schalkneethling/calavera-artifact-core/registry";
 import { resolveArtifactPackage as resolvePackedArtifact } from "../fixtures/packed-registry/registry.mjs";
 import cliPackageJson from "../package.json" with { type: "json" };
 
@@ -22,6 +25,7 @@ import {
 import { aiArtifactOutputPaths } from "../src/ai/artifacts.js";
 import { packageCopyHash } from "../src/package-copies.js";
 import { releaseFixturePath, writeVitePlusFormatter } from "./vite-plus-fixtures.mjs";
+import { nextReleaseVersion } from "./next-release-version.mjs";
 import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { callMcpTool } from "../src/mcp.js";
 import { aiArtifactRecipeItems, buildRecipe, validateRecipe } from "../src/recipe.js";
@@ -45,6 +49,10 @@ const packedRegistryPreload = fileURLToPath(
 // This repository's Oxlint and its type-aware linter, which stand in for `vp lint` (#1413).
 const oxlintBin = fileURLToPath(new URL("../bin/oxlint", import.meta.resolve("oxlint")));
 const tsgolintBin = fileURLToPath(import.meta.resolve("oxlint-tsgolint/bin/tsgolint.js"));
+
+// An artifact may require the release these packages ship in, which package.json names only once
+// the version pull request has run, so the in-process installs check compatibility against it.
+const releaseVersion = await nextReleaseVersion();
 
 /** @type {string} */
 let workRoot;
@@ -182,7 +190,11 @@ async function installInFixture(name, ids) {
     await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
     await runArtifactCommand(
       { config: "calavera.config.json", dryRun: false, artifactAction: "install" },
-      { resolve: resolvePackedArtifact },
+      {
+        resolve: resolvePackedArtifact,
+        extract: (resolution, destination) =>
+          extractArtifactPackage(resolution, destination, releaseVersion),
+      },
     );
 
     await assertInstalledFromPack(ids);
@@ -220,7 +232,7 @@ after(async () => {
   if (workRoot) await rm(workRoot, { recursive: true, force: true });
 });
 
-test(`every workspace artifact installs from its packed tarball with CLI ${cliPackageJson.version}`, async (t) => {
+test(`every workspace artifact installs from its packed tarball with CLI ${releaseVersion}`, async (t) => {
   assert.ok(packedArtifacts.size > 0, "no workspace artifacts were packed");
   for (const id of packedArtifacts.keys()) {
     await t.test(id, () => installInFixture(id, [id]));

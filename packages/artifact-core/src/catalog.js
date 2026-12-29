@@ -68,7 +68,7 @@ const definitions = Object.freeze([
   [
     "skill-typescript-types",
     "TypeScript types",
-    ">=8.0.0",
+    ">=8.1.0-next.0",
     { requiresIntegrations: ["typescript-types-rules"] },
   ],
   ["hook-auto-approve-safe-commands", "Auto-approve safe commands"],

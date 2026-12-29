@@ -214,14 +214,28 @@ test("artifacts install names apply when the recipe selects rules that are not a
   });
 });
 
-test("artifacts install says nothing when the project has the rules", async () => {
+test("artifacts install says nothing when the project and the recipe have the rules", async () => {
+  await inManagedProject(async () => {
+    await recordIntegrations([RULES]);
+    await writeRecipe(recipeWith([RULES]));
+
+    const result = await install();
+
+    assert.deepEqual(result.warnings, []);
+  });
+});
+
+// The next apply refuses this recipe, so the rules being installed is not enough to stay silent.
+test("artifacts install says that the recipe must select rules the project already has", async () => {
   await inManagedProject(async () => {
     await recordIntegrations([RULES]);
     await writeRecipe(recipeWith([]));
 
     const result = await install();
 
-    assert.deepEqual(result.warnings, []);
+    assert.deepEqual(result.warnings, [
+      `${SKILL} needs the ${RULES} integration, which this project has and the recipe does not select, so apply refuses the recipe. To add it to the recipe, run: npm create project-calavera apply -- --tool ${RULES}`,
+    ]);
   });
 });
 

@@ -47,5 +47,14 @@ Feature: A recipe cannot select the typescript-types skill without the rules tha
 
   Scenario: The project has the rules
     Given a managed project where apply added "typescript-types-rules"
-    When "artifacts install" runs
+    When "artifacts install" runs for a recipe that selects both
     Then it says nothing about the rules
+
+  Scenario: The project has the rules, and the recipe does not select them
+    Given a managed project where apply added "typescript-types-rules"
+    When "artifacts install" runs for a recipe that selects only the skill
+    Then the output says that the recipe must select the rules
+
+  Scenario: A published CLI that does not know the requirement
+    Given the published CLI 8.0.0
+    Then it cannot install "skill-typescript-types", and the Composer hides the skill

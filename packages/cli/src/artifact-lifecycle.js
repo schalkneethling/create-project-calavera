@@ -2321,8 +2321,9 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
 
 /**
  * ADR-0036, Decision 6: `artifacts install` and `artifacts update` install an artifact whose
- * required integration the project does not have, and say how to add it. The project has an
- * integration once apply records it in the state.
+ * required integration is missing, and say how to add it. It is missing until apply has added it to
+ * the project, which the state records, and until the recipe selects it, because apply refuses the
+ * recipe without it.
  *
  * @param {any} recipe
  * @param {string} config
@@ -2330,15 +2331,24 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
  * @param {string[]} applied The integrations the state records.
  */
 function requiredIntegrationWarnings(recipe, config, artifactIds, applied) {
-  return missingRequiredIntegrations(applied, artifactIds).map(({ artifactId, integrationId }) => {
-    const selected = resolveRecipeIntegrations(recipe).some(({ id }) => id === integrationId);
+  const ids = (/** @type {string[]} */ integrations) =>
+    new Set(resolveRecipeIntegrations({ integrations }).map(({ id }) => id));
+  const inProject = ids(applied);
+  const inRecipe = ids(recipe.integrations);
+
+  return missingRequiredIntegrations([], artifactIds).flatMap(({ artifactId, integrationId }) => {
+    const selected = inRecipe.has(integrationId);
+    if (selected && inProject.has(integrationId)) return [];
     const command = calaveraCommand(
       recipe,
       config,
       ["apply"],
       selected ? [] : ["--tool", integrationId],
     );
-    return `${artifactId} needs the ${integrationId} integration, which this project does not have yet. To add it, run: ${command}`;
+    const problem = inProject.has(integrationId)
+      ? "which this project has and the recipe does not select, so apply refuses the recipe. To add it to the recipe"
+      : "which this project does not have yet. To add it";
+    return [`${artifactId} needs the ${integrationId} integration, ${problem}, run: ${command}`];
   });
 }
 
