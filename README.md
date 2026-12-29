@@ -339,8 +339,8 @@ Calavera includes curated integration packs grouped by outcome:
 - Environment variable schema and validation with [Varlock](https://varlock.dev)
 - GitHub repository governance, security settings, and drift checks
 - Mutation testing with [Stryker](https://stryker-mutator.io), for projects that Vite+ manages
-- Property-based UI testing with [Bombadil](https://github.com/antithesishq/bombadil), for apps that
-  Vite+ manages (experimental)
+- Property-based UI testing with [Bombadil](https://github.com/antithesishq/bombadil), with or without
+  Vite+ (experimental)
 - Property-based testing with [fast-check](https://fast-check.dev), for projects that Vite+ manages
 - TypeScript type rules that check what the `typescript-types` skill teaches, with or without Vite+
 
@@ -624,22 +624,63 @@ The experimental `bombadil` integration sets up [Bombadil](https://github.com/an
 which explores a running app in Chrome with random clicks, typing, scrolling, and navigation, and
 reports any state that breaks a property. Without a specification of your own, Bombadil checks its
 four default properties: no uncaught exceptions, no unhandled promise rejections, no console errors,
-and no HTTP 4xx or 5xx responses. Apply installs `@antithesishq/bombadil` with `vp add -D`, writes
-the managed runner `scripts/explore-ui.mjs`, and adds a `test:explore` script that runs it. Run it
-with `vp run test:explore`, and pass a time limit with `--time-limit`, such as
-`vp run test:explore --time-limit 5m`. The time limit is a whole number with `s`, `m`, `h`, or `d`,
-and defaults to `2m`.
+and no HTTP 4xx or 5xx responses. Apply installs `@antithesishq/bombadil`, with `vp add -D` in a
+project that Vite+ manages and with the project's package manager elsewhere, writes the managed
+runner `scripts/explore-ui.mjs`, and adds a `test:explore` script that runs it. Run it with
+`vp run test:explore`, and pass a time limit with `--time-limit`, such as
+`vp run test:explore --time-limit 5m`. Without Vite+, run the script with your package manager, such
+as `npm run test:explore -- --time-limit 5m`. The time limit is a whole number with `s`, `m`, `h`, or
+`d`, and defaults to `2m`.
 
-The runner builds the app with `vp build`, serves the build with
+The runner needs to know how to build and serve the app. In a project that Vite+ manages, it uses
+`vp build` and `vp preview`, unless the recipe records other commands. In any other project, record
+the commands in the recipe, because Calavera does not guess them from the framework (ADR-0037):
+
+```json
+{
+  "integrations": ["bombadil"],
+  "integrationOptions": {
+    "bombadil": {
+      "build": ["next", "build"],
+      "serve": ["next", "start", "--hostname", "127.0.0.1", "--port", "{port}"],
+      "path": "/"
+    }
+  }
+}
+```
+
+- `serve` is required. It is a list of one command and its arguments, and starts a server that
+  answers over HTTP on `127.0.0.1`. The runner replaces `{port}` with a free port, so two worktrees
+  do not share a server. For a server that reads its port from the environment, use `env`, as in
+  `["env", "PORT={port}", "node", "server.js"]`.
+- `build` is optional and has the same form. Leave it out when the server needs no build. `next build`
+  also checks types, so a type error stops the exploration.
+- `path` is optional and defaults to `/`. Set it for an app served under a base path. It starts with
+  a single `/`.
+
+The runner starts the commands without a shell, so each argument arrives as you wrote it, and nothing
+in it is expanded. The `test:explore` script puts the binaries of the project's dependencies on the
+`PATH`. The runner requests the URL until the server answers, and an error status counts as an
+answer, because Bombadil reports it. When the server exits, or does not answer within 60 seconds, the
+runner stops with code 1 and prints the server's output. The dry run shows the recorded commands.
+Neither the dry run nor apply runs them.
+
+With recorded commands, the runner uses them in a project that Vite+ manages too, so a project that
+adopts Vite+ later keeps its commands until you remove them from the recipe.
+
+Without recorded commands, the runner builds the app with `vp build`, serves the build with
 `vp preview --host 127.0.0.1 --port 0` on a port the operating system picks, and runs
 `bombadil browser test --headless --exit-on-violation` against the whole URL that `vp preview`
 prints, so a `base` in the Vite config is kept. It calls `vp build`, not the project's `build`
 script, because the script that `vp create` writes runs `tsc` first, and `vp check` already reports
-type errors. When Bombadil exits, and on Ctrl+C or SIGTERM, the runner stops the preview server and
-Bombadil's Chrome. It exits with Bombadil's code: 0 when the time limit passes with no violation, 2
-on a violation, and 1 on any other error, including a failed build or a preview that prints no URL
-within 30 seconds. Ctrl+C exits with 130 and SIGTERM with 143. A `preview.open` setting in the Vite
-config also opens a browser window, and the runner leaves it as you set it.
+type errors. A `preview.open` setting in the Vite config also opens a browser window, and the runner
+leaves it as you set it.
+
+When Bombadil exits, and on Ctrl+C or SIGTERM, the runner stops the server and Bombadil's Chrome. It
+exits with Bombadil's code: 0 when the time limit passes with no violation, 2 on a violation, and 1
+on any other error, including a failed build, a server that fails, or a preview that prints no URL
+within 30 seconds. Bombadil also ends with 1 and `no actions available` when a page offers nothing to
+do inside the app, such as a page whose links all leave it. Ctrl+C exits with 130 and SIGTERM with 143.
 
 Each run writes its trace to `bombadil/traces/explore.bin`, replacing the previous one, and prints
 the command that inspects it and the command that reproduces the run. Apply lists
@@ -663,12 +704,12 @@ then run `apply --force`.
 An exploration takes minutes and is random: a run that passes says only that this run found
 nothing, so a pull request gate would pass or fail by chance.
 
-The integration needs a project that Vite+ manages, because the runner builds the app with
-`vp build` and serves it with `vp preview`. A dry run or apply that selects `bombadil` in any other
-project stops before it writes anything, and tells you to run `vp create` or `vp migrate` first. It
-also stops at the root of a workspace, which serves no app of its own: apply it in each app member
-instead. When the project has no `index.html` at its root, the dry run warns that Bombadil may have
-no page to explore, but it does not stop, because a Vite config can name another entry.
+In a project that Vite+ does not manage, a dry run or apply that selects `bombadil` without a `serve`
+command stops before it writes anything, and shows an example to record. It also stops at the root of
+a workspace, which serves no app of its own: apply it in each app member instead. When the runner uses
+`vp build` and `vp preview` and the project has no `index.html` at its root, the dry run warns that
+Bombadil may have no page to explore, but it does not stop, because a Vite config can name another
+entry.
 
 Bombadil runs on macOS on Apple silicon and on Linux on x64 and arm64, and drives the Chrome
 installed on the machine. The dry run says so before apply. It does not stop on another platform,
@@ -680,9 +721,10 @@ The integration is `experimental`, because Bombadil is before 1.0 and its specif
 change between minor versions (ADR-0027, Decision 6).
 
 The hosted Composer offers `bombadil` only when the published CLI is 7.2.0 or later. It marks it
-Experimental and lists the Vite+ requirement, the `test:explore` script, the platforms, and the
-workspace-member scope under the Property-based UI testing heading. The `notes` of
-`list_integrations` and `describe_integration` and the `explain_recipe` reason in the MCP server
+Experimental and lists what the runner needs, the `test:explore` script, the platforms, and the
+workspace-member scope under the Property-based UI testing heading. The Composer has no fields for
+the commands, which need CLI 8.2.0 or later, so add them to the recipe that you download. The
+`notes` of `list_integrations` and `describe_integration` and the `explain_recipe` reason in the MCP server
 build the same conditions from the catalog entry. The Calavera skill tells an agent to show them,
 and a test keeps its Bombadil guidance in step with the catalog entry.
 
@@ -978,9 +1020,10 @@ for a value, such as the test runner Stryker drives, it records the answer in
 the recipe's `integrationOptions` or `ai` member and changes nothing else. An id
 the recipe already selects, directly or through another integration that
 includes it, changes nothing. An unknown id, or one the project cannot use,
-such as `bombadil` or `fast-check` in a project that Vite+ does not manage,
+such as `stryker` in a project that Vite+ does not manage,
 stops before anything is written. An integration that needs options of its
-own, such as `github-repository-controls`, stops until you add those options to
+own, such as `github-repository-controls`, or `bombadil` in a project that
+Vite+ does not manage, stops until you add those options to
 the recipe's `integrationOptions`. When the recipe selects artifacts, the apply
 must name the same `--tool` ids as its dry run, or it stops and asks you to run
 the dry run and apply with the same `--tool` flags. If you save an edit

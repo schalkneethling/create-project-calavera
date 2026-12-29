@@ -46,8 +46,10 @@ Calavera adds, on top of that toolchain:
 - Property-based UI testing with Bombadil, which neither vite-plus nor Vite
   provides: Vite+ builds and serves the app, and Bombadil explores it. The
   managed runner, `scripts/explore-ui.mjs`, runs `vp build` and `vp preview`,
-  so Vite+ keeps owning the build and the server. Calavera offers it only in a
-  project that Vite+ manages, and not at a workspace root (ADR-0027). It adds a
+  so Vite+ keeps owning the build and the server, unless the recipe records
+  other commands in `integrationOptions.bombadil`. A project that Vite+ does not
+  manage records the command that serves its app there (ADR-0037). Calavera does
+  not offer it at a workspace root (ADR-0027). It adds a
   `test:explore` script and stays out of `quality`. The catalog lists it as
   `experimental`.
 - Property-based testing with fast-check, which neither vite-plus nor Vitest
