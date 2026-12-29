@@ -5,8 +5,8 @@ import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 
 import { BASE_SKILL_PATH } from "./ai/artifacts.js";
-import { LOCK_PATH, STATE_PATH, TRANSACTION_PATH } from "./artifact-lifecycle.js";
 import { entryKind } from "./eject-location.js";
+import { LOCK_PATH, STATE_PATH, TRANSACTION_PATH } from "./record-paths.js";
 import { isUnreachableGitEntry } from "./repository-root.js";
 import { normalizeState, stateShowsEarlierApply } from "./state.js";
 import { readJSON } from "./utils/fs.js";

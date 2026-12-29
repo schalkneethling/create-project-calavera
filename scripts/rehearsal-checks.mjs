@@ -515,7 +515,8 @@ export function listingViolations(output, items, statements = []) {
   // scriptLines in apply-summary.js prints, so other prose that mentions a script still counts
   // (#1144), and to the Project group line that names a kept script (ADR-0025, Decision 9). The
   // Overwrites group shows both versions of each item `--force` replaces, which its own group lists
-  // as well, so nothing in it counts (ADR-0031, Decision 4). A hook group line under the settings file names the artifact whose group it is,
+  // as well, so nothing in it counts (ADR-0031, Decision 4). The Cleanup group names what apply
+  // removes after it wrote it, so nothing in it counts either (ADR-0035, Decision 5). A hook group line under the settings file names the artifact whose group it is,
   // because every artifact's groups sit under the file's one line (owner decision on #1145), so
   // the artifact named there does not count either. That mask applies only to a line in the
   // Artifacts group with one of the exact shapes hookGroupChangeLine in hook-group-lines.js, or
@@ -526,10 +527,9 @@ export function listingViolations(output, items, statements = []) {
     .split("\n")
     .filter((line) => !isCommandLine(line) && !fixed.has(line.trim()))
     .map((line) => {
-      // The lines that introduce a version, such as "Your knip.json:", are not headings.
-      if (isHeading(line) && !(group === "Overwrites:" && /^\s/.test(line)))
-        group = plainLine(line);
+      group = groupOf(line, group);
       if (group === "Overwrites:" && /^\s/.test(line)) return "";
+      if (group === "Cleanup:") return "";
       const masked = line.replace(QUOTED_VALUE, '""');
       if (group === "Scripts:") return withoutNamedSpans(masked, SCRIPT_LINES);
       if (group === "Project:") return withoutNamedSpans(masked, OWNERSHIP_LINES);
@@ -559,6 +559,52 @@ export function listingViolations(output, items, statements = []) {
     .concat(
       items.includes("") ? ["an item has an empty name, so the check cannot look for it"] : [],
     );
+}
+
+/**
+ * The heading of the group `line` belongs to. In the Overwrites and Cleanup groups, an indented line
+ * that introduces the text of a file, such as "Your knip.json:" or "Afterward:", is no heading.
+ *
+ * @param {string} line
+ * @param {string} group The group of the line before.
+ */
+function groupOf(line, group) {
+  const showsText = ["Overwrites:", "Cleanup:"].includes(group) && /^\s/.test(line);
+  return isHeading(line) && !showsText ? plainLine(line) : group;
+}
+
+/**
+ * The paths that an item of the Cleanup group names: "AGENTS.md (unedited)" in a dry run, and
+ * "Removed AGENTS.md, CALAVERA.md" or "Kept AGENTS.md: it changed." after the run.
+ *
+ * @param {string} item
+ */
+function removalPaths(item) {
+  const removed = /^Removed (?:only Calavera's text from )?(.+)$/.exec(item);
+  if (removed) return removed[1].split(", ");
+  const [, path] =
+    /^(?:Kept|Could not remove) (.+?): /.exec(item) ?? /^(.+) \([^()]+\)$/.exec(item) ?? [];
+  return path === undefined ? [] : [path];
+}
+
+/**
+ * The removals of a run that the Cleanup group of its output does not name (ADR-0035, Decision 7).
+ *
+ * @param {string} output
+ * @param {{ path: string }[]} removals
+ */
+export function cleanupViolations(output, removals) {
+  let group = "";
+  const named = new Set(
+    output.split("\n").flatMap((line) => {
+      group = groupOf(line, group);
+      // An item has an indent of two spaces, and what the output says about it, or quotes from it, more.
+      return group === "Cleanup:" && /^ {2}\S/.test(line) ? removalPaths(line.trim()) : [];
+    }),
+  );
+  return [...new Set(removals.map(({ path }) => path))]
+    .filter((path) => !named.has(path))
+    .map((path) => `${path} is not under Cleanup`);
 }
 
 // A JSON string literal, as Calavera quotes a script value or an ignore line.
@@ -748,7 +794,9 @@ function assertListing(result, items, statements = []) {
  * `path`, `destination`, and `file` value, the names in a dependency list or the keys of a
  * dependency map, and artifact IDs. An `integrationInputs` entry's `path` is the input's place in
  * the recipe, such as `integrationOptions.github-repository-controls.defaultBranch`, not a file,
- * and the summary prints the input by its name and value, so the entries name no item (#1143).
+ * and the summary prints the input by its name and value, so the entries name no item (#1143). The
+ * `removals` of a run in a project that Calavera does not manage are left out too, because the
+ * Cleanup group can name a file that another group lists as written; see `cleanupViolations`.
  *
  * @param {unknown} value
  * @returns {string[]}
@@ -768,7 +816,7 @@ export function namedItems(value) {
       return;
     }
     for (const [name, child] of Object.entries(node)) {
-      if (name === "integrationInputs") continue;
+      if (name === "integrationInputs" || name === "removals") continue;
       if (/dependencies$/i.test(name) && Array.isArray(child)) {
         // ApplyResult.dependencies is a list of package names.
         for (const entry of child) {
@@ -1156,45 +1204,94 @@ async function takeJsonPlan(directory) {
 }
 
 /**
- * The project the item 2 and item 3 checks share: a Vite+ library scaffolded by Vite+ itself at the
- * run's Vite+ version, so these checks do not depend on the --new checks above.
+ * Scaffolds a Vite+ library into `<name>/app` with `command`, and checks its Vite+ version.
+ *
+ * @param {RehearsalContext} context
+ * @param {{ name: string, label: string, command: string, args: string[] }} scaffold
+ */
+async function scaffoldProject(context, { name, label, command, args }) {
+  const cwd = join(context.dirs.projects, name);
+  await mkdir(cwd, { recursive: true });
+  await context.runOrThrow(command, args, { cwd });
+  const project = join(cwd, "app");
+  await assertVitePlusVersion(
+    context,
+    project,
+    label,
+    `(cd ${cwd} && ${command} ${args.join(" ")})`,
+    `Vite+ installed in ${label}`,
+  );
+  // The scripts Vite+ scaffolded, so later checks can tell them from the ones Calavera adds.
+  const scaffoldScripts = Object.keys(
+    JSON.parse(await readFile(join(project, "package.json"), "utf8")).scripts ?? {},
+  );
+  return { project, scaffoldScripts };
+}
+
+/** What a bootstrap in the rehearsal answers, because no agent harness is there to connect. */
+const SKIP_MCP = ["--mcp-harness", "skip"];
+
+/**
+ * The project that most checks share. `--managed --new` creates it, because the checks after `apply`
+ * need the recipe and the records, which `apply` removes from any other project (ADR-0035).
  *
  * @param {RehearsalContext} context
  */
-function flowProject(context) {
-  return shared(context, "flow-project", async () => {
-    const cwd = join(context.dirs.projects, "flow");
-    await mkdir(cwd, { recursive: true });
-    await context.runOrThrow("pnpm", ["create", "vite-plus", ...SCAFFOLD_ARGS], { cwd });
-    const project = join(cwd, "app");
-    await assertVitePlusVersion(
-      context,
-      project,
-      "the flow project",
-      `(cd ${cwd} && pnpm create vite-plus ${SCAFFOLD_ARGS.join(" ")})`,
-      "Vite+ installed in the flow project",
-    );
-    return project;
+function flowInit(context) {
+  return shared(context, "flow-init", async () => {
+    const { bin } = context.calavera;
+    const args = [
+      "--yes",
+      ...SKIP_MCP,
+      "--package-manager",
+      "pnpm",
+      "--managed",
+      "--new",
+      ...SCAFFOLD_ARGS,
+    ];
+    const scaffold = { name: "flow", label: "the flow project", command: bin, args };
+    const created = await scaffoldProject(context, scaffold);
+    const state = await readFileIfPresent(join(created.project, ".calavera", "state.json"));
+    if (state === null || JSON.parse(state.toString("utf8")).managed !== true) {
+      throw new CheckFailure({
+        expected:
+          "--managed --new to record in .calavera/state.json that Calavera manages the project",
+        actual: state === null ? "no .calavera/state.json" : state.toString("utf8"),
+        command: `${bin} ${args.join(" ")}`,
+      });
+    }
+    return created;
+  });
+}
+
+/**
+ * The project that Calavera does not manage: a library that Vite+ itself scaffolded, so its checks do
+ * not depend on the --new checks above, and then the `--init` bootstrap.
+ *
+ * @param {RehearsalContext} context
+ */
+function plainInit(context) {
+  return shared(context, "plain-init", async () => {
+    const { project, scaffoldScripts } = await scaffoldProject(context, {
+      name: "plain",
+      label: "the project that is not managed",
+      command: "pnpm",
+      args: ["create", "vite-plus", ...SCAFFOLD_ARGS],
+    });
+    const before = await snapshotProject(project);
+    const result = await context.run(context.calavera.bin, ["--init", "--yes", ...SKIP_MCP], {
+      cwd: project,
+    });
+    return { project, before, after: await snapshotProject(project), result, scaffoldScripts };
   });
 }
 
 /** @param {RehearsalContext} context */
-function flowInit(context) {
-  return shared(context, "flow-init", async () => {
-    const project = await flowProject(context);
-    const before = await snapshotProject(project);
-    // The scripts Vite+ scaffolded, so the eject checks can tell them from the ones Calavera adds.
-    const scaffoldScripts = Object.keys(
-      JSON.parse(await readFile(join(project, "package.json"), "utf8")).scripts ?? {},
-    );
-    const result = await context.run(
-      context.calavera.bin,
-      ["--init", "--yes", "--mcp-harness", "skip"],
-      {
-        cwd: project,
-      },
-    );
-    return { project, before, after: await snapshotProject(project), result, scaffoldScripts };
+function plainRecipe(context) {
+  return shared(context, "plain-recipe", async () => {
+    const { project } = await plainInit(context);
+    await initRecipe(context, project, "default", FLOW_TOOLS, FLOW_AI_ARTIFACTS);
+    return project;
   });
 }
 
@@ -1388,7 +1485,7 @@ const flowChecks = [
     issues: ["#601", "#602"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
-      const { project, before, after, result } = await flowInit(context);
+      const { project, before, after, result } = await plainInit(context);
       assertExitZero(result);
       const written = Object.keys({ ...before, ...after })
         .filter((path) => before[path] !== after[path] && !path.endsWith("/"))
@@ -1396,7 +1493,7 @@ const flowChecks = [
       assertListing(result, written);
       // #602: apply --dry-run and apply wait for a recipe, so the pasted commands run once the
       // project has one. Without a recipe, they run in the project as --init left it.
-      const pasteFrom = await flowRecipe(context).catch(() => project);
+      const pasteFrom = await plainRecipe(context).catch(() => project);
       await assertNextStepsRun(context, pasteFrom, result.output, "init");
     },
   },
@@ -1870,6 +1967,104 @@ async function ejectPlan(context) {
   return parseJson(json);
 }
 
+/**
+ * Asserts that `vp check` and every script Calavera added exit with code 0.
+ *
+ * @param {RehearsalContext} context
+ * @param {string} project
+ * @param {string[]} scaffoldScripts The scripts that Vite+ wrote.
+ * @param {string} when What ran before, as the failure names it.
+ * @param {string[]} [planned] The scripts that the dry run listed, which must still be there.
+ */
+export async function assertToolchainRuns(context, project, scaffoldScripts, when, planned = []) {
+  const present = Object.keys(
+    JSON.parse(await readFile(join(project, "package.json"), "utf8")).scripts ?? {},
+  );
+  const scripts = new Set([...planned, ...present]);
+  for (const name of scaffoldScripts) scripts.delete(name);
+  for (const args of [["exec", "vp", "check"], ...[...scripts].map((name) => ["run", name])]) {
+    const result = await context.run("pnpm", args, { cwd: project, timeout: 5 * 60_000 });
+    if (result.exitCode !== 0) {
+      throw new CheckFailure({
+        expected: `pnpm ${args.join(" ")} to exit 0 ${when}`,
+        actual: `${describeExit(result)}\n${tail(result.output)}`,
+        command: result.display,
+      });
+    }
+  }
+}
+
+/**
+ * Asserts that the Cleanup group of `result` names each removal.
+ *
+ * @param {CommandResult} result
+ * @param {{ path: string }[]} removals
+ */
+function assertCleanup(result, removals) {
+  const violations = cleanupViolations(result.output, removals);
+  if (violations.length > 0) {
+    throw new CheckFailure({
+      expected: "the Cleanup group to name each of Calavera's own files that apply removes",
+      actual: `${violations.join("\n")}\n\nOutput:\n${tail(result.output)}`,
+      command: result.display,
+    });
+  }
+}
+
+/**
+ * ADR-0035: in a project that Calavera does not manage, `apply` installs the tooling and removes
+ * everything of Calavera's own. No `--yes`, because the dry run listed what goes.
+ */
+const plainChecks = [
+  {
+    id: "not-managed-apply",
+    name: "In a project Calavera does not manage, apply removes what its dry run listed, leaves nothing of Calavera's own, and vp check and every script it added exit 0",
+    issues: ["#1604"],
+    /** @param {RehearsalContext} context */
+    run: async (context) => {
+      const project = await plainRecipe(context);
+      const { scaffoldScripts } = await plainInit(context);
+      const { bin } = context.calavera;
+      const json = await context.run(bin, ["apply", "--dry-run", "--json"], { cwd: project });
+      assertExitZero(json);
+      const report = parseJson(json);
+      const removals = report.removals ?? [];
+      if (report.managed !== false || removals.length === 0) {
+        throw new CheckFailure({
+          expected: "the dry run to report managed: false and what apply removes",
+          actual: `managed is ${report.managed}, with ${removals.length} removals`,
+          command: json.display,
+        });
+      }
+      const dryRun = await context.run(bin, ["apply", "--dry-run"], { cwd: project });
+      assertExitZero(dryRun);
+      assertListing(dryRun, namedItems(report), report.vitePlus?.lines);
+      assertCleanup(dryRun, removals);
+
+      const apply = await context.run(bin, ["apply"], { cwd: project });
+      assertExitZero(apply);
+      assertListing(apply, namedItems(report));
+      assertCleanup(apply, removals);
+      const left = await remainingFootprint(context, project);
+      if (left.length > 0) {
+        throw new CheckFailure({
+          expected: "nothing of Calavera's own after apply",
+          actual: `still in the project:\n${left.join("\n")}`,
+          command: apply.display,
+        });
+      }
+      await assertNextStepsRun(context, project, apply.output, "not-managed-apply");
+      await assertToolchainRuns(
+        context,
+        project,
+        scaffoldScripts,
+        "after a not-managed apply",
+        report.scriptChanges.map((/** @type {{ script: string }} */ { script }) => script),
+      );
+    },
+  },
+];
+
 const ejectChecks = [
   {
     id: "eject-dry-run-output",
@@ -1941,19 +2136,7 @@ const ejectChecks = [
       const { project, yes } = await flowEject(context);
       assertExitZero(yes);
       const { scaffoldScripts } = await flowInit(context);
-      const scripts = Object.keys(
-        JSON.parse(await readFile(join(project, "package.json"), "utf8")).scripts ?? {},
-      ).filter((name) => !scaffoldScripts.includes(name));
-      for (const args of [["exec", "vp", "check"], ...scripts.map((name) => ["run", name])]) {
-        const result = await context.run("pnpm", args, { cwd: project, timeout: 5 * 60_000 });
-        if (result.exitCode !== 0) {
-          throw new CheckFailure({
-            expected: `pnpm ${args.join(" ")} to exit 0 after eject --yes`,
-            actual: `${describeExit(result)}\n${tail(result.output)}`,
-            command: result.display,
-          });
-        }
-      }
+      await assertToolchainRuns(context, project, scaffoldScripts, "after eject --yes");
     },
   },
   {
@@ -2069,6 +2252,14 @@ function appApply(context) {
       const installed = await installedVitePlus(context, project);
       context.versions[label] = installed.version ?? "not installed";
     }
+    // The commit check covers the recipe and the package copies, which stay only in a project that
+    // Calavera manages. `--managed --new` cannot create a copy of the fixture, so the check records the
+    // mode as that command does.
+    await mkdir(join(project, ".calavera"));
+    await writeFile(
+      join(project, ".calavera", "state.json"),
+      `${JSON.stringify({ version: 1, managed: true }, null, 2)}\n`,
+    );
     // The commit `vp create` suggests, so apply starts from a clean tree.
     await commitThroughHook(context, project, "chore: initial commit", "app-initial-trace2.json");
     const before = await snapshotProject(project);
@@ -2195,6 +2386,7 @@ const appChecks = [
 export const cliExperienceChecks = [
   ...launchers.map(newProjectCheck),
   ...flowChecks,
+  ...plainChecks,
   ...commitChecks,
   ...appChecks,
   versionNoticeCheck,

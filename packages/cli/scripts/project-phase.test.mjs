@@ -173,7 +173,7 @@ test("--init and then init move the project from bootstrapped to composed", asyn
     assert.deepEqual(conditionOf(result, ARTIFACT), {
       selected: true,
       name: "pending",
-      reason: `The recipe selects ${ARTIFACT}, which has no lock entry yet, so artifacts install or apply installs it.`,
+      reason: `The recipe selects ${ARTIFACT}, which has no lock entry yet, so apply installs it.`,
     });
   });
 });

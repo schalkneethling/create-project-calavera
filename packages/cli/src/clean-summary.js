@@ -117,6 +117,7 @@ export function cleanSummaryLines(result, dryRun) {
       .map((change) => itemLine(change, dryRun)),
   );
   if (result.removedPlanPath !== undefined) lines.push(info(cleanPlanLine(dryRun)));
+  if (result.note !== undefined) lines.push(info(result.note));
   lines.push(...leftovers);
 
   return lines;

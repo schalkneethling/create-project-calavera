@@ -343,6 +343,8 @@ In MCP, each remedy names the tool in place of the command.
 | The list of removals stops in step 4, on a broken marker, a path it cannot inspect, or a formatter that fails                        | The remedy of ADR-0033, Decision 8, and then apply again                                                                                               |
 | There is no plan, the run would remove something, it cannot ask, and `--yes` is not given                                            | Run the dry run and then apply, or add `--yes`                                                                                                         |
 | `apply_recipe` would remove something and there is no plan                                                                           | Call `dry_run_apply` and show the result to the user                                                                                                   |
+| A not-managed run would write its recipe over a file that is not a Calavera recipe, which `apply_recipe` can do through `config`     | Pass another path, or `writeConfig: false`. The cleanup would remove that file as the recipe, and no list could name it before                         |
+| `apply` or `update` finds no `calavera.config.json`                                                                                  | Compose a recipe with `init`, or pass `--config`. The error says that a not-managed `apply` removes the recipe when it is done                         |
 
 The stops of ADR-0031, Decision 6, stay as they are.
 
@@ -544,6 +546,14 @@ Group N is:
 - **`apply-plan.test.mjs`, 2 tests:** "dry_run_apply writes the plan, and apply_recipe installs the planned version after the tag moves and deletes the plan" and "a dry run with every artifact locked writes a plan with no artifacts and the lock's digest, and apply deletes it after its last write".
 - **`apply-tool.test.mjs`, 1 test:** "the dry run's apply plan covers the added ids, and an apply whose --tool list differs stops".
 - **`force-option.test.mjs`, 1 test:** "the dry run with force lists every item with both versions, writes only the plan, and apply replaces and records them".
+
+**C8 tests found in the review of the third pull request, waiting for the owner's approval.** All three are dry runs of a project without records. They start managed, and their assertions stay as they are.
+
+- In `artifact-auto-install.test.mjs`: "dry_run_apply through the MCP server resolves artifacts from the registry it was given and passes output validation (#1147)".
+- In `protected-branch-guard-apply.test.mjs`: "dry_run_apply shows the wiring and the warnings, returns the recipe with the value filled in, and writes nothing".
+- In `artifact-cache-gitignore.test.mjs`: "the dry run plans the cache block and says why, and writes nothing".
+
+"dry_run_apply with an artifact writes only its plan in a project that Calavera does not manage" in `mode-in-commands.test.mjs` covers the not-managed start with a comparison of the whole project.
 
 **C8 tests that the rule of ADR-0030 already covers: 31.** They run `apply` first and then read its records. ADR-0024 names 21 of them, ADR-0033 names 2, and a comment beside the test marks the other 8.
 

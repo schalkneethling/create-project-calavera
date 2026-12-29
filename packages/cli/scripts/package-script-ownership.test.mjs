@@ -5,7 +5,7 @@
 // when the check it covers is removed (kickoff #1410, exit condition).
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -1017,7 +1017,11 @@ test("under apply-at-ancestor, the command the CLI dry run prints runs as printe
   });
 });
 
-test("under apply-at-ancestor, MCP dry_run_apply and apply_recipe print the command that runs where apply_recipe wrote the recipe", async () => {
+/** What a kept script's finding says where no command could read the recipe (ADR-0035, Decision 4). */
+const CHANGE_BY_HAND =
+  'package.json script knip is "own knip", not Calavera\'s "knip", so Calavera keeps it as your own script. To use Calavera\'s value, change the script in package.json yourself.';
+
+test("under apply-at-ancestor, MCP dry_run_apply and apply_recipe name Calavera's value, because no recipe is left to read", async () => {
   await belowAnAncestor({ knip: "own knip" }, async (root) => {
     // An agent passes the recipe as an object, so no recipe file exists below the ancestor.
     await rm("calavera.config.json");
@@ -1025,18 +1029,19 @@ test("under apply-at-ancestor, MCP dry_run_apply and apply_recipe print the comm
 
     const dryRun = await callMcpTool("dry_run_apply", input);
     const applied = await callMcpTool("apply_recipe", { ...input, noInstall: true });
-    const command = printedForceDryRun(applied.result.projectInspection.findings);
 
-    assert.equal(applied.configWritten, `${root}/calavera.config.json`);
-    assert.equal(command, "cd .. && npm create project-calavera apply -- --dry-run --force");
-    // The approved dry run gave the same command, which runs once apply_recipe has written the recipe.
-    assert.equal(printedForceDryRun(dryRun.result.projectInspection.findings), command);
-    await runPrinted(command);
-    assert.equal(JSON.parse(await readFile(`${root}/package.json`, "utf8")).scripts.knip, "knip");
+    for (const { result } of [dryRun, applied]) {
+      assert.equal(
+        ofKind(result.projectInspection.findings, "project-owned-package-script")[0]?.message,
+        CHANGE_BY_HAND,
+      );
+    }
+    assert.equal(applied.configWritten, null);
+    assert.equal(existsSync(`${root}/calavera.config.json`), false);
   });
 });
 
-test("under apply-at-ancestor, an apply that recorded a typed answer prints a command that reads the recipe with that answer", async () => {
+test("under apply-at-ancestor, an apply with a typed answer names Calavera's value, because the recipe that is left lacks the answer", async () => {
   // Stryker needs a project that Vite+ manages.
   await belowAnAncestor({ knip: "own knip" }, async (root) => {
     const manifest = JSON.parse(await readFile(`${root}/package.json`, "utf8"));
@@ -1062,15 +1067,12 @@ test("under apply-at-ancestor, an apply that recorded a typed answer prints a co
       if (original) Object.defineProperty(process.stdin, "isTTY", original);
       else delete (/** @type {any} */ (process.stdin).isTTY);
     }
-    const ancestorRecipe = JSON.parse(await readFile(`${root}/calavera.config.json`, "utf8"));
-    assert.equal(ancestorRecipe.integrationOptions?.stryker?.testRunner, "node:test");
-    const strykerConfig = await readFile(`${root}/stryker.config.json`, "utf8");
-    const command = printedForceDryRun(result.projectInspection.findings);
-
-    assert.equal(command, "cd .. && npm create project-calavera apply -- --dry-run --force");
-    await runPrinted(command);
-    assert.equal(JSON.parse(await readFile(`${root}/package.json`, "utf8")).scripts.knip, "knip");
-    // The printed run planned with the answer, so it left the test runner as it was.
-    assert.equal(await readFile(`${root}/stryker.config.json`, "utf8"), strykerConfig);
+    const { testRunner } = JSON.parse(await readFile(`${root}/stryker.config.json`, "utf8"));
+    assert.equal(testRunner, "tap", "the run used the answer, node:test");
+    assert.equal(existsSync(`${root}/calavera.config.json`), false);
+    assert.equal(
+      ofKind(result.projectInspection.findings, "project-owned-package-script")[0]?.message,
+      CHANGE_BY_HAND,
+    );
   });
 });

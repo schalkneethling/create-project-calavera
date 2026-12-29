@@ -3387,6 +3387,8 @@ test("apply dry-run human output distinguishes owned writes and omitted scripts"
   try {
     process.chdir(projectDirectory);
     await symlink(fileURLToPath(new URL("../src/index.js", import.meta.url)), binPath);
+    // Calavera owns files only in a project that it manages.
+    await startManaged();
     await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
     await writeFile(
       "calavera.config.json",

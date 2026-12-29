@@ -42,13 +42,14 @@ import {
   sharedToolSchemas,
 } from "./tool-schemas.js";
 import { describeArtifactInputs } from "./ai/artifact-inputs.js";
+import { isUnfinished } from "./footprint-cleanup.js";
 import { describeIntegrationInputs } from "./integration-inputs.js";
 import { manifestChoices, pathAtAncestor } from "./manifest-decision.js";
 import { IGNORE_NAME, TRANSIENT_ROOT } from "./transient-folder.js";
 import { assertKnownValue, assertPlainObject, assertStringArray } from "./utils/assertions.js";
 import { errorChain, fallbackErrorText, formatErrorChain } from "./utils/error-chain.js";
 import { redactSecrets } from "./utils/redact.js";
-import { assertWorkspacePath } from "./utils/fs.js";
+import { assertWorkspacePath, fileExists } from "./utils/fs.js";
 
 /**
  * @typedef {import("./index.js").PackageManager} PackageManager
@@ -60,7 +61,7 @@ import { assertWorkspacePath } from "./utils/fs.js";
 const SERVER_NAME = "create-project-calavera";
 const SERVER_VERSION = packageJson.version;
 const SERVER_INSTRUCTIONS =
-  "Compose Calavera recipes for the current project. Start with inspect_project, list_profiles, list_integrations, describe_integration when details are needed, and list_ai_artifacts to discover valid IDs, then call compose_recipe, validate_recipe, explain_recipe, and dry_run_apply. Call artifact_status to see whether the project's agent artifacts are installed, edited, or have updates. Present the dry-run summary to the user and call apply_recipe only after explicit approval.";
+  "Compose Calavera recipes for the current project. inspect_project and dry_run_apply report in managed whether Calavera manages the project. When it does not, apply_recipe installs the tooling and then removes Calavera's own files, including the recipe and this server's registration, so tell the user that before they approve; only create-project-calavera --managed --new, which the user runs, creates a project that Calavera manages. Start with inspect_project, list_profiles, list_integrations, describe_integration when details are needed, and list_ai_artifacts to discover valid IDs, then call compose_recipe, validate_recipe, explain_recipe, and dry_run_apply. Call artifact_status to see whether the project's agent artifacts are installed, edited, or have updates. Present the dry-run summary to the user and call apply_recipe only after explicit approval.";
 
 const packageManagerOverrideSchema = packageManagerSchema
   .optional()
@@ -70,6 +71,8 @@ const manifestChoiceSchema = z
   .optional()
   .describe(recipeToolInputDescriptions.manifestChoice);
 const forceSchema = z.boolean().default(false).describe(recipeToolInputDescriptions.force);
+
+const LIST = new Intl.ListFormat("en", { type: "conjunction" });
 
 /** The dry run a refusal of the apply plan, or of a planned artifact version, names (ADR-0024). */
 const DRY_RUN_TOOL = "dry_run_apply";
@@ -261,7 +264,34 @@ const toolConfigs = {
           .string()
           .optional()
           .describe(
-            "The absolute path of .calavera/tmp/apply-plan.json, the plan the dry run wrote, which records the artifact versions apply_recipe installs and the items force replaces; present only when the recipe selects an artifact or `overwrites` is not empty.",
+            "The absolute path of .calavera/tmp/apply-plan.json, the plan the dry run wrote, which records the artifact versions apply_recipe installs, the items force replaces, and the items it removes; present only when the recipe selects an artifact, or `overwrites` or `removals` is not empty.",
+          ),
+        managed: z
+          .boolean()
+          .optional()
+          .describe(
+            "Whether Calavera manages the project. When false, apply_recipe installs the tooling and then removes Calavera's own files, those it writes itself included. Absent when manifestDecision leaves nothing planned.",
+          ),
+        managedBy: z
+          .string()
+          .optional()
+          .describe("The other folder of the workspace that makes Calavera manage this one."),
+        removals: z
+          .array(
+            z.looseObject({
+              kind: z.string(),
+              path: z.string(),
+              outcome: z
+                .string()
+                .describe(
+                  "planned for an item apply_recipe removes, or kept, with a reason, for one that Calavera cannot read.",
+                ),
+              reason: z.string().optional(),
+            }),
+          )
+          .optional()
+          .describe(
+            "Present when managed is false: each of Calavera's own files that is in the project now and that apply_recipe removes once the tooling is installed.",
           ),
       }),
     }),
@@ -483,14 +513,23 @@ async function dryRunApplyTool(args, artifactServices) {
  *
  * @param {import("./index.js").ApplyResult} result
  */
-function dryRunBoundary({ planPath, removedPlanPath, overwrites }) {
-  const review = "Review this dry-run result with the user before calling apply_recipe.";
+function dryRunBoundary({ planPath, removedPlanPath, overwrites, managed, removals = [] }) {
+  const removes =
+    managed === false
+      ? ` Calavera does not manage this project, so apply_recipe installs the tooling and then removes Calavera's own files, those it writes itself included.${removals.length === 0 ? "" : " Show the user every entry in removals: approving this dry run approves removing them. apply_recipe stops when one of them changed or another appeared."}`
+      : "";
+  const review = `Review this dry-run result with the user before calling apply_recipe.${removes}`;
+  const records = [
+    "the artifact versions it resolved",
+    ...(overwrites.length === 0 ? [] : ["the items force replaces"]),
+    ...(removals.length === 0 ? [] : ["the items apply_recipe removes"]),
+  ];
   const replaces =
     overwrites.length === 0
       ? ""
       : " Show the user every entry in overwrites, with both versions, and call apply_recipe with force: true only after they agree to lose each one. apply_recipe replaces only those items, and stops when one of them changed or another appeared.";
   if (planPath !== undefined) {
-    return `${review} The dry run wrote only ${planPath}, which records the artifact versions it resolved${overwrites.length === 0 ? "" : " and the items force replaces"}, and ${TRANSIENT_ROOT}/${IGNORE_NAME}, which keeps that folder out of Git. apply_recipe installs exactly the artifact versions the last dry run recorded, which are this result's unless a later dry run replaced the plan, or stops and asks for a new dry run when the recipe or the artifact lock changed since then.${replaces}`;
+    return `${review} The dry run wrote only ${planPath}, which records ${LIST.format(records)}, and ${TRANSIENT_ROOT}/${IGNORE_NAME}, which keeps that folder out of Git. apply_recipe installs exactly the artifact versions the last dry run recorded, which are this result's unless a later dry run replaced the plan, or stops and asks for a new dry run when the recipe or the artifact lock changed since then.${replaces}`;
   }
   return removedPlanPath === undefined
     ? `${review} No files were changed.`
@@ -545,16 +584,24 @@ async function applyRecipeTool(args, artifactServices) {
   // #430: abandon writes nothing, and apply-at-ancestor writes the recipe in the ancestor's
   // directory.
   const decision = result.manifestDecision;
-  const configWritten =
+  const configPath =
     !writeConfig || decision?.choice === "abandon"
       ? null
       : decision?.choice === "apply-at-ancestor"
         ? pathAtAncestor(decision, config)
         : config;
+  // ADR-0035, Decision 4: in a project that Calavera does not manage, a finished cleanup has removed it.
+  const configWritten =
+    configPath !== null && result.managed === false && !(await fileExists(configPath))
+      ? null
+      : configPath;
 
   return {
-    approvalBoundary:
-      "apply_recipe is intended for use only after explicit user approval of dry_run_apply output.",
+    approvalBoundary: `apply_recipe is intended for use only after explicit user approval of dry_run_apply output.${
+      isUnfinished(result.removals ?? [])
+        ? " The tooling is installed, but the cleanup is not finished: show the user each entry in removals that is kept or failed, with its reason. Unless a reason names another step, create-project-calavera eject, which the user runs, finishes it."
+        : ""
+    }`,
     configWritten,
     result,
   };

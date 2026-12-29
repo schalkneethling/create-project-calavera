@@ -183,28 +183,21 @@ export function assertFirstSelection(firstIndexById, id, index) {
  * #1125, owner decision of 2026-11-21: apply refuses a legacy entry, such as
  * `{ "type": "skill", "src": "skills/protected-branch-guard" }`, that selects an artifact that
  * declares wiring or inputs, because a legacy entry cannot record the inputs and Calavera does not
- * guess them. `artifacts migrate` rewrites each legacy entry as an ID entry. Apply, update,
- * `artifacts install` and `artifacts update` (#1137), their dry runs, and the MCP apply tools call
- * this before they plan or write anything. Clean still reads a legacy entry; doctor reports the
- * refusal with `legacyEntryWiringRefusal` (#1140).
- *
- * @param {unknown} aiConfig
- */
-export function assertNoLegacyEntryNeedsWiring(aiConfig) {
-  const refusal = legacyEntryWiringRefusal(aiConfig, "Calavera stopped before writing anything");
-  if (refusal !== undefined) throw new Error(refusal);
-}
-
-/**
- * The message apply's legacy-entry refusal raises (#1125), or undefined when apply would not
- * refuse. doctor reports the same entries and remedy (#1140), so the rule and its remedy live in
- * one place. Only the outcome differs: apply stopped, while doctor says that apply stops.
+ * guess them. Apply, update, `artifacts install` and `artifacts update` (#1137), their dry runs, and
+ * the MCP apply tools check this before they plan or write anything. Clean still reads a legacy
+ * entry. This is the message of the refusal, or undefined when apply would not refuse. doctor reports
+ * the same entries and remedy (#1140), so the rule and its remedy live in one place. Only the outcome
+ * differs: apply stopped, while doctor says that apply stops.
  *
  * @param {unknown} aiConfig
  * @param {string} outcome What the refusal means for this command, such as "apply stops before writing anything".
- * @returns {string | undefined}
+ * @returns {{ migrate: string, byHand: string } | undefined} `migrate` names the command that rewrites
+ *   the entries. It stops in a project that Calavera does not manage, where `byHand` gives the entries
+ *   to write instead (ADR-0035, Decision 4).
  */
 export function legacyEntryWiringRefusal(aiConfig, outcome) {
+  /** @type {string[]} */
+  const replacements = [];
   const refused = normalizeAiItems(aiConfig).flatMap((item, index) => {
     if (item.id !== undefined) return [];
     const artifact = /** @type {(typeof aiArtifactCatalog)[number]} */ (
@@ -216,16 +209,30 @@ export function legacyEntryWiringRefusal(aiConfig, outcome) {
     if (needs === "") return [];
     // Only the validated type and src are named, not the person's raw entry.
     const entry = JSON.stringify({ type: item.type, src: item.src });
+    replacements.push(`- ai[${index}]: ${JSON.stringify({ id: artifact.id })}`);
     return [
       `- ai[${index}] ${entry} selects ${artifact.id} by its legacy type and src, and ${artifact.id} needs ${needs}, which a legacy entry cannot record.`,
     ];
   });
   if (refused.length === 0) return undefined;
-  return [
+  const problem = [
     `${outcome}, because these legacy AI entries select artifacts that need wiring or inputs:`,
     ...refused,
-    "Run create-project-calavera artifacts migrate, which rewrites each legacy entry as an ID entry, then apply the recipe again. Apply in a terminal asks for each input value the recipe does not record; any other run names where the recipe must record it.",
-  ].join("\n");
+  ];
+  const inputs =
+    "Apply in a terminal asks for each input value the recipe does not record; any other run names where the recipe must record it.";
+  return {
+    migrate: [
+      ...problem,
+      `Run create-project-calavera artifacts migrate, which rewrites each legacy entry as an ID entry, then apply the recipe again. ${inputs}`,
+    ].join("\n"),
+    byHand: [
+      ...problem,
+      "In the recipe, replace each one with this entry, then apply the recipe again:",
+      ...replacements,
+      inputs,
+    ].join("\n"),
+  };
 }
 
 /**

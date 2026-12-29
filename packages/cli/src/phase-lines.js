@@ -1,6 +1,7 @@
 // @ts-check
 import { LOCK_PATH, PACKAGE_PATH, STATE_PATH } from "./artifact-lifecycle.js";
 import { BASE_SKILL_PATH } from "./ai/artifacts.js";
+import { unknownModeReason } from "./mode-stops.js";
 import { calaveraCommand } from "./project-local-commands.js";
 
 /**
@@ -54,8 +55,7 @@ export function phaseLine(
   const messages = {
     // The pending-transaction report gives its own line, with the files and the remedy.
     "pending-transaction": () => "An artifact operation stopped before its rollback ran.",
-    unmanaged: () =>
-      `No recipe, state, or lock exists here, so Calavera does not manage this project. ${capitalize(elsewhere)}, or run ${run("init")} to start.`,
+    unmanaged: () => unmanagedMessage(result, run, elsewhere),
     bootstrapped: () =>
       `The project is bootstrapped and has no recipe yet, so run ${run("init")}, or ${elsewhere}. If an eject stopped partway, run ${run("eject")} again.`,
     composed: () => `The recipe in ${config} is not applied yet, so run ${run("apply")}.`,
@@ -67,7 +67,50 @@ export function phaseLine(
     readOnly && result.managedFiles.some(({ condition }) => condition.name === "not-checked")
       ? " This read-only report does not run the project's formatter, so run doctor for the condition of the managed files that need it."
       : "";
-  return { level, message: `${messages[result.phase]()}${notChecked}` };
+  // The state records `false` only while a run is not finished (ADR-0035, Decision 1).
+  const isUnfinishedRun = result.mode?.mode === "not-managed" && result.mode.reason === "recorded";
+  const message = isUnfinishedRun
+    ? unfinishedRunMessage(result, run, calaveraCommand(recipe, config, ["apply"], ["--dry-run"]))
+    : result.mode?.mode === "unknown" && result.phase !== "unmanaged"
+      ? // Every command that the phase's own line names would stop.
+        `The phase is ${result.phase}. ${unknownModeReason(result.mode, "run this command again")}`
+      : messages[result.phase]();
+  return { level, message: `${message}${notChecked}` };
+}
+
+/**
+ * The line of a folder without records, which is what a finished apply or `eject` leaves in a project
+ * that Calavera does not manage (ADR-0035, Decision 4).
+ *
+ * @param {ProjectPhaseResult} result
+ * @param {(...positionals: string[]) => string} run
+ * @param {string} elsewhere
+ */
+function unmanagedMessage({ mode }, run, elsewhere) {
+  const found = "No recipe, state, or lock exists here";
+  if (mode?.mode === "unknown") {
+    return `${found}. ${unknownModeReason(mode, "run this command again")}`;
+  }
+  if (mode?.mode === "managed") {
+    return `${found}, but Calavera manages ${mode.directory} in the same workspace. Run this command there, or run ${run("init")} to add tooling to this folder.`;
+  }
+  return `${found}, so Calavera does not manage this project. That is expected after an apply or an eject. If the recipe is saved elsewhere, ${elsewhere.replace(/ when .*$/, "")}. Only --managed --new creates a project that Calavera manages.`;
+}
+
+/**
+ * The line of a run in a project that Calavera does not manage which stopped before it removed the
+ * records (ADR-0035, Decision 7).
+ *
+ * @param {ProjectPhaseResult} result
+ * @param {(...positionals: string[]) => string} run
+ * @param {string} dryRun
+ */
+function unfinishedRunMessage({ records }, run, dryRun) {
+  const found =
+    "Calavera does not manage this project, and an apply did not finish here, so some of Calavera's own files remain.";
+  return records?.recipe
+    ? `${found} Run ${dryRun} and then apply to finish it, or run ${run("eject")} to remove those files.`
+    : `${found} Run ${run("eject")} to remove them.`;
 }
 
 /**
@@ -137,45 +180,43 @@ function incompleteMessage(result, run, config) {
   return `Some of Calavera's records are gone: ${found}. If the recipe is saved elsewhere, pass --config <path>; otherwise restore the missing record from version control, or run ${run("eject")} to finish removing Calavera's footprint.`;
 }
 
-/** @param {string} text */
-function capitalize(text) {
-  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
-}
-
 /**
  * The note both doctors print for an output of an artifact without a lock entry that already
  * exists without a state record (ADR-0020, Decision 3), as `message`, which names the artifact,
  * and `detail`, which does not, for a report that prints the note under the artifact's line. The
  * remedies keep the person's file and do not offer `--force`, which would replace it
  * (ADR-0031). A match with the cached package is still a note, because `apply` resolves
- * the current version online, and the dry run runs `apply`'s own check without writing.
+ * the current version online, and the dry run runs `apply`'s own check without writing. While the
+ * mode is unknown that dry run stops too, so the note does not name it.
  *
  * @param {string} id
  * @param {import("./phase-unrecorded-files.js").UnrecordedFile} file
- * @param {{ recipe: unknown, config: string }} options
+ * @param {{ recipe: unknown, config: string, isModeUnknown: boolean }} options
  * @returns {{ message: string, detail: string }}
  */
 export function unrecordedFileNote(
   id,
   { path, comparedVersion, matches, notCompared },
-  { recipe, config },
+  { recipe, config, isModeUnknown },
 ) {
   const dryRun = calaveraCommand(recipe, config, ["apply"], ["--dry-run"]);
   /** @param {string | undefined} name */
   const words = (name) => {
     const artifact = name ? `the ${name} package` : "the package";
     const keep = `To keep your file, rename or move it, deselect ${name ?? "the artifact"}, or move its contents into a file of your own.`;
-    const check = `Run ${dryRun} to see whether apply accepts it, without writing to the project.`;
+    const check = isModeUnknown
+      ? ""
+      : ` Run ${dryRun} to see whether apply accepts it, without writing to the project.`;
     if (comparedVersion === null) {
-      return `${path} already exists without a state record, and apply stops on it unless it matches ${artifact}. Calavera could not compare it offline, because ${notCompared}. ${keep} ${check}`;
+      return `${path} already exists without a state record, and apply stops on it unless it matches ${artifact}. Calavera could not compare it offline, because ${notCompared}. ${keep}${check}`;
     }
     if (matches === null) {
-      return `${path} already exists without a state record, and Calavera could not compare it with version ${comparedVersion} of ${artifact} in the artifact cache, because ${notCompared}. apply stops on it too, so make it a readable file, or ${keep.charAt(0).toLowerCase()}${keep.slice(1)} ${check}`;
+      return `${path} already exists without a state record, and Calavera could not compare it with version ${comparedVersion} of ${artifact} in the artifact cache, because ${notCompared}. apply stops on it too, so make it a readable file, or ${keep.charAt(0).toLowerCase()}${keep.slice(1)}${check}`;
     }
     if (matches) {
-      return `${path} already exists without a state record and matches version ${comparedVersion} of ${artifact} in the artifact cache. apply resolves the current version online and accepts the file only if that version matches too. ${check}`;
+      return `${path} already exists without a state record and matches version ${comparedVersion} of ${artifact} in the artifact cache. apply resolves the current version online and accepts the file only if that version matches too.${check}`;
     }
-    return `${path} already exists without a state record and differs from version ${comparedVersion} of ${artifact} in the artifact cache, so apply stops on it unless the version it resolves online matches the file. ${keep} ${check}`;
+    return `${path} already exists without a state record and differs from version ${comparedVersion} of ${artifact} in the artifact cache, so apply stops on it unless the version it resolves online matches the file. ${keep}${check}`;
   };
   return { message: words(id), detail: words(undefined) };
 }
@@ -186,12 +227,11 @@ export function unrecordedFileNote(
  *
  * @param {string} id
  * @param {import("./phase-unrecorded-files.js").UnrecordedFile[]} files
- * @param {unknown} recipe
- * @param {string} config
+ * @param {{ recipe: unknown, config: string, isModeUnknown: boolean }} options
  */
-export function unrecordedFileEntries(id, files, recipe, config) {
+export function unrecordedFileEntries(id, files, options) {
   return files.map((file) => ({
     ...file,
-    reason: unrecordedFileNote(id, file, { recipe, config }).detail,
+    reason: unrecordedFileNote(id, file, options).detail,
   }));
 }

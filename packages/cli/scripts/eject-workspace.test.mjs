@@ -33,7 +33,7 @@ import { formatErrorChain } from "../src/utils/error-chain.js";
 import { FormatterFailure } from "../src/utils/formatter-failure.js";
 import { planViteHookBlock } from "../src/ai/vite-hook-blocks.js";
 import { agentBootstrap, ejectProject, parseArgs } from "../src/index.js";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 
 /** @typedef {import("../src/index.js").EjectResult} EjectResult */
 
@@ -999,6 +999,8 @@ test(
       await inWorkspace(async (root) => {
         await manifest(".", ["packages/*"]);
         await manifest("packages/a");
+        // Without it the mode is unknown, and the bootstrap stops (ADR-0035, Decision 4).
+        await startManaged();
         await chmod("packages", mode);
         try {
           // The bootstrap looks for the folders of the workspace too, to find the mode.

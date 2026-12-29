@@ -168,6 +168,7 @@ test("clean and eject remove a symbolic link at the plan's path, and leave its t
 
 test("eject --yes removes the plan and leftover temporary plan files", async () => {
   await inProject([GOAL], async () => {
+    await startManaged();
     await callMcpTool("apply_recipe", { recipe: recipeWith([GOAL]), noInstall: true }, registry());
     await writePlan();
     await writeFile(LEFTOVER, "{");
@@ -366,6 +367,7 @@ test("eject --yes leaves a folder at the plan's path", async () => {
 // the folder's own .gitignore now does (ADR-0030, Decision 9).
 test("eject --yes keeps the folder's .gitignore while it leaves a folder at the plan's path", async () => {
   await inProject([GOAL], async () => {
+    await startManaged();
     await callMcpTool("apply_recipe", { recipe: recipeWith([GOAL]), noInstall: true }, registry());
     await writePlan();
     await rm(APPLY_PLAN_PATH);

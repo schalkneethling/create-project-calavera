@@ -283,6 +283,7 @@ test("vp create application: a local edit to the runner is a managed-file confli
   await using fixture = await copyReleaseFixture("application");
 
   await inDirectory(fixture.root, async () => {
+    await startManaged();
     const recipe = await composeRecipe(["bombadil"]);
     await callMcpTool("apply_recipe", { recipe, noInstall: true });
     const edited = `${await readFile(runnerPath, "utf8")}// edited\n`;

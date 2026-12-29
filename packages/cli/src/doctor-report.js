@@ -49,8 +49,14 @@ export function phaseIssues(result, { recipe, config, pendingMessage, repository
   // command names none and the remedy says to add it.
   const rootApply = calaveraCommand(recipe, CONFIG_FILE, ["apply"]);
   const forceDryRun = calaveraCommand(recipe, config, ["apply"], ["--dry-run", "--force"]);
+  const isModeUnknown = result.mode?.mode === "unknown";
   for (const file of result.managedFiles) {
-    const issue = managedFileIssue(file, apply, { rootApply, forceDryRun, repositoryRoot });
+    const issue = managedFileIssue(file, apply, {
+      rootApply,
+      forceDryRun,
+      repositoryRoot,
+      isModeUnknown,
+    });
     if (issue) issues.push(issue);
   }
   for (const { reason } of result.formatterFailures) {
@@ -63,7 +69,9 @@ export function phaseIssues(result, { recipe, config, pendingMessage, repository
       check: "managed-file-check",
     });
   }
-  const install = artifactCommand(recipe, config, ["install"]);
+  // `artifacts install` works only in a project that Calavera manages (ADR-0035, Decision 4).
+  const install =
+    result.mode?.mode === "managed" ? artifactCommand(recipe, config, ["install"]) : undefined;
   for (const artifact of result.artifacts) {
     const issue = artifactIssue(artifact, install);
     if (issue) issues.push(issue);
@@ -74,7 +82,7 @@ export function phaseIssues(result, { recipe, config, pendingMessage, repository
         level: "info",
         check: "artifact",
         artifact: artifact.id,
-        ...unrecordedFileNote(artifact.id, file, { recipe, config }),
+        ...unrecordedFileNote(artifact.id, file, { recipe, config, isModeUnknown }),
       });
     }
   }
@@ -90,25 +98,38 @@ export function phaseIssues(result, { recipe, config, pendingMessage, repository
  *
  * @param {import("./phase-managed-files.js").ClassifiedManagedFile} file
  * @param {string} apply
- * @param {{ rootApply: string, forceDryRun: string, repositoryRoot?: string }} commands
+ * @param {{ rootApply: string, forceDryRun: string, repositoryRoot?: string, isModeUnknown: boolean }} commands
  * @returns {DoctorIssue | undefined}
  */
-function managedFileIssue({ path, condition }, apply, { rootApply, forceDryRun, repositoryRoot }) {
+function managedFileIssue(
+  { path, condition },
+  apply,
+  { rootApply, forceDryRun, repositoryRoot, isModeUnknown },
+) {
   const { name, reason } = condition;
   /** @type {(level: DoctorIssue["level"], message: string) => DoctorIssue} */
   const issue = (level, message) => ({ level, message, check: "managed-file" });
   // A root-only integration's file in a workspace member is classified at the repository root, so
   // its apply runs there (#925).
-  const run =
-    path.startsWith("../") && repositoryRoot
-      ? `Run ${rootApply} from the repository root, ${repositoryRoot}, adding --config <path> when the recipe is saved elsewhere.`
-      : `Run ${apply}.`;
-  if (name === "pending") return issue("warning", `${reason} ${run}`);
-  if (name === "missing") return issue("error", `${reason} ${run}`);
+  // While the mode is unknown apply stops, and the phase line says what settles that.
+  const run = isModeUnknown
+    ? ""
+    : path.startsWith("../") && repositoryRoot
+      ? ` Run ${rootApply} from the repository root, ${repositoryRoot}, adding --config <path> when the recipe is saved elsewhere.`
+      : ` Run ${apply}.`;
+  if (name === "pending") return issue("warning", `${reason}${run}`);
+  if (name === "missing") return issue("error", `${reason}${run}`);
   if (name === "unreadable") {
     return issue("error", `${reason} apply stops on it too, so make it a readable file.`);
   }
   if (name === "edited") {
+    // Every remedy below ends in a command that stops too, and a removed file would stay removed.
+    if (isModeUnknown) {
+      return issue(
+        "info",
+        `${reason} Leave the file as it is until Calavera can tell whether it manages this project.`,
+      );
+    }
     return issue(
       "info",
       `${reason} To keep the edit, save a copy of the file first, migrate the edit into the project's own configuration, or deselect the integration, so that clean keeps the edited file and reports it. To discard it, restore the contents Calavera recorded, remove the file so that ${apply} writes it again, or run ${forceDryRun}, which lists everything that apply --force would replace.`,
@@ -131,7 +152,7 @@ function managedFileIssue({ path, condition }, apply, { rootApply, forceDryRun, 
  * line. Without a recipe, an artifact's line has no level of its own, so it is a note.
  *
  * @param {import("./project-phase.js").ClassifiedArtifact} artifact
- * @param {string} install
+ * @param {string | undefined} install
  * @returns {DoctorIssue | undefined}
  */
 function artifactIssue({ id, selected, condition }, install) {
@@ -143,7 +164,7 @@ function artifactIssue({ id, selected, condition }, install) {
   if (selected === false) {
     // As artifacts doctor warns only about a deselected entry with a problem (owner decision 6).
     if (!PROBLEMS.has(name)) return undefined;
-    return name === "missing"
+    return name === "missing" && install !== undefined
       ? issue("warning", `${reason} Run ${install}.`)
       : issue("warning", reason);
   }

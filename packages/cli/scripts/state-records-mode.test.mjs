@@ -14,6 +14,7 @@ import { agentBootstrap, applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { textHash } from "../src/utils/hash.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { snapshotDirectory } from "./project-snapshot.mjs";
 import { createTemporaryFixture } from "./vite-plus-fixtures.mjs";
 
 const STATE = ".calavera/state.json";
@@ -67,10 +68,11 @@ const bootstrap = () => agentBootstrap({ json: true, mcpHarness: "skip" });
 
 function clean() {
   const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
-  const { status, stderr } = spawnSync(process.execPath, [cli, "clean", "--yes"], {
+  const { status, stdout, stderr } = spawnSync(process.execPath, [cli, "clean", "--yes"], {
     encoding: "utf8",
   });
   assert.equal(status, 0, stderr);
+  return `${stdout}${stderr}`;
 }
 
 /** @type {[name: string, run: () => Promise<unknown>][]} */
@@ -90,15 +92,15 @@ const WRITERS = [
   ["--init", bootstrap],
 ];
 
-// Nothing was recorded before, so everything in this state comes from this one run. The files are read
+// `--managed --new` records only the mode, so everything in this state comes from this one run. The files are read
 // from disk, because a record that differs from the file reads as an edit by the person.
-test("a first apply without a state records what it wrote", async () => {
+test("the first apply in a new managed project records what it wrote", async () => {
   const guard = "skill-protected-branch-guard";
   const recipe = {
     ...buildRecipe("default", ["editorconfig", "knip", "stylelint"], "npm"),
     ai: [{ id: guard, inputs: { protectedBranch: "main" } }],
   };
-  await inProject({}, async () => {
+  await inProject({ [STATE]: { version: 1, managed: true } }, async () => {
     const services = stubRegistry(new Map([[guard, "0.1.0"]]));
     await applyRecipeObject(
       recipe,
@@ -225,14 +227,15 @@ test("clean records the mode when an earlier release applied the project", async
   );
 });
 
-test("clean does not make the project of an unfinished run that is not managed a managed one", async () => {
+test("clean leaves the records and the tooling of an unfinished run that is not managed, and names eject", async () => {
   await inProject({ [RECIPE]: minimal }, async () => {
-    const gone = [{ path: "gone.txt", hash: "a" }];
-    await writeFile(STATE, JSON.stringify({ version: 1, managed: false, managedFiles: gone }));
-    clean();
-    const state = await readState();
-    assert.deepEqual(state.managedFiles, [], "clean wrote no state");
-    assert.equal(state.managed, false);
+    // The recipe does not select these files, so a managed project would lose them.
+    const managedFiles = [{ path: ".editorconfig", hash: textHash("root = true\n") }];
+    await writeFile(".editorconfig", "root = true\n");
+    await writeFile(STATE, JSON.stringify({ version: 1, managed: false, managedFiles }));
+    const before = await snapshotDirectory();
+    assert.match(clean(), /npm create project-calavera eject/);
+    assert.deepEqual(await snapshotDirectory(), before);
   });
 });
 

@@ -142,6 +142,7 @@ test("a local edit to dependabot.yml is a managed-file conflict, with and withou
   await using project = await copyReleaseFixture("library");
 
   await inDirectory(project.root, async () => {
+    await startManaged();
     await applyRecipeObject(withStryker, applyOptions);
     const edited = `${await readDependabot(project.root)}# edited by hand\n`;
     await writeFile(DEPENDABOT_PATH, edited);

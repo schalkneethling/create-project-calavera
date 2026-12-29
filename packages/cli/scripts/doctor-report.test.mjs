@@ -33,6 +33,7 @@ function phase(fields) {
       baseSkillPresent: false,
       packagesPresent: false,
     },
+    mode: { mode: "managed", directory: "/project", reason: "recorded" },
     rollbackFiles: null,
     ...fields,
   });

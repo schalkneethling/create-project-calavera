@@ -235,6 +235,7 @@ test("eject moves a package folder into .calavera/tmp/ before it deletes it", as
 
 test("apply lists, then deletes, a plan an earlier release left, and never reads it", async () => {
   await inProject(async () => {
+    await startManaged();
     await writeOldPlan("not a plan\n");
 
     const preview = await dryRun();
@@ -440,6 +441,7 @@ test("clean lists, then deletes, only the folders an interrupted eject left", as
 
 test("eject --yes removes .calavera/tmp/ whole, after the list names a file Calavera did not write", async () => {
   await inProject(async () => {
+    await startManaged();
     await apply();
     await mkdir(TMP, { recursive: true });
     await writeFile(`${TMP}/notes.md`, "mine\n");

@@ -91,6 +91,7 @@ function git(args) {
 
 test("the dry run plans the cache block and says why, and writes nothing", async () => {
   await inProject("node_modules/\n", async () => {
+    await startManaged();
     const recipe = recipeWith(["skill-project-goal"]);
     const dryRun = await applyRecipeObject(recipe, { ...applyOptions, dryRun: true }, registry());
 

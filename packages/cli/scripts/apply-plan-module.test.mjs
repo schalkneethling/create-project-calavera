@@ -39,6 +39,7 @@ import { applyRecipeObject } from "../src/index.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 const plainFormatter = async () =>
   /** @type {import("../src/utils/project-formatter.js").ProjectFormatter} */ (
@@ -585,6 +586,7 @@ test("deleting the plan removes an unchanged link itself, keeps a changed one, a
 
 test("the apply summary names the plan a dry run wrote, and the plan an apply removed", async () => {
   await inProject(async () => {
+    await startManaged();
     await writeFile("package.json", '{ "name": "fixture", "scripts": {} }\n');
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
     const options = {

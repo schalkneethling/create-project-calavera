@@ -510,6 +510,7 @@ test("dry_run_apply and apply --dry-run --json say which artifacts they would lo
 
 test("dry_run_apply through the MCP server resolves artifacts from the registry it was given and passes output validation (#1147)", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
     const recipe = recipeWith(["skill-project-goal"]);
     const before = await snapshot();
@@ -977,6 +978,7 @@ function failCommitPartway(t, options = {}) {
 
 test("a commit that fails part way is rolled back and leaves the project unchanged", async (t) => {
   await inProject(async () => {
+    await startManaged();
     const registry = stubRegistry(new Map([["skill-code-review", "0.3.0"]]));
     const before = await snapshot();
     failCommitPartway(t);
@@ -1113,7 +1115,8 @@ test("a directory cleanup failure after a rollback is reported with the install 
         return true;
       },
     );
-    await assert.rejects(() => stat(".calavera"), /ENOENT/);
+    // The mode, which a run records before its first write (ADR-0035, Decision 5).
+    assert.deepEqual(await fsPromises.readdir(".calavera"), ["state.json"]);
     await assert.rejects(() => stat(".agents/skills/code-review"), /ENOENT/);
   });
 });

@@ -974,7 +974,7 @@ test("an unlocked selection whose lookup fails keeps its install command", async
       "skill-project-goal  not installed, update check failed (latest)",
       `  Cause: ${artifact.updateCheckFailure?.reason}.`,
       "  Check the network connection and the npm registry settings, then run: npm create project-calavera artifacts status -- --check-updates",
-      `  Install: ${artifact.installCommand}`,
+      `  Install: ${artifact.installCommand}, and then apply`,
     ]);
     assert.equal(lines[0]?.level, "warn");
   });
@@ -982,6 +982,7 @@ test("an unlocked selection whose lookup fails keeps its install command", async
 
 test("an unlocked selection reports the latest version and the install command", async () => {
   await inProject({ ids: ["skill-project-goal"], locked: [] }, async () => {
+    await startManaged();
     const registry = statusRegistry({ "skill-project-goal": { latest: "0.3.0" } });
     const result = await runArtifactCommand(statusOptions(), registry);
 

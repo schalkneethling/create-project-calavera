@@ -34,6 +34,7 @@ import { IGNORE_NAME, TRANSIENT_ROOT } from "./transient-folder.js";
 import { hookGroupChangeLine, settingsLayoutLine } from "./hook-group-lines.js";
 import { DETAIL, ITEM, info, pushGroup, tense, warn } from "./summary-lines.js";
 import { temporaryFolderLeftoverLine } from "./utils/cleanup.js";
+import { folderInSentence } from "./mode-stops.js";
 import { OVERWRITE_FINDINGS, overwriteLines } from "./overwrites.js";
 import { quoteScriptValue } from "./utils/text.js";
 import { VARLOCK_POINTER, varlockSummaryPointer } from "./varlock.js";
@@ -120,7 +121,7 @@ const installedRecipe = ({ recipe, managed }) =>
  * @param {ApplyResult} result
  * @returns {SummaryLine}
  */
-function completedHeadline({ removals = [] }) {
+export function completedHeadline({ removals = [] }) {
   return isUnfinished(removals)
     ? warn(
         "Calavera applied the recipe, and the tooling is in place, but the cleanup is not finished. What stayed is under Cleanup, with the reason.",
@@ -203,14 +204,21 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
       warn(`${ITEM}${temporaryFolderLeftoverLine(leftover)}`),
     ),
   ]);
-  // Last, because after the cleanup nothing in the project names the packages.
-  if (result.managed === false && result.laterInstallCommand !== undefined) {
-    pushGroup(lines, "Next", [
-      info(`${ITEM}Install the development dependencies with: ${result.laterInstallCommand}`),
-    ]);
-  }
+  pushGroup(lines, "Next", laterInstallLines(result));
 
   return lines;
+}
+
+/**
+ * The command for the packages that a run with `--no-install` left out. A summary ends with it,
+ * because after the cleanup nothing in the project names the packages (ADR-0035, Decision 5).
+ *
+ * @param {ApplyResult} result
+ * @returns {SummaryLine[]}
+ */
+export function laterInstallLines({ managed, laterInstallCommand }) {
+  if (managed !== false || laterInstallCommand === undefined) return [];
+  return [info(`${ITEM}Install the development dependencies with: ${laterInstallCommand}`)];
 }
 
 /**
@@ -219,7 +227,7 @@ export function applySummaryBody(result, { noInstall = false } = {}) {
  * @param {ApplyResult} result
  * @returns {SummaryLine[]}
  */
-function cleanupLines({ dryRun, managed, removals = [], footprintNotes = [] }) {
+export function cleanupLines({ dryRun, managed, removals = [], footprintNotes = [] }) {
   if (managed !== false) return [];
   // A cleanup that kept everything can have found that Calavera manages the project by now.
   const keptAll =
@@ -243,7 +251,11 @@ function cleanupLines({ dryRun, managed, removals = [], footprintNotes = [] }) {
  * @returns {SummaryLine[]}
  */
 export function removalLines(removals) {
-  const removed = removals.filter(({ outcome }) => outcome === "removed").map(({ path }) => path);
+  const removed = removals.filter(({ outcome }) => outcome === "removed");
+  const isEdit = (/** @type {(typeof removals)[number]} */ item) =>
+    "action" in item && item.action === "edit";
+  const whole = removed.filter((item) => !isEdit(item)).map(({ path }) => path);
+  const edited = removed.filter(isEdit).map(({ path }) => path);
   return [
     ...removals.flatMap((item) => {
       if (item.outcome === "removed") return [];
@@ -251,14 +263,29 @@ export function removalLines(removals) {
       const stays = item.outcome === "failed" ? "Could not remove" : "Kept";
       return [warn(`${ITEM}${stays} ${item.path}: ${item.reason}`)];
     }),
-    ...(removed.length > 0 ? [info(`${ITEM}Removed ${removed.join(", ")}`)] : []),
+    ...(whole.length > 0 ? [info(`${ITEM}Removed ${whole.join(", ")}`)] : []),
+    ...(edited.length > 0
+      ? [info(`${ITEM}Removed only Calavera's text from ${edited.join(", ")}`)]
+      : []),
   ];
+}
+
+/**
+ * ADR-0035, Decision 2: one managed folder decides for the whole workspace, so the line names it.
+ *
+ * @param {string | undefined} managedBy
+ */
+function managedLine(managedBy) {
+  if (managedBy === undefined) return "Calavera manages this project.";
+  return `Calavera manages this project, because it manages ${folderInSentence(relative(process.cwd(), managedBy))}, and one workspace has one mode.`;
 }
 
 /** @param {ApplyResult} result @returns {SummaryLine[]} */
 function projectLines(result) {
   return [
     info(`${ITEM}Package manager: ${result.packageManager}`),
+    // For a project that Calavera does not manage, the Cleanup group says so.
+    ...(result.managed === false ? [] : [info(`${ITEM}${managedLine(result.managedBy)}`)]),
     ...result.vitePlus.lines.map((line) => info(`${ITEM}${line}`)),
     ...findingLines(
       result.projectInspection.findings.filter(
@@ -364,7 +391,7 @@ function integrationLines(result, noInstall) {
  * @param {ApplyResult} result
  */
 function fileLines(result) {
-  const { dryRun } = result;
+  const { dryRun, managed } = result;
   /** @type {Set<string>} */
   const listed = new Set();
   const wiringPaths = new Set(result.wiringChanges.map(({ path }) => path));
@@ -379,7 +406,7 @@ function fileLines(result) {
 
   for (const change of result.changes) {
     if (change.category === "ai" || wiringPaths.has(change.path)) continue;
-    const line = fileChangeLine(change, dryRun);
+    const line = fileChangeLine(change, dryRun, managed !== false);
     if (line === undefined) continue;
     lines.push(info(`${ITEM}${line}`));
     listed.add(change.path);
@@ -424,9 +451,10 @@ function fileLines(result) {
 /**
  * @param {Change} change
  * @param {boolean} dryRun
+ * @param {boolean} managed Calavera owns no file in a project that it does not manage.
  * @returns {string | undefined}
  */
-function fileChangeLine(change, dryRun) {
+function fileChangeLine(change, dryRun, managed) {
   const { path } = change;
   if (change.type === "unchanged") return `Unchanged ${path}`;
   // #1566: `apply --tool` adds integrations to the recipe.
@@ -440,7 +468,7 @@ function fileChangeLine(change, dryRun) {
     return `${tense(dryRun, "Would remove", "Removed")} ${path}: ${change.reason}`;
   }
   if (change.type !== "write") return undefined;
-  if (change.ownership === "calavera") {
+  if (change.ownership === "calavera" && managed) {
     return dryRun ? `Would write and own ${path}` : `Wrote ${path}, which Calavera owns`;
   }
   if (change.action === "scaffold")

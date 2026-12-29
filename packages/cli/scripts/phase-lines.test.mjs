@@ -67,7 +67,7 @@ test("each phase has the doctors' level in artifacts doctor and is a note in art
 test("each phase line names its remedy with the recipe's runner and config path", () => {
   assert.equal(
     line({ phase: "unmanaged" }).message,
-    `No recipe, state, or lock exists here, so Calavera does not manage this project. Pass --config <path> when the recipe is saved elsewhere, or run ${RUN} init ${FLAGS} to start.`,
+    "No recipe, state, or lock exists here, so Calavera does not manage this project. That is expected after an apply or an eject. If the recipe is saved elsewhere, pass --config <path>. Only --managed --new creates a project that Calavera manages.",
   );
   assert.equal(
     line({ phase: "bootstrapped" }).message,

@@ -162,7 +162,8 @@ export function nextPackageScriptRecords(previous, planned, projectScripts) {
  *
  * @param {KeptScript} kept
  * @param {boolean} runsMissingLint
- * @param {string} forceDryRun The dry run with `--force`.
+ * @param {string | undefined} forceDryRun The dry run with `--force`, or undefined when no recipe is
+ *   there for it to read (ADR-0035, Decision 4).
  * @returns {import("./index.js").ProjectInspectionFinding}
  */
 export function projectOwnedScriptFinding(
@@ -179,6 +180,10 @@ export function projectOwnedScriptFinding(
       runsMissingLint
         ? ' It runs "lint", which package.json no longer defines after this apply, so quality fails until you replace it.'
         : ""
-    } To replace it with Calavera's value, run: \`${forceDryRun}\`. It lists everything \`--force\` would replace, not only this script.`,
+    } ${
+      forceDryRun === undefined
+        ? "To use Calavera's value, change the script in package.json yourself."
+        : `To replace it with Calavera's value, run: \`${forceDryRun}\`. It lists everything \`--force\` would replace, not only this script.`
+    }`,
   };
 }

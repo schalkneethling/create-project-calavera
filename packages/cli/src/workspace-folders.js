@@ -7,13 +7,9 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 
 import { parse as parseYAML } from "yaml";
 
-import {
-  LOCK_PATH,
-  STATE_PATH,
-  TRANSACTION_PATH,
-  firstLinkedFolder,
-} from "./artifact-lifecycle.js";
+import { firstLinkedFolder } from "./artifact-lifecycle.js";
 import { CONFIG_FILE } from "./project-local-commands.js";
+import { LOCK_PATH, STATE_PATH, TRANSACTION_PATH } from "./record-paths.js";
 import { findRepositoryRoot, isUnreachableGitEntry } from "./repository-root.js";
 import { JSONParseError, isPathBelow, parseJSON } from "./utils/fs.js";
 import { isPlainObject } from "./utils/guards.js";

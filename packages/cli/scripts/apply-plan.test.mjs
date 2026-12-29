@@ -539,6 +539,7 @@ function leaveTransactionPending(t) {
 
 test("apply_recipe rolls back a transaction interrupted during its commit before the plan check, and the plan then matches", async (t) => {
   await inProject(async () => {
+    await startManaged();
     const releases = new Map([["skill-code-review", "0.3.0"]]);
     const registry = movingRegistry(releases);
     const recipe = recipeWith(["skill-code-review"]);
@@ -615,6 +616,7 @@ test("a refusal after a rollback keeps the refusal, with its code, as its cause"
 
 test("a plan an apply without artifacts cannot read is reported as a leftover and kept, and never stops it", async () => {
   await inProject(async (project) => {
+    await startManaged();
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     await callMcpTool("dry_run_apply", { recipe: recipeWith([GOAL]) }, registry);
     await fsPromises.chmod(APPLY_PLAN_PATH, 0o000);

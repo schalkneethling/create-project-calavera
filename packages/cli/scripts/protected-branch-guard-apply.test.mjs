@@ -88,6 +88,7 @@ test("compose_recipe reports the protected branch input with the repository's de
 
 test("dry_run_apply shows the wiring and the warnings, returns the recipe with the value filled in, and writes nothing", async () => {
   await inProject(async (registry) => {
+    await startManaged();
     const before = await snapshot();
     const { result } = await callMcpTool("dry_run_apply", { recipe: composed() }, registry);
 

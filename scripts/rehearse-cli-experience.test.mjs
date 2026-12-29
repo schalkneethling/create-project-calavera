@@ -38,6 +38,8 @@ import {
   watchDeveloperState,
 } from "./rehearse-cli-experience.mjs";
 import {
+  assertToolchainRuns,
+  cleanupViolations,
   APP_FIXTURE,
   assertDryRunWroteOnlyPlan,
   assertPlannedCopiesWritten,
@@ -1120,6 +1122,57 @@ test("the script-name mask covers the Project group's kept script line, and noth
       "knip",
     ]),
     ["knip is printed 2 times"],
+  );
+});
+
+test("the Cleanup group goes on after the text of a shared file, and nothing in it counts as listed (ADR-0035)", () => {
+  const output = [
+    "Files:",
+    "  Would write .coderabbit.yaml",
+    "",
+    "Cleanup:",
+    "  AGENTS.md (unedited)",
+    "    Afterward:",
+    '      "# Mine"',
+    "  .coderabbit.yaml (unedited)",
+    "",
+    "Notes:",
+    "  Read docs/after.md",
+  ].join("\n");
+  assert.deepEqual(listingViolations(output, [".coderabbit.yaml"]), []);
+  assert.deepEqual(
+    cleanupViolations(output, [{ path: "AGENTS.md" }, { path: ".coderabbit.yaml" }]),
+    [],
+  );
+  // A file that only another group names is missing.
+  assert.deepEqual(cleanupViolations(output, [{ path: "docs/after.md" }]), [
+    "docs/after.md is not under Cleanup",
+  ]);
+  // So is one that only the text of a file, or a longer path, holds.
+  for (const path of ["Mine", "rabbit.yaml", "AGENTS"]) {
+    assert.deepEqual(cleanupViolations(output, [{ path }]), [`${path} is not under Cleanup`]);
+  }
+  const finished = [
+    "Cleanup:",
+    "  Kept docs/kept.md: it changed.",
+    "  Could not remove docs/failed.md: busy.",
+    "  Removed calavera.config.json, .agents/skills/calavera",
+    "  Removed only Calavera's text from .mcp.json, .gitignore",
+  ].join("\n");
+  const paths = [
+    "docs/kept.md",
+    "docs/failed.md",
+    "calavera.config.json",
+    ".agents/skills/calavera",
+    ".mcp.json",
+    ".gitignore",
+  ];
+  assert.deepEqual(
+    cleanupViolations(
+      finished,
+      paths.map((path) => ({ path })),
+    ),
+    [],
   );
 });
 
@@ -2640,6 +2693,23 @@ test("the app probe check fails when the hook leaves a dot folder's file as it w
   });
 });
 
+test("the toolchain check runs a script that the dry run planned, also when apply left it out", async () => {
+  await writeFile(join(scratch, "package.json"), JSON.stringify({ scripts: { dev: "vp dev" } }));
+  /** @type {string[]} */
+  const calls = [];
+  const context = {
+    run: async (/** @type {string} */ _command, /** @type {string[]} */ args) => {
+      calls.push(args.join(" "));
+      return { exitCode: args.includes("knip") ? 1 : 0, output: "no script", display: "pnpm" };
+    },
+  };
+  await assert.rejects(
+    assertToolchainRuns(/** @type {any} */ (context), scratch, ["dev"], "after", ["knip"]),
+    /pnpm run knip/,
+  );
+  assert.deepEqual(calls, ["exec vp check", "run knip"]);
+});
+
 test("the app vp check check fails when vp check does, and names its output", async () => {
   /** @param {number} exitCode */
   const contextWith = (exitCode) => ({
@@ -3368,35 +3438,41 @@ test("a --new check names a project without Vite+ and a Plug'n'Play project that
 });
 
 test("the flow project records the Vite+ it installed and fails when it is not the run's (#1090)", async () => {
-  const check = cliExperienceChecks.find(({ id }) => id === "init-output");
-  assert.ok(check);
-  for (const [layout, recorded] of [
-    [(/** @type {string} */ project) => writeNodeModulesProject(project, "1.5.0"), "1.5.0"],
-    [(/** @type {string} */ project) => mkdir(project, { recursive: true }), "not installed"],
+  for (const [id, label, command] of [
+    ["init-output", "the project that is not managed", /pnpm create vite-plus vite:library/],
+    ["apply-dry-run-output", "the flow project", /calavera-bin .*--managed --new vite:library/],
   ]) {
-    const root = await mkdtemp(join(scratch, "flow-version-"));
-    await mkdir(join(root, "projects"));
-    /** @type {Record<string, string>} */
-    const recordedVersions = {};
-    const context = {
-      dirs: { projects: join(root, "projects") },
-      vitePlusVersion: "1.6.0",
-      versions: recordedVersions,
-      runOrThrow: async (
-        /** @type {string} */ _command,
-        /** @type {string[]} */ _args,
-        /** @type {{ cwd: string }} */ { cwd },
-      ) => {
-        await layout(join(cwd, "app"));
-      },
-    };
-    await assert.rejects(check.run(context), (error) => {
-      assert.ok(error instanceof CheckFailure);
-      assert.match(error.expected, /the flow project to install Vite\+ 1\.6\.0/);
-      assert.match(error.command, /pnpm create vite-plus vite:library/);
-      return true;
-    });
-    assert.equal(recordedVersions["Vite+ installed in the flow project"], recorded);
+    const check = cliExperienceChecks.find((candidate) => candidate.id === id);
+    assert.ok(check);
+    for (const [layout, recorded] of [
+      [(/** @type {string} */ project) => writeNodeModulesProject(project, "1.5.0"), "1.5.0"],
+      [(/** @type {string} */ project) => mkdir(project, { recursive: true }), "not installed"],
+    ]) {
+      const root = await mkdtemp(join(scratch, "flow-version-"));
+      await mkdir(join(root, "projects"));
+      /** @type {Record<string, string>} */
+      const recordedVersions = {};
+      const context = {
+        dirs: { projects: join(root, "projects") },
+        vitePlusVersion: "1.6.0",
+        versions: recordedVersions,
+        calavera: { bin: "calavera-bin" },
+        runOrThrow: async (
+          /** @type {string} */ _command,
+          /** @type {string[]} */ _args,
+          /** @type {{ cwd: string }} */ { cwd },
+        ) => {
+          await layout(join(cwd, "app"));
+        },
+      };
+      await assert.rejects(check.run(context), (error) => {
+        assert.ok(error instanceof CheckFailure);
+        assert.equal(error.expected, `${label} to install Vite+ 1.6.0`);
+        assert.match(error.command, command);
+        return true;
+      });
+      assert.equal(recordedVersions[`Vite+ installed in ${label}`], recorded);
+    }
   }
 });
 

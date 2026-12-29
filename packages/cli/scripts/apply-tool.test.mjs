@@ -645,6 +645,7 @@ for (const [name, integrations, tools] of [
 ]) {
   test(`in process: an edit saved to the recipe while ${name} waits at a prompt is kept, and apply stops before writing the recipe (#1568)`, async () => {
     await using fixture = await copyReleaseFixture("library");
+    await startManaged(fixture.root);
     const path = join(fixture.root, "calavera.config.json");
     const text = recipeText()
       .replace('"packageManager": "npm"', '"packageManager": "pnpm"')
