@@ -2186,7 +2186,11 @@ export const APP_FIXTURE = "packages/cli/fixtures/vite-plus/1.11.0/application";
  * its pre-commit block means Calavera also writes `.vite-hooks/pre-commit`, which the hook runs.
  */
 const APP_TOOLS = ["bombadil", "fast-check", "typescript-types-rules"];
-const APP_AI_ARTIFACTS = ["skill-protected-branch-guard", "agent-technical-devils-advocate"];
+const APP_AI_ARTIFACTS = [
+  "skill-protected-branch-guard",
+  "agent-technical-devils-advocate",
+  "skill-typescript-types",
+];
 
 /**
  * Where init and apply must have written, as paths relative to the project: the recipe that init
@@ -2365,10 +2369,27 @@ function reportedRules(output) {
   );
 }
 
+/**
+ * Throws unless lint:types failed and reported exactly `findings`.
+ *
+ * @param {CommandResult} result
+ * @param {string[]} findings The sorted rule names, once for each finding.
+ */
+function assertReportedRules(result, findings) {
+  const reported = reportedRules(result.output).toSorted();
+  if (result.exitCode !== 1 || reported.join() !== findings.join()) {
+    throw new CheckFailure({
+      expected: `lint:types to exit with 1 and report ${findings.join(", ")}`,
+      actual: `${describeExit(result)}, reported ${reported.join(", ") || "nothing"}\n${tail(result.output)}`,
+      command: result.display,
+    });
+  }
+}
+
 const appChecks = [
   {
     id: "app-vp-check",
-    name: "In a committed vp create app, a recipe with bombadil, fast-check, the TypeScript type rules, a skill, and an agent applies, and vp check passes",
+    name: "In a committed vp create app, a recipe with bombadil, fast-check, the TypeScript type rules, two skills, and an agent applies, and vp check passes",
     issues: ["#1581"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
@@ -2448,8 +2469,8 @@ const appChecks = [
   },
   {
     id: "app-lint-types",
-    name: "lint:types reports each type rule once in the app, whatever its own lint settings say",
-    issues: ["#1643"],
+    name: "lint:types reports each type rule once in the app, which has the typescript-types skill, whatever its own lint settings say",
+    issues: ["#1643", "#1645"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
       const { project } = await appApply(context);
@@ -2467,20 +2488,66 @@ const appChecks = [
         assertExitZero(await lintTypes());
 
         await writeFile(probe, TYPE_RULES_PROBE);
-        const result = await lintTypes();
-        const reported = reportedRules(result.output).toSorted();
-        if (result.exitCode !== 1 || reported.join() !== TYPE_RULES_FINDINGS.join()) {
-          throw new CheckFailure({
-            expected: `lint:types to exit with 1 and report ${TYPE_RULES_FINDINGS.join(", ")}`,
-            actual: `${describeExit(result)}, reported ${reported.join(", ") || "nothing"}\n${tail(result.output)}`,
-            command: result.display,
-          });
-        }
+        assertReportedRules(await lintTypes(), TYPE_RULES_FINDINGS);
       } finally {
         // The other app checks use the same project.
         await rm(probe, { force: true });
         await writeFile(config, original);
       }
+    },
+  },
+];
+
+/** What the project without Vite+ selects: the skill, and the rules it requires (ADR-0036). */
+const NO_VITE_PLUS_TOOLS = ["typescript-types-rules"];
+const NO_VITE_PLUS_AI_ARTIFACTS = ["skill-typescript-types"];
+
+/** Without Vite+, ast-grep checks all nine rules, one finding each in the probe. */
+const AST_GREP_FINDINGS = [
+  "no-explicit-any",
+  "no-inferrable-annotation",
+  "no-non-null-assertion",
+  "no-ts-ignore",
+  "no-type-assertion",
+  "no-unvalidated-json-parse",
+  "suppression-needs-reason",
+  "switch-default-hides-new-cases",
+  "ts-expect-error-needs-reason",
+];
+
+const noVitePlusChecks = [
+  {
+    id: "no-vite-plus-lint-types",
+    name: "In a project without Vite+, a recipe with the typescript-types skill and its rules applies, lint:types reports each rule once, and a frozen install passes",
+    issues: ["#1645"],
+    /** @param {RehearsalContext} context */
+    run: async (context) => {
+      const project = join(context.dirs.projects, "no-vite-plus");
+      await mkdir(join(project, "src"), { recursive: true });
+      await writeFile(
+        join(project, "package.json"),
+        `${JSON.stringify({ name: "no-vite-plus", private: true, type: "module" }, null, 2)}\n`,
+      );
+      await context.runOrThrow("git", ["init", "--quiet"], { cwd: project });
+      await initRecipe(context, project, "minimal", NO_VITE_PLUS_TOOLS, NO_VITE_PLUS_AI_ARTIFACTS);
+      assertExitZero(await context.run(context.calavera.bin, ["apply", "--yes"], { cwd: project }));
+      const skill = join(project, ".agents", "skills", "typescript-types", "SKILL.md");
+      if (!existsSync(skill)) {
+        throw new CheckFailure({
+          expected: "apply to install the typescript-types skill",
+          actual: `${skill} is missing`,
+          command: `(cd ${project} && ${context.calavera.bin} apply --yes)`,
+        });
+      }
+      await context.runOrThrow("pnpm", ["install", "--frozen-lockfile"], { cwd: project });
+
+      const probe = join(project, "src", "calavera-types-probe.ts");
+      const lintTypes = () =>
+        context.run("pnpm", ["run", "lint:types"], { cwd: project, timeout: 5 * 60_000 });
+      await writeFile(probe, "export {};\n");
+      assertExitZero(await lintTypes());
+      await writeFile(probe, TYPE_RULES_PROBE);
+      assertReportedRules(await lintTypes(), AST_GREP_FINDINGS);
     },
   },
 ];
@@ -2491,6 +2558,7 @@ export const cliExperienceChecks = [
   ...plainChecks,
   ...commitChecks,
   ...appChecks,
+  ...noVitePlusChecks,
   versionNoticeCheck,
   ...driftChecks,
   ...ejectChecks,

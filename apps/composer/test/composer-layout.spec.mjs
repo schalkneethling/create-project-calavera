@@ -462,3 +462,131 @@ test("repository controls require CodeQL results by default and accept an empty 
     "https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository",
   );
 });
+
+// #1645, ADR-0036, Decision 6: both entries need CLI 8.1.0, and apply refuses a recipe with the
+// skill and without the rules, so the page reports it before the recipe leaves.
+test("the type rules and the typescript-types skill are offered from CLI 8.1.0", async ({
+  page,
+}) => {
+  const rules = page.locator('[name="integration"][value="typescript-types-rules"]');
+  const skill = page.locator('[name="aiArtifact"][value="skill-typescript-types"]');
+
+  await openComposer(page, "8.0.0");
+  await expect(rules).toHaveCount(0);
+  await expect(skill).toHaveCount(0);
+
+  await openComposer(page, "8.1.0");
+  await expect(rules).toBeAttached();
+  await expect(skill).toBeAttached();
+});
+
+test("the skill without its rules is reported, and Download and Save write nothing", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    globalThis.savePickerCalls = 0;
+    globalThis.showSaveFilePicker = async () => {
+      globalThis.savePickerCalls += 1;
+      throw new DOMException("Cancelled by the test.", "AbortError");
+    };
+  });
+  let downloads = 0;
+  page.on("download", () => (downloads += 1));
+  await openComposer(page, "8.1.0");
+
+  const status = page.locator("#recipe-problem");
+  const skill = page.getByRole("checkbox", { name: "TypeScript types", exact: true });
+  const problem = page.locator("#artifact-problem-skill-typescript-types");
+  const download = page.getByRole("button", { name: "Download JSON" });
+  const save = page.getByRole("button", { name: "Save calavera.config.json" });
+  await expect(status).toHaveText("");
+  await expect(problem).toBeHidden();
+
+  await skill.check();
+  await expect(status).toHaveRole("status");
+  await expect(status).toHaveText(
+    "TypeScript types needs the TypeScript type rules integration, so the recipe cannot be saved or downloaded.",
+  );
+  await expect(problem).toBeVisible();
+  await expect(skill).toHaveAccessibleDescription(
+    /Select the TypeScript type rules integration, or clear this artifact\./,
+  );
+  // The checkbox keeps the artifact's notes beside the problem.
+  const notes = "Needs the typescript-types-rules integration in the same recipe.";
+  await expect(skill).toHaveAccessibleDescription(
+    `${notes} Select the TypeScript type rules integration, or clear this artifact.`,
+  );
+  // A change that leaves the problem as it was does not rewrite the status, which would announce
+  // it again.
+  await status.evaluate((node) => {
+    globalThis.statusWrites = 0;
+    new MutationObserver((records) => (globalThis.statusWrites += records.length)).observe(node, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  });
+  await page.getByRole("radio", { name: "pnpm" }).check();
+  await expect(page.locator("#recipe-summary")).toContainText("pnpm");
+  expect(await page.evaluate(() => globalThis.statusWrites)).toBe(0);
+  await expect(download).toHaveAccessibleDescription(/cannot be saved or downloaded/);
+  await expect(save).toHaveAccessibleDescription(/cannot be saved or downloaded/);
+
+  // The refusal leads back to the skill, even from another artifact tab.
+  for (const button of [download, save]) {
+    await page.getByRole("tab", { name: /Hooks/ }).click();
+    await button.click();
+    await expect(skill).toBeFocused();
+  }
+  expect(await skill.evaluate((input) => input.validationMessage)).toBe(
+    "Select the TypeScript type rules integration, or clear this artifact.",
+  );
+  expect(await page.evaluate(() => globalThis.savePickerCalls)).toBe(0);
+  expect(downloads).toBe(0);
+
+  // Clearing the skill is one way out.
+  await skill.uncheck();
+  await expect(status).toHaveText("");
+  await expect(problem).toBeHidden();
+  await expect(skill).toHaveAccessibleDescription(notes);
+  expect(await skill.evaluate((input) => input.validity.valid)).toBe(true);
+});
+
+test("adding the rules lets the recipe be downloaded", async ({ page }) => {
+  await openComposer(page, "8.1.0");
+  const skill = page.getByRole("checkbox", { name: "TypeScript types", exact: true });
+  const rules = page.getByRole("checkbox", { name: "TypeScript type rules" });
+  await skill.check();
+
+  await page.getByRole("button", { name: "Add TypeScript type rules" }).click();
+  await expect(rules).toBeChecked();
+  await expect(skill).toBeFocused();
+  await expect(page.locator("#recipe-problem")).toHaveText("");
+  await expect(page.locator("#artifact-problem-skill-typescript-types")).toBeHidden();
+
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download JSON" }).click();
+  const recipe = JSON.parse(await readFile(await (await downloading).path(), "utf8"));
+  expect(recipe.integrations).toContain("typescript-types-rules");
+  expect(recipe.ai).toEqual([{ id: "skill-typescript-types" }]);
+
+  // A new profile resets the integrations, so the problem returns.
+  await page.getByRole("radio", { name: "Default" }).check();
+  await expect(page.locator("#artifact-problem-skill-typescript-types")).toBeVisible();
+});
+
+test("on a narrow screen the sticky Save button opens the skill's group", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await openComposer(page, "8.1.0");
+  const toggle = page.locator("#artifact-group-toggle-skills");
+  const skill = page.getByRole("checkbox", { name: "TypeScript types", exact: true });
+  await toggle.click();
+  await skill.check();
+  await toggle.click();
+  await expect(skill).toBeHidden();
+
+  await page.getByRole("button", { name: "Save recipe" }).click();
+
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(skill).toBeFocused();
+});

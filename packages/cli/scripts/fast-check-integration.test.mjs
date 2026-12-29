@@ -29,7 +29,7 @@ const cliPath = fileURLToPath(new URL("../bin/create-project-calavera.js", impor
 // ADR-0028 Decision 2: the entry omits vitePlusReason, so the stop falls back to ADR-0009's reason,
 // not to the Vitest reason of an integration that runs the project's tests.
 const vitePlusRefusal =
-  "fast-check needs a project that Vite+ manages, because Calavera provides no JavaScript or TypeScript tooling to a project that has not adopted Vite+, and Vite+ does not manage this project. The dry run and apply stop before writing anything. Run vp create or vp migrate to adopt Vite+, then apply again, or remove fast-check from this recipe.";
+  "fast-check needs a project that Vite+ manages, because Calavera provides no JavaScript or TypeScript test tooling to a project that has not adopted Vite+, and Vite+ does not manage this project. The dry run and apply stop before writing anything. Run vp create or vp migrate to adopt Vite+, then apply again, or remove fast-check from this recipe.";
 const workspaceRootRefusal =
   "fast-check applies in each workspace member, not at the workspace root. The dry run and apply stop before writing anything. Apply a recipe that selects fast-check from each workspace member (cd <member> && pnpm dlx create-project-calavera apply --dry-run), and remove fast-check from this recipe.";
 
