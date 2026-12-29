@@ -1720,8 +1720,7 @@ const guidanceTableFiles = [
  * Runs the version script in a repository that holds this checkout's earlier-guidance table, with a
  * stand-in for Changesets that gives the CLI `version`.
  */
-async function versionGuidanceTable(t, { version, edit = (contents) => contents }) {
-  const directory = await temporaryFolder(t, "calavera-version-guidance-");
+async function versionGuidanceTable(directory, { version, edit = (contents) => contents }) {
   const before = {};
   for (const file of guidanceTableFiles) {
     before[file] = edit(await readFile(join(root, file), "utf8"), file);
@@ -1751,7 +1750,7 @@ writeFileSync(${JSON.stringify(manifest)}, ${JSON.stringify(
   const [table, epochs] = await Promise.all(
     guidanceTableFiles.map((file) => readFile(join(directory, file), "utf8")),
   );
-  return { directory, before, table, epochs };
+  return { before, table, epochs };
 }
 
 /** The `releases` lists of each kind in earlier-guidance.js, read from the module itself. */
@@ -1774,17 +1773,22 @@ function releasesOf(templates) {
 
 test("versioning lists a new CLI version in the last template of each kind (#1405)", async (t) => {
   // Longer than one line of the source file, so the result also has to be formatted.
-  const version = "99.0.0-next.12345678901234567890123456789012345678901234567890";
-  const { directory, before, table, epochs } = await versionGuidanceTable(t, { version });
+  const version = `99.0.0-next.${"1".repeat(90)}`;
+  const onSeveralLines = (contents) =>
+    contents.replaceAll(/releases: \["([\d.]+)"\],/g, 'releases: [\n      "$1",\n    ],');
+  for (const edit of [undefined, onSeveralLines]) {
+    const directory = await temporaryFolder(t, "calavera-version-guidance-");
+    const { before, table, epochs } = await versionGuidanceTable(directory, { version, edit });
 
-  const expected = releasesOf(JSON.parse(before[guidanceTableFiles[1]]));
-  for (const templates of Object.values(expected)) templates.at(-1).push(version);
-  assert.deepEqual(releasesOf(JSON.parse(epochs)), expected);
-  assert.deepEqual(await tableReleases(table), expected);
-  execFileSync(join(root, "node_modules", ".bin", "oxfmt"), ["--check", guidanceTableFiles[0]], {
-    cwd: directory,
-    stdio: "pipe",
-  });
+    const expected = releasesOf(JSON.parse(before[guidanceTableFiles[1]]));
+    for (const templates of Object.values(expected)) templates.at(-1).push(version);
+    assert.deepEqual(releasesOf(JSON.parse(epochs)), expected);
+    assert.deepEqual(await tableReleases(table), expected);
+    execFileSync(join(root, "node_modules", ".bin", "oxfmt"), ["--check", guidanceTableFiles[0]], {
+      cwd: directory,
+      stdio: "pipe",
+    });
+  }
 });
 
 test("versioning leaves the table alone when a template lists the CLI version (#1405)", async (t) => {
@@ -1792,18 +1796,27 @@ test("versioning leaves the table alone when a template lists the CLI version (#
   // The last template: a pull request that changed the text listed the release ahead of time.
   // An earlier template: the text changed, and this run does not release the CLI.
   for (const version of [guidance.at(-1).releases.at(-1), guidance.at(-2).releases.at(-1)]) {
-    const { before, table, epochs } = await versionGuidanceTable(t, { version });
+    const { before, table, epochs } = await versionGuidanceTable(
+      await temporaryFolder(t, "calavera-version-guidance-"),
+      { version },
+    );
     assert.equal(table, before[guidanceTableFiles[0]], version);
     assert.equal(epochs, before[guidanceTableFiles[1]], version);
   }
 });
 
 test("versioning fails, naming the file, when it cannot find a kind's templates (#1405)", async (t) => {
+  const directory = await temporaryFolder(t, "calavera-version-guidance-");
   await assert.rejects(
-    versionGuidanceTable(t, {
+    versionGuidanceTable(directory, {
       version: "99.0.0",
       edit: (contents) => contents.replace("const SECTION = [", "const SECTIONS = ["),
     }),
     /earlier-guidance\.js.*SECTION/,
+  );
+  // The other file could have been listed, and is left alone too.
+  assert.equal(
+    await readFile(join(directory, guidanceTableFiles[1]), "utf8"),
+    await readFile(join(root, guidanceTableFiles[1]), "utf8"),
   );
 });
