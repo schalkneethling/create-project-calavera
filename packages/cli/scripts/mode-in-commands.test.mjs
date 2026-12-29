@@ -826,6 +826,41 @@ test("artifacts status and doctor name no command that stops while the mode is u
     );
   });
 
+  // An edited managed file, and an output without a record: apply can neither write the first again
+  // nor check the second, so no report says to remove a file or to run a dry run.
+  const skill = ".agents/skills/project-goal";
+  const edited = {
+    ...UNKNOWN,
+    [RECIPE]: json(withSkill),
+    [STATE]: json({
+      version: 1,
+      managed: false,
+      managedFiles: [{ path: ".editorconfig", hash: textHash("root = true\n") }],
+    }),
+    ".editorconfig": "root = false\n",
+    [join(skill, "SKILL.md")]: "mine\n",
+  };
+  await inProject(edited, async () => {
+    for (const command of [["artifacts", "status"], ["artifacts", "doctor"], ["doctor"]]) {
+      for (const flags of [[], ["--json"]]) {
+        const { output } = cli(...command, ...flags);
+        assert.ok(output.includes(`${skill} already exists without a state record`), output);
+        assert.match(output, /To keep your file, rename or move it/, output);
+        assert.doesNotMatch(output, /--dry-run|--force|remove the file/, output);
+        assert.doesNotMatch(output, /calavera (artifacts (install|update)|apply)\b/, output);
+      }
+    }
+    assert.match(
+      cli("doctor").output,
+      /\.editorconfig differs from what the state records.* Leave the file as it is until Calavera can tell whether it manages this project\./,
+    );
+    // The control: once the mode is known, the same files get the remedies that work there.
+    await writeFile(BROKEN, json({ version: 1, managed: false }));
+    const { output: known } = cli("doctor");
+    assert.match(known, /remove the file so that .* apply writes it again/, known);
+    assert.match(known, /apply -- --dry-run to see whether apply accepts it/, known);
+  });
+
   // The remedy for a leftover lock, which deletes it, does not fit: the project can be managed.
   const files = {
     ...UNKNOWN,

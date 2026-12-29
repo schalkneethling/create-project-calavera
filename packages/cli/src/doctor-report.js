@@ -49,12 +49,13 @@ export function phaseIssues(result, { recipe, config, pendingMessage, repository
   // command names none and the remedy says to add it.
   const rootApply = calaveraCommand(recipe, CONFIG_FILE, ["apply"]);
   const forceDryRun = calaveraCommand(recipe, config, ["apply"], ["--dry-run", "--force"]);
+  const isModeUnknown = result.mode?.mode === "unknown";
   for (const file of result.managedFiles) {
     const issue = managedFileIssue(file, apply, {
       rootApply,
       forceDryRun,
       repositoryRoot,
-      isModeUnknown: result.mode?.mode === "unknown",
+      isModeUnknown,
     });
     if (issue) issues.push(issue);
   }
@@ -81,7 +82,7 @@ export function phaseIssues(result, { recipe, config, pendingMessage, repository
         level: "info",
         check: "artifact",
         artifact: artifact.id,
-        ...unrecordedFileNote(artifact.id, file, { recipe, config }),
+        ...unrecordedFileNote(artifact.id, file, { recipe, config, isModeUnknown }),
       });
     }
   }
@@ -122,6 +123,13 @@ function managedFileIssue(
     return issue("error", `${reason} apply stops on it too, so make it a readable file.`);
   }
   if (name === "edited") {
+    // Every remedy below ends in a command that stops too, and a removed file would stay removed.
+    if (isModeUnknown) {
+      return issue(
+        "info",
+        `${reason} Leave the file as it is until Calavera can tell whether it manages this project.`,
+      );
+    }
     return issue(
       "info",
       `${reason} To keep the edit, save a copy of the file first, migrate the edit into the project's own configuration, or deselect the integration, so that clean keeps the edited file and reports it. To discard it, restore the contents Calavera recorded, remove the file so that ${apply} writes it again, or run ${forceDryRun}, which lists everything that apply --force would replace.`,
