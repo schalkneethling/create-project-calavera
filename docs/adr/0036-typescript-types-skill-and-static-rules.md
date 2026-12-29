@@ -1,6 +1,6 @@
 # ADR-0036: The typescript-types Skill Ships With the Rules That Check It, Split With the Linter in Vite+
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-29, Schalk Neethling)
 - **Date:** 2026-12-29
 - **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1642
 - **Decides:** the terms on which Calavera offers the `typescript-types` skill and its nine static rules (#1595): which tool checks each rule, what a project without Vite+ gets, how the rule files are kept current, and what ties the skill to the rules. It makes one exception to [ADR-0009](./0009-no-js-ts-toolchain-for-any-project.md) and one to [ADR-0013](./0013-quality-runs-vite-plus-checks.md), Decision 1, and leaves the rest of both in force.
