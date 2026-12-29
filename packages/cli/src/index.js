@@ -254,6 +254,8 @@ import {
   STRYKER_ID,
 } from "./stryker-options.js";
 import { BOMBADIL_ID, bombadilFindings } from "./bombadil-options.js";
+import { formatApprovalRecords, readApprovalRecords } from "./approval-record.js";
+import { planBuildApprovals, PNPM_WORKSPACE_FILE } from "./build-approval.js";
 
 import {
   aiArtifactOutputPaths,
@@ -325,6 +327,12 @@ import {
   STRYKER_CONFIG_PATH,
 } from "./project-inspection.js";
 import { calaveraCommand } from "./project-local-commands.js";
+import {
+  hasTypeScriptFiles,
+  LINT_TYPES_SCRIPT,
+  LINT_TYPES_WRAPPER_PATH,
+  TYPESCRIPT_TYPES_RULES_ID,
+} from "./typescript-types-options.js";
 import {
   assertKnownProfile,
   composeRecipe,
@@ -484,6 +492,8 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {import("./github-repository-controls.js").DependabotGroups} [dependabotGroups] The Dependabot groups the integration needs in the managed .github/dependabot.yml when the recipe also selects github-repository-controls (#880).
  * @property {string} [appliesAt] "repository-root" for an integration that applies only at the repository root, "package" for one that applies in a single-package project or a workspace member but not at a workspace root.
  * @property {string} [standaloneScript] The package.json script the integration adds that `quality` does not run, named in the Composer and the MCP descriptions (ADR-0014 Decision 3).
+ * @property {string} [existingCodeScript] The package.json script the integration adds that also checks code the project already has, so the notes say that it may fail at first (ADR-0036 Decision 8).
+ * @property {string[]} [allowBuilds] The dependencies whose install script the install command approves where pnpm installs them (ADR-0036 Decision 7).
  * @property {boolean} [requiresVitePlus] The integration needs a project that apply delegates to Vite+, so the dry run and apply stop before writing anything anywhere else (ADR-0009, ADR-0014 Decision 2, ADR-0027 Decision 2).
  * @property {string} [vitePlusReason] Why the integration needs Vite+, as the clause after "because" in the stop's message; without it, the message gives the reason for an integration that runs the project's tests, or ADR-0009's.
  * @property {boolean} [runsProjectTests] The integration runs the project's own tests, so the dry run warns when no file matches the test files of the selected runner (ADR-0014).
@@ -1253,26 +1263,32 @@ async function isPnpmWorkspaceRoot(directory) {
  * Calavera does not translate it per package manager. npm, Yarn, and Bun
  * commands are unchanged.
  *
+ * `allowBuilds` names the packages whose install script the command approves (ADR-0036, Decision 7).
+ * The caller takes it from `planBuildApprovals`, because only some versions of pnpm accept the option.
+ *
  * @param {PackageManager} packageManager
  * @param {VitePlusDetection} detection
  * @param {string[]} dependencies
- * @param {{ pnpmWorkspaceRoot?: boolean }} [options]
+ * @param {{ pnpmWorkspaceRoot?: boolean, allowBuilds?: string[] }} [options]
  * @returns {[string, string[]]}
  */
 export function devDependencyInstallCommand(
   packageManager,
   detection,
   dependencies,
-  { pnpmWorkspaceRoot = false } = {},
+  { pnpmWorkspaceRoot = false, allowBuilds = [] } = {},
 ) {
-  const workspaceRoot = pnpmWorkspaceRoot ? ["-w"] : [];
+  const pnpmOptions = [
+    ...(pnpmWorkspaceRoot ? ["-w"] : []),
+    ...allowBuilds.map((name) => `--allow-build=${name}`),
+  ];
 
   if (delegatesToVitePlus(detection)) {
-    return ["vp", ["add", "-D", ...workspaceRoot, ...dependencies]];
+    return ["vp", ["add", "-D", ...pnpmOptions, ...dependencies]];
   }
 
   return packageManager === "pnpm"
-    ? packageManagerCommands.pnpm.installDev([...workspaceRoot, ...dependencies])
+    ? packageManagerCommands.pnpm.installDev([...pnpmOptions, ...dependencies])
     : packageManagerCommands[packageManager].installDev(dependencies);
 }
 
@@ -1430,6 +1446,27 @@ async function resolveProjectVpBin(projectDirectory) {
 }
 
 /**
+ * The version of the pnpm that runs in the project, which can be another one than package.json pins.
+ * Nothing when pnpm does not say, and the install then shows why.
+ *
+ * @param {string} projectDirectory
+ * @returns {Promise<string | undefined>}
+ */
+async function installedPnpmVersion(projectDirectory) {
+  try {
+    const { stdout } = await execa("pnpm", ["--version"], {
+      cwd: projectDirectory,
+      env: withCorepackAutoPinOff(process.env),
+      extendEnv: false,
+      stdin: "ignore",
+    });
+    return stdout.trim();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The install apply runs, decided once from one detection made before
  * anything is written, so a dry run and the apply that follows it always name
  * the same command. `spawn` is what apply starts: for `vp`, the project's own
@@ -1441,23 +1478,41 @@ async function resolveProjectVpBin(projectDirectory) {
  * @param {VitePlusDetection} detection
  * @param {string[]} dependencies
  * @param {string} projectDirectory
- * @param {{ explicitPackageManager: boolean }} options
+ * @param {{ explicitPackageManager: boolean, allowBuilds: string[] }} options `allowBuilds` names
+ *   the dependencies whose install script the catalog says has to run.
  */
 async function planDevDependencyInstall(
   packageManager,
   detection,
   dependencies,
   projectDirectory,
-  { explicitPackageManager },
+  { explicitPackageManager, allowBuilds },
 ) {
+  const approvals = await planBuildApprovals({
+    packages: allowBuilds,
+    directory: projectDirectory,
+    vitePlus: delegatesToVitePlus(detection),
+    packageManager,
+    pnpmVersion: () => installedPnpmVersion(projectDirectory),
+  });
   const command = devDependencyInstallCommand(packageManager, detection, dependencies, {
     pnpmWorkspaceRoot: await isPnpmWorkspaceRoot(projectDirectory),
+    allowBuilds: approvals,
   });
   /** @type {string[]} */
   const notes = [];
+  if (approvals.length > 0) {
+    notes.push(
+      `pnpm records in its settings, ${PNPM_WORKSPACE_FILE} or package.json, that the install script of ${approvals.join(", ")} may run.${
+        delegatesToVitePlus(detection)
+          ? ` Calavera then formats a ${PNPM_WORKSPACE_FILE} that this changes, if Vite+ manages the folder it is in and the file was in the formatter's shape before.`
+          : ""
+      }`,
+    );
+  }
 
   if (command[0] !== "vp") {
-    return { command, spawn: command, problem: undefined, notes };
+    return { command, spawn: command, problem: undefined, notes, approvals };
   }
 
   if (explicitPackageManager) {
@@ -1477,7 +1532,7 @@ async function planDevDependencyInstall(
     /** @type {[string, string[]]} */
     const spawn = [process.execPath, [vpBin, ...command[1]]];
     notes.push(`${VP_RUNNER_NOTE_PREFIX}${formatCommand(spawn)}`);
-    return { command, spawn, problem: undefined, notes };
+    return { command, spawn, problem: undefined, notes, approvals };
   } catch (error) {
     // --no-install does not get around this: apply formats the files it writes with the same vp
     // (#669), so the project's dependencies must be installed either way.
@@ -1486,7 +1541,7 @@ async function planDevDependencyInstall(
       { cause: error },
     );
     notes.push(`Apply with the install stops before writing anything: ${problem.message}`);
-    return { command, spawn: undefined, problem, notes };
+    return { command, spawn: undefined, problem, notes, approvals };
   }
 }
 
@@ -2069,9 +2124,10 @@ async function ensurePackageJSON(packageManager, dryRun, assumeYes, json, before
  * @param {Integration[]} integrations
  * @param {PackageManager} packageManager
  * @param {{ steps: string[], omittedSteps: QualityStepOmission[] }} vitePlusQuality the Vite+ commands `quality` runs first, and those left out, from `vitePlusQualitySteps`
+ * @param {boolean} vitePlus whether apply delegates to Vite+
  * @returns {ScriptPlan}
  */
-function buildScripts(recipe, integrations, packageManager, vitePlusQuality) {
+function buildScripts(recipe, integrations, packageManager, vitePlusQuality, vitePlus) {
   const supportedPackageManager = assertSupportedPackageManager(packageManager);
   /** @param {string} id */
   const has = (id) => integrations.some((integration) => integration.id === id);
@@ -2135,6 +2191,11 @@ function buildScripts(recipe, integrations, packageManager, vitePlusQuality) {
     scripts["lint:html"] = `node ${HTML_VALIDATE_WRAPPER_PATH} "**/*.html"`;
   }
 
+  // ADR-0036 Decision 2: with Vite+, its linter checks the rules it has an equivalent for.
+  if (has(TYPESCRIPT_TYPES_RULES_ID)) {
+    scripts[LINT_TYPES_SCRIPT] = `node ${LINT_TYPES_WRAPPER_PATH}${vitePlus ? " --vite-plus" : ""}`;
+  }
+
   if (usesVarlock) {
     scripts["env:load"] = "varlock load";
   }
@@ -2162,6 +2223,7 @@ function buildScripts(recipe, integrations, packageManager, vitePlusQuality) {
     const qualityCandidates = [
       "lint:styles",
       usesHtmlValidate ? "lint:html" : null,
+      LINT_TYPES_SCRIPT,
       usesKnip ? "knip" : null,
       usesReactDoctor ? "react:doctor" : null,
       usesVarlock ? "env:load" : null,
@@ -2747,6 +2809,7 @@ function invalidManifestFinding(reason) {
  * @param {Integration[]} input.integrations
  * @param {PackageManager} input.packageManager
  * @param {{ steps: string[], omittedSteps: QualityStepOmission[] }} input.vitePlusQuality
+ * @param {boolean} input.vitePlus Whether apply delegates to Vite+.
  * @param {Record<string, unknown>} input.packageScripts The project's scripts before apply.
  * @param {CalaveraState} input.previousState
  * @param {boolean} input.force Whether the run replaces the scripts it would otherwise keep.
@@ -2760,13 +2823,14 @@ async function planPackageScripts({
   integrations,
   packageManager,
   vitePlusQuality,
+  vitePlus,
   packageScripts,
   previousState,
   force,
   completed = false,
   forceDryRun,
 }) {
-  const scriptPlan = buildScripts(recipe, integrations, packageManager, vitePlusQuality);
+  const scriptPlan = buildScripts(recipe, integrations, packageManager, vitePlusQuality, vitePlus);
   const { scripts, omittedScripts } = scriptPlan;
   // ADR-0013, Decision 6: only after an earlier apply is a script under its old name Calavera's to
   // rename. A rename that would overwrite the user's script under the new name does not happen,
@@ -2839,6 +2903,24 @@ async function planPackageScripts({
       message: `package.json defines "${from}" with a value Calavera wrote, and "${to}" with a value of your own. Calavera does not rename "${from}" to "${to}", because that would overwrite your "${to}"; it keeps both scripts as they are.${
         writesQuality ? ` Until then, the generated quality script runs your "${to}".` : ""
       } Rename or remove your "${to}" and apply again to complete the rename.`,
+    });
+  }
+  const lintTypes = classification.written[LINT_TYPES_SCRIPT];
+  if (
+    lintTypes !== undefined &&
+    packageScripts[LINT_TYPES_SCRIPT] !== lintTypes &&
+    (await hasTypeScriptFiles(process.cwd()))
+  ) {
+    const command = packageManagerCommands[packageManager].run(LINT_TYPES_SCRIPT);
+    const inQuality = classification.written.quality?.split(" && ").includes(command);
+    findings.push({
+      severity: "warning",
+      kind: "existing-typescript-files",
+      path: "package.json",
+      script: LINT_TYPES_SCRIPT,
+      message: `This project has TypeScript files. ${LINT_TYPES_SCRIPT} checks all of them, so ${
+        inQuality ? `${LINT_TYPES_SCRIPT}, and quality with it, may fail` : "it may fail"
+      } until existing findings are addressed. After apply, run \`${command}\` to list them.`,
     });
   }
 
@@ -3146,6 +3228,7 @@ export async function inspectProject(recipe, options = {}) {
               packageJSON,
               plannedPackageManager,
             ),
+            vitePlus: delegatesToVitePlus(vitePlus),
             packageScripts: isPlainObject(packageJSON.scripts) ? packageJSON.scripts : {},
             previousState,
             force: options.force === true,
@@ -4172,6 +4255,7 @@ async function applyRecipeHere(
     integrations,
     packageManager,
     vitePlusQuality,
+    vitePlus: delegatesToVitePlus(vitePlusDetection),
     packageScripts: isPlainObject(scriptsToClassify) ? scriptsToClassify : {},
     previousState,
     force,
@@ -4196,7 +4280,10 @@ async function applyRecipeHere(
           vitePlusDetection,
           dependencyList,
           process.cwd(),
-          { explicitPackageManager: applyOptions.packageManager !== undefined },
+          {
+            explicitPackageManager: applyOptions.packageManager !== undefined,
+            allowBuilds: integrations.flatMap((integration) => integration.allowBuilds ?? []),
+          },
         )
       : undefined;
 
@@ -5007,6 +5094,28 @@ async function applyRecipeHere(
 
   if (runPlan?.spawn && !applyOptions.dryRun) {
     const [command, commandArgs] = runPlan.spawn;
+    const { approvals } = runPlan;
+    // Only a project that Vite+ manages has a formatter that Calavera runs.
+    const approvalRecords =
+      approvals.length > 0 && delegatesToVitePlus(vitePlusDetection)
+        ? await readApprovalRecords(process.cwd())
+        : [];
+    /** Formats what the install recorded, lists it as written, and returns what went wrong. */
+    const formatApprovals = async () => {
+      const results = await formatApprovalRecords(approvalRecords, approvals, (directory) =>
+        // The file of a workspace root follows the root's settings, not those of the member.
+        directory === process.cwd() ? loadFormatter() : projectFormatterLoader(directory)(),
+      );
+      for (const { directory, problem } of results) {
+        if (problem !== undefined) continue;
+        changes.push({
+          type: "update",
+          path: relative(process.cwd(), join(directory, PNPM_WORKSPACE_FILE)),
+          ownership: "project",
+        });
+      }
+      return results.flatMap(approvalRecordFinding);
+    };
     const spin = applyOptions.json ? null : spinner();
     spin?.start("Installing development dependencies...");
 
@@ -5021,6 +5130,9 @@ async function applyRecipeHere(
     } catch (error) {
       // A spinner left running keeps its timer alive, and the process never exits.
       spin?.error("Could not install development dependencies");
+      // pnpm records the approval before it runs the script, and the next apply finds it recorded,
+      // so nothing would format the file later.
+      const approvalFindings = await formatApprovals();
       // #1085: the install may have changed a package.json Calavera created, so the record takes
       // the file's text now, and the apply that runs the install again formats it.
       const recordProblem =
@@ -5056,6 +5168,7 @@ async function applyRecipeHere(
           createdPackageJSONText === undefined
             ? `To finish the install, run the install command in ${process.cwd()}.`
             : `To finish the install, run apply again, which installs and formats package.json, or run the install command in ${process.cwd()}.`,
+          ...approvalFindings.map(({ message }) => message),
           ...(recordProblem === undefined
             ? []
             : [
@@ -5075,6 +5188,8 @@ async function applyRecipeHere(
     }
 
     spin?.stop("Dependencies installed");
+
+    projectInspection.findings.push(...(await formatApprovals()));
 
     // #1085: vp add appends devDependencies as the last key of package.json, where Oxfmt would not
     // keep it, so a package.json Calavera created is formatted again, and the record dropped. The
@@ -5199,6 +5314,23 @@ async function applyRecipeHere(
     ...cleanup,
   };
   return result;
+}
+
+/**
+ * @param {{ directory: string, problem?: string }} result
+ * @returns {ProjectInspectionFinding[]}
+ */
+function approvalRecordFinding({ directory, problem }) {
+  if (problem === undefined) return [];
+  const path = relative(process.cwd(), join(directory, PNPM_WORKSPACE_FILE));
+  return [
+    {
+      severity: "warning",
+      kind: "unformatted-build-approval",
+      path,
+      message: `The install recorded a build approval in ${path}, and Calavera could not format that file, so vp check may report it. Run vp fmt ${PNPM_WORKSPACE_FILE} in ${directory}. The reason: ${problem}`,
+    },
+  ];
 }
 
 /** What apply says about a selected base skill in a project that Calavera does not manage. */

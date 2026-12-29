@@ -236,13 +236,14 @@ function pathKey(path) {
  * lead outside the project, because nothing is written through it.
  *
  * @param {string[]} files Project paths of the files the command writes.
- * @param {{ replacedFolders?: string[], readFiles?: string[] }} [options]
+ * @param {{ replacedFolders?: string[], readFiles?: string[], root?: string }} [options] `root` is
+ *   the project folder when it is not the working folder.
  */
 export async function refuseFileLinksOutsideProject(
   files,
-  { replacedFolders, readFiles = [] } = {},
+  { replacedFolders, readFiles = [], root = "." } = {},
 ) {
-  const projectRoot = await realpath(resolve("."));
+  const projectRoot = await realpath(resolve(root));
   /** @type {{ link: string, visited: string[], destination: string }[]} */
   const followed = [];
   /**
@@ -254,21 +255,21 @@ export async function refuseFileLinksOutsideProject(
    */
   const written = [];
   for (const file of files) {
-    const path = resolve(file);
-    written.push({ path: join(projectRoot, relative(resolve("."), path)), file });
+    const path = resolve(root, file);
+    written.push({ path: join(projectRoot, relative(resolve(root), path)), file });
     const entry = await entryAt(path);
     // In a check of the whole run, a folder where a file goes is refused too, because the write
     // would fail after earlier writes (review of #1432). A link is checked below.
     if (replacedFolders !== undefined && entry !== undefined && !entry.isSymbolicLink()) {
       if (!entry.isFile()) {
         throw new Error(
-          `Calavera cannot write ${relative(resolve("."), path)}, because it is not a regular file. Move it away, then run the command again.`,
+          `Calavera cannot write ${relative(resolve(root), path)}, because it is not a regular file. Move it away, then run the command again.`,
         );
       }
     }
     if (!entry?.isSymbolicLink()) continue;
 
-    const link = relative(resolve("."), path);
+    const link = relative(resolve(root), path);
     const resolved = await linkDestination(path);
     if ("unreachable" in resolved) {
       const why =
@@ -299,7 +300,7 @@ export async function refuseFileLinksOutsideProject(
   if (replacedFolders === undefined) return;
 
   for (const file of readFiles) {
-    const path = resolve(file);
+    const path = resolve(root, file);
     if (!(await entryAt(path))?.isSymbolicLink()) continue;
     const resolved = await linkDestination(path);
     // A read that cannot follow the link fails with a message that names the file.
@@ -315,7 +316,7 @@ export async function refuseFileLinksOutsideProject(
   const createdFolders = new Set(
     [...files, ...replacedFolders].flatMap((file) => {
       const folders = [];
-      for (let folder = dirname(relative(resolve("."), resolve(file))); folder !== ".";) {
+      for (let folder = dirname(relative(resolve(root), resolve(root, file))); folder !== ".";) {
         folders.push(pathKey(join(projectRoot, folder)));
         folder = dirname(folder);
       }
@@ -325,7 +326,10 @@ export async function refuseFileLinksOutsideProject(
   for (const { link, destination } of followed) {
     if (createdFolders.has(pathKey(destination))) {
       throw new Error(
-        throughRefusal(relative(resolve("."), resolve(link)), relative(projectRoot, destination)),
+        throughRefusal(
+          relative(resolve(root), resolve(root, link)),
+          relative(projectRoot, destination),
+        ),
       );
     }
   }
@@ -338,7 +342,10 @@ export async function refuseFileLinksOutsideProject(
       const hit = others.find(({ path }) => key === pathKey(path));
       if (hit !== undefined) {
         throw new Error(
-          throughRefusal(relative(resolve("."), resolve(link)), relative(projectRoot, hit.path)),
+          throughRefusal(
+            relative(resolve(root), resolve(root, link)),
+            relative(projectRoot, hit.path),
+          ),
         );
       }
     }

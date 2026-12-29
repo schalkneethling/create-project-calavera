@@ -1,0 +1,18 @@
+id: switch-default-hides-new-cases
+language: TypeScript
+severity: warning
+message: "This `default` branch accepts every future case without a compile error."
+note: "If the switch covers a closed union, end it with a `never` check so a new case fails to compile. If the value is open-ended, keep the default."
+rule:
+  kind: switch_default
+  not:
+    has:
+      stopBy: end
+      any:
+        - kind: throw_statement
+        - kind: predefined_type
+          regex: ^never$
+        - kind: call_expression
+          has:
+            field: function
+            regex: (?i)never|exhaustive|unreachable

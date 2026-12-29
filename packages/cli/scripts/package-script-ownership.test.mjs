@@ -35,6 +35,7 @@ const everyScriptRecipe = buildRecipe(
     "html-validate",
     "varlock",
     "stryker",
+    "typescript-types-rules",
     "github-repository-controls",
   ],
   "npm",
@@ -48,12 +49,13 @@ const everyScript = {
   "react:doctor:diff": "react-doctor --offline --diff",
   knip: "knip",
   "lint:html": 'node scripts/lint-html.mjs "**/*.html"',
+  "lint:types": "node scripts/lint-types.mjs --vite-plus",
   "env:load": "varlock load",
   "test:mutation": "stryker run",
   "repo:controls:check": "node scripts/repository-controls.mjs",
   "repo:controls:apply": "node scripts/repository-controls.mjs --apply",
   quality:
-    "vp check && vp test --passWithNoTests && npm run lint:styles && npm run lint:html && npm run knip && npm run react:doctor && npm run env:load",
+    "vp check && vp test --passWithNoTests && npm run lint:styles && npm run lint:html && npm run lint:types && npm run knip && npm run react:doctor && npm run env:load",
 };
 const everyName = Object.keys(everyScript);
 

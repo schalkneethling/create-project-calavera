@@ -2185,7 +2185,7 @@ export const APP_FIXTURE = "packages/cli/fixtures/vite-plus/1.11.0/application";
  * What the app recipe selects. The skill ships JavaScript, so `vp check` lints vendored code, and
  * its pre-commit block means Calavera also writes `.vite-hooks/pre-commit`, which the hook runs.
  */
-const APP_TOOLS = ["bombadil", "fast-check"];
+const APP_TOOLS = ["bombadil", "fast-check", "typescript-types-rules"];
 const APP_AI_ARTIFACTS = ["skill-protected-branch-guard", "agent-technical-devils-advocate"];
 
 /**
@@ -2300,10 +2300,75 @@ const HOOK_PROBES = [".agents/calavera-hook-probe.json", ".calavera/calavera-hoo
 /** JSON that `vp check --fix` rewrites: Oxfmt prints it on one line. */
 const UNFORMATTED_PROBE = '{"probe":1,\n   "folder":2}\n';
 
+/** One finding for each of the nine type rules, then code that only the lint settings below report. */
+const TYPE_RULES_PROBE = `const data: unknown = {};
+export const a: any = 1;
+export const b = [1][0]!;
+export const c: string = "x";
+// @ts-ignore
+export const d = 1;
+// @ts-expect-error
+export const e = 1;
+export const f = data as string;
+export const g: { a: 1 } = JSON.parse("{}");
+export function h(x: "a" | "b") {
+  switch (x) {
+    case "a":
+      return 1;
+    default:
+      return 2;
+  }
+}
+// ast-grep-ignore
+export const ok = ["a"] as const;
+debugger;
+// oxlint-disable-next-line no-alert
+export const typeError: number = data;
+`;
+
+/** Lint settings of a project that would each add a finding to lint:types or silence one. */
+const HOSTILE_VITE_CONFIG = `import { defineConfig } from "vite-plus";
+
+export default defineConfig({
+  lint: {
+    plugins: ["react"],
+    ignorePatterns: ["src/**"],
+    rules: { "no-debugger": "error", "typescript/no-explicit-any": "off" },
+    overrides: [{ files: ["**/*.ts"], rules: { "typescript/ban-ts-comment": "off" } }],
+    options: { typeAware: true, typeCheck: true, reportUnusedDisableDirectives: "error" },
+  },
+});
+`;
+
+/** What lint:types reports for the probe: the linter's rules, then those of ast-grep (ADR-0036). */
+const TYPE_RULES_FINDINGS = [
+  "ban-ts-comment",
+  "ban-ts-comment",
+  "consistent-type-assertions",
+  "no-explicit-any",
+  "no-inferrable-types",
+  "no-non-null-assertion",
+  "no-unvalidated-json-parse",
+  "suppression-needs-reason",
+  "switch-default-hides-new-cases",
+];
+
+/**
+ * The rule of every finding in the output of lint:types: `typescript(<rule>)` from the linter, whose
+ * other plugins print theirs the same way, and `error[<rule>]` from ast-grep.
+ *
+ * @param {string} output
+ */
+function reportedRules(output) {
+  return [...output.matchAll(/\b[a-z][\w-]*\(([\w-]+)\):|^(?:error|warning)\[([\w-]+)\]/gm)].map(
+    ([, linterRule, astGrepRule]) => linterRule ?? astGrepRule,
+  );
+}
+
 const appChecks = [
   {
     id: "app-vp-check",
-    name: "In a committed vp create app, a recipe with bombadil, fast-check, a skill, and an agent applies, and vp check passes",
+    name: "In a committed vp create app, a recipe with bombadil, fast-check, the TypeScript type rules, a skill, and an agent applies, and vp check passes",
     issues: ["#1581"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
@@ -2378,6 +2443,43 @@ const appChecks = [
           actual: `committed as written, so the hook did not process: ${untouched.join(", ")}`,
           command: `(cd ${project} && git commit --message 'Probe the hook')`,
         });
+      }
+    },
+  },
+  {
+    id: "app-lint-types",
+    name: "lint:types reports each type rule once in the app, whatever its own lint settings say",
+    issues: ["#1643"],
+    /** @param {RehearsalContext} context */
+    run: async (context) => {
+      const { project } = await appApply(context);
+      const config = join(project, "vite.config.ts");
+      const probe = join(project, "src", "calavera-types-probe.ts");
+      const original = await readFile(config, "utf8");
+      const lintTypes = () =>
+        context.run("pnpm", ["run", "lint:types", "src/calavera-types-probe.ts"], {
+          cwd: project,
+          timeout: 5 * 60_000,
+        });
+      try {
+        await writeFile(config, HOSTILE_VITE_CONFIG);
+        await writeFile(probe, "export {};\n");
+        assertExitZero(await lintTypes());
+
+        await writeFile(probe, TYPE_RULES_PROBE);
+        const result = await lintTypes();
+        const reported = reportedRules(result.output).toSorted();
+        if (result.exitCode !== 1 || reported.join() !== TYPE_RULES_FINDINGS.join()) {
+          throw new CheckFailure({
+            expected: `lint:types to exit with 1 and report ${TYPE_RULES_FINDINGS.join(", ")}`,
+            actual: `${describeExit(result)}, reported ${reported.join(", ") || "nothing"}\n${tail(result.output)}`,
+            command: result.display,
+          });
+        }
+      } finally {
+        // The other app checks use the same project.
+        await rm(probe, { force: true });
+        await writeFile(config, original);
       }
     },
   },

@@ -288,10 +288,11 @@ test("compose_recipe on a managed project offers no JS or TS toolchain and says 
   const toolchainGroups = /JS\/TS|JavaScript|TypeScript|Formatting/;
 
   assert.deepEqual(response.recipe.integrations, profileDefaults.default);
-  assert.equal(
-    integrationCatalog.some(({ group }) => toolchainGroups.test(group)),
-    false,
-    "No catalog entry may belong to a JavaScript or TypeScript toolchain group.",
+  assert.deepEqual(
+    integrationCatalog.filter(({ group }) => toolchainGroups.test(group)).map(({ id }) => id),
+    // The one exception to ADR-0009. ADR-0036, Decision 1, asks for a new ADR before another one.
+    ["typescript-types-rules"],
+    "No other catalog entry may belong to a JavaScript or TypeScript toolchain group.",
   );
   assert.equal(response.vitePlus.status, "managed");
   assert.deepEqual(response.vitePlus.lines, managedLines);

@@ -64,11 +64,13 @@ const FINDINGS_IN_PROJECT_GROUP = new Set([
   "vite-plus-detection-unknown",
 ]);
 
-// Inspection findings a completed apply prints too (ADR-0025, Decisions 6 and 9).
+// Inspection findings a completed apply prints too (ADR-0025, Decisions 6 and 9), and the one that
+// only the install can cause (ADR-0036, Decision 7).
 const FINDINGS_IN_APPLY_SUMMARY = new Set([
   "project-owned-package-script",
   "mcp-server-pin-earlier",
   "mcp-server-config-unreadable",
+  "unformatted-build-approval",
 ]);
 
 /**

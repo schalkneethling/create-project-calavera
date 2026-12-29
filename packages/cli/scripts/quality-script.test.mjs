@@ -106,6 +106,7 @@ test("the Stylelint scripts are lint:styles and lint:styles:fix, and apply write
 const optionalScripts = [
   { integration: "stylelint", script: "lint:styles" },
   { integration: "html-validate", script: "lint:html" },
+  { integration: "typescript-types-rules", script: "lint:types" },
   { integration: "knip", script: "knip" },
   { integration: "react-doctor", script: "react:doctor" },
   { integration: "varlock", script: "env:load" },
@@ -117,7 +118,7 @@ test("an unmanaged project's quality runs every selected Calavera script and no 
 
   assert.equal(
     scripts.quality,
-    "npm run lint:styles && npm run lint:html && npm run knip && npm run react:doctor && npm run env:load",
+    "npm run lint:styles && npm run lint:html && npm run lint:types && npm run knip && npm run react:doctor && npm run env:load",
   );
   assert.doesNotMatch(scripts.quality, /\bvp\b/);
 });
@@ -131,7 +132,7 @@ test("a managed project's quality runs vp check and vp test --passWithNoTests, t
 
   assert.equal(
     scripts.quality,
-    "vp check && vp test --passWithNoTests && pnpm lint:styles && pnpm lint:html && pnpm knip && pnpm react:doctor && pnpm env:load",
+    "vp check && vp test --passWithNoTests && pnpm lint:styles && pnpm lint:html && pnpm lint:types && pnpm knip && pnpm react:doctor && pnpm env:load",
   );
 });
 
