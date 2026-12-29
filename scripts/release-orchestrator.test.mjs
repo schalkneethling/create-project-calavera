@@ -1710,3 +1710,100 @@ for (const rerun of [false, true]) {
     assert.ok(events.some((line) => /could not check next dist-tags/.test(line)));
   });
 }
+
+const guidanceTableFiles = [
+  "packages/cli/src/utils/earlier-guidance.js",
+  "packages/cli/fixtures/agent-guidance/epochs.json",
+];
+
+/**
+ * Runs the version script in a repository that holds this checkout's earlier-guidance table, with a
+ * stand-in for Changesets that gives the CLI `version`.
+ */
+async function versionGuidanceTable(t, { version, edit = (contents) => contents }) {
+  const directory = await temporaryFolder(t, "calavera-version-guidance-");
+  const before = {};
+  for (const file of guidanceTableFiles) {
+    before[file] = edit(await readFile(join(root, file), "utf8"), file);
+    await mkdir(dirname(join(directory, file)), { recursive: true });
+    await writeFile(join(directory, file), before[file]);
+  }
+  await mkdir(join(directory, ".changeset"));
+  await writeFile(join(directory, ".changeset", "config.json"), "{}\n");
+  const manifest = join(directory, "packages/cli/package.json");
+  await writeFile(manifest, '{ "name": "create-project-calavera", "version": "0.0.1" }\n');
+  execFileSync("git", ["init", "--quiet", "-b", "main"], { cwd: directory });
+  execFileSync("git", ["add", "."], { cwd: directory });
+
+  const changesetBin = join(directory, "changeset-stand-in.mjs");
+  await writeFile(
+    changesetBin,
+    `#!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(manifest)}, ${JSON.stringify(
+      `${JSON.stringify({ name: "create-project-calavera", version }, null, 2)}\n`,
+    )});
+`,
+    { mode: 0o755 },
+  );
+  versionPackages({ rootDir: directory, changesetBin, commandStdio: "pipe" });
+
+  const [table, epochs] = await Promise.all(
+    guidanceTableFiles.map((file) => readFile(join(directory, file), "utf8")),
+  );
+  return { directory, before, table, epochs };
+}
+
+/** The `releases` lists of each kind in earlier-guidance.js, read from the module itself. */
+async function tableReleases(source) {
+  // The module imports semver, which a data: URL cannot resolve, and the lists do not need it.
+  const module = await import(
+    `data:text/javascript,${encodeURIComponent(source.replace('import semver from "semver";', ""))}`
+  );
+  return releasesOf(module.EARLIER_TEMPLATES);
+}
+
+function releasesOf(templates) {
+  return Object.fromEntries(
+    ["guidance", "section", "mcp"].map((kind) => [
+      kind,
+      templates[kind].map(({ releases }) => releases),
+    ]),
+  );
+}
+
+test("versioning lists a new CLI version in the last template of each kind (#1405)", async (t) => {
+  // Longer than one line of the source file, so the result also has to be formatted.
+  const version = "99.0.0-next.12345678901234567890123456789012345678901234567890";
+  const { directory, before, table, epochs } = await versionGuidanceTable(t, { version });
+
+  const expected = releasesOf(JSON.parse(before[guidanceTableFiles[1]]));
+  for (const templates of Object.values(expected)) templates.at(-1).push(version);
+  assert.deepEqual(releasesOf(JSON.parse(epochs)), expected);
+  assert.deepEqual(await tableReleases(table), expected);
+  execFileSync(join(root, "node_modules", ".bin", "oxfmt"), ["--check", guidanceTableFiles[0]], {
+    cwd: directory,
+    stdio: "pipe",
+  });
+});
+
+test("versioning leaves the table alone when a template lists the CLI version (#1405)", async (t) => {
+  const { guidance } = JSON.parse(await readFile(join(root, guidanceTableFiles[1]), "utf8"));
+  // The last template: a pull request that changed the text listed the release ahead of time.
+  // An earlier template: the text changed, and this run does not release the CLI.
+  for (const version of [guidance.at(-1).releases.at(-1), guidance.at(-2).releases.at(-1)]) {
+    const { before, table, epochs } = await versionGuidanceTable(t, { version });
+    assert.equal(table, before[guidanceTableFiles[0]], version);
+    assert.equal(epochs, before[guidanceTableFiles[1]], version);
+  }
+});
+
+test("versioning fails, naming the file, when it cannot find a kind's templates (#1405)", async (t) => {
+  await assert.rejects(
+    versionGuidanceTable(t, {
+      version: "99.0.0",
+      edit: (contents) => contents.replace("const SECTION = [", "const SECTIONS = ["),
+    }),
+    /earlier-guidance\.js.*SECTION/,
+  );
+});
