@@ -680,8 +680,8 @@ export async function prepareArtifactSources(recipe, dryRun, services = {}, pref
  * Installs selections that have no lock entry, keeping every existing lock entry. On failure, rolls
  * back a started transaction, removes a `.calavera/cache/npm` this attempt created and each folder it
  * created that is empty by then, and reports the underlying cause. Any other file stays, because
- * someone else wrote it (#1629). Registry cache entries written to an existing `.calavera/cache/npm`
- * remain.
+ * someone else wrote it, and nothing is removed through a symbolic link (#1629). Registry cache
+ * entries written to an existing `.calavera/cache/npm` remain.
  *
  * @param {ArtifactSelection[]} unlocked
  * @param {{ artifacts: ArtifactLockEntry[] }} lock
@@ -800,22 +800,20 @@ async function installUnlockedArtifacts(
       }
       /** @type {unknown[]} */
       const cleanupErrors = [];
-      // Only npm writes in this folder, so all of it goes.
-      if (!existedBefore.has(CACHE_PATH)) {
+      const created = [CACHE_PATH, ...createdFolders].filter((path) => !existedBefore.has(path));
+      for (const path of created.sort((a, b) => b.length - a.length)) {
         try {
-          await rm(CACHE_PATH, { recursive: true, force: true });
+          // A link that appeared meanwhile is not this install's, and can lead out of the project.
+          if ((await firstLinkedFolder([path])) !== null) continue;
+          // Only npm writes in its cache, so all of it goes. `rmdir` removes only an empty folder, so
+          // nothing written by anyone else is lost.
+          if (path === CACHE_PATH) await rm(path, { recursive: true, force: true });
+          else await rmdir(path);
         } catch (cleanupError) {
-          cleanupErrors.push(cleanupError);
-        }
-      }
-      const newFolders = [...createdFolders].filter((path) => !existedBefore.has(path));
-      for (const path of newFolders.sort((a, b) => b.length - a.length)) {
-        try {
-          // rmdir removes only an empty directory, so nothing written by anyone else is lost.
-          await rmdir(path);
-        } catch (cleanupError) {
-          const code = /** @type {NodeJS.ErrnoException} */ (cleanupError).code;
-          if (code !== "ENOENT" && code !== "ENOTEMPTY") cleanupErrors.push(cleanupError);
+          const code = /** @type {NodeJS.ErrnoException} */ (cleanupError).code ?? "";
+          // A cache that is not empty after its removal is a failure, unlike a folder that stays.
+          const isKept = KEPT_FOLDER_CODES.has(code) && (path !== CACHE_PATH || code === "ENOTDIR");
+          if (!isKept) cleanupErrors.push(cleanupError);
         }
       }
       if (cleanupErrors.length > 0) {
@@ -3466,8 +3464,8 @@ async function removeEmptyFolder(folder) {
     // rmdir removes only an empty folder, so nothing written by anyone else is lost.
     await rmdir(folder);
   } catch (error) {
-    const code = /** @type {NodeJS.ErrnoException} */ (error).code;
-    if (code !== "ENOENT" && code !== "ENOTEMPTY") throw error;
+    const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "";
+    if (!KEPT_FOLDER_CODES.has(code)) throw error;
   }
 }
 

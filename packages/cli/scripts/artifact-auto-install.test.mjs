@@ -3,17 +3,19 @@
 // as `artifacts install`, and stops on a conflict or failure without changing the project.
 import assert from "node:assert/strict";
 import fsPromises, {
+  lstat,
   mkdir,
   mkdtempDisposable,
   readFile,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -1058,6 +1060,39 @@ for (const managed of [true, false]) {
       });
     }
   });
+
+  for (const linked of [".calavera", ".calavera/cache", ".calavera/cache/npm"]) {
+    test(`a download that fails deletes nothing through a link that ${linked} became meanwhile, in ${project}`, async () => {
+      await using target = await mkdtempDisposable(join(tmpdir(), "calavera-link-target-"));
+      const folder = join(target.path, "folder");
+      const saved = join(folder, relative(linked, ".calavera/cache/npm"), "team.md");
+      await inProject(async () => {
+        if (managed) await startManaged();
+        const registry = stubRegistry(new Map([["skill-code-review", "0.3.0"]]));
+        registry.extract = async () => {
+          await mkdir(dirname(linked), { recursive: true });
+          // `.calavera` holds the staging folder by now, so it moves to the target as it is.
+          if (linked === ".calavera") await fsPromises.rename(linked, folder);
+          await mkdir(dirname(saved), { recursive: true });
+          await writeFile(saved, "mine\n");
+          await symlink(folder, linked, "junction");
+          throw new Error("The package cannot be extracted.");
+        };
+
+        await assert.rejects(
+          applyRecipeObject(recipeWith(["skill-code-review"]), applyOptions, registry),
+          (/** @type {Error} */ error) => {
+            assert.match(error.message, /The package cannot be extracted\./);
+            assert.doesNotMatch(error.message, /also failed|ENOTDIR/);
+            return true;
+          },
+        );
+
+        assert.equal(await readFile(saved, "utf8"), "mine\n");
+        assert.ok((await lstat(linked)).isSymbolicLink());
+      });
+    });
+  }
 
   test(`a commit that fails part way keeps a person's files in .calavera/ and removes its own, in ${project}`, async (t) => {
     await inProject(async () => {
