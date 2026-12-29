@@ -18,11 +18,12 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { devNull } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
+import { gunzipSync } from "node:zlib";
 
 import {
   buildEnvironment,
@@ -35,6 +36,7 @@ import {
   runCommand,
   runDirectories,
   runRehearsal,
+  stampPackedVersion,
   watchDeveloperState,
 } from "./rehearse-cli-experience.mjs";
 import {
@@ -412,6 +414,40 @@ test("options default to one pinned run and refuse an unknown mode or run count"
   assert.equal(parseOptions(["--mode", "latest", "--runs", "2"]).runs, 2);
   assert.throws(() => parseOptions(["--mode", "newest"]), /--mode must be pinned or latest/);
   assert.throws(() => parseOptions(["--runs", "0"]), /--runs must be a whole number/);
+});
+
+// #1645: an artifact can require the release that the pending changesets produce, so the run packs
+// the CLI as that release and the compatibility check stays as it is.
+test("a packed tarball takes the version of the next release and holds the same files", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "calavera-stamp-"));
+  try {
+    await mkdir(join(root, "source", "package", "src"), { recursive: true });
+    await writeFile(
+      join(root, "source", "package", "package.json"),
+      JSON.stringify({ name: "create-project-calavera", version: "8.0.0" }),
+    );
+    await writeFile(join(root, "source", "package", "src", "index.js"), "export {};\n");
+    const tarball = join(root, "packed.tgz");
+    const tar = async (command, args, options = {}) => {
+      const result = spawnSync(command, args, { ...options, encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      return result;
+    };
+    await tar("tar", ["-czf", tarball, "-C", join(root, "source"), "package"]);
+    const before = (await tar("tar", ["-tzf", tarball])).stdout.split("\n").toSorted();
+
+    await stampPackedVersion(tarball, "8.1.0", join(root, "work"), tar);
+
+    const manifest = await tar("tar", ["-xOzf", tarball, "package/package.json"]);
+    assert.equal(JSON.parse(manifest.stdout).version, "8.1.0");
+    assert.deepEqual((await tar("tar", ["-tzf", tarball])).stdout.split("\n").toSorted(), before);
+    // macOS tar adds a `._` file for each extended attribute and hides it from its own listing.
+    // vp check then stops at it in the installed skill.
+    assert.equal(gunzipSync(await readFile(tarball)).includes("package/._"), false);
+    assert.equal(gunzipSync(await readFile(tarball)).includes("src/._"), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("every check has a unique ID, a name, and the issues that deliver it", async () => {
