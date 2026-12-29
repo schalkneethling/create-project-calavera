@@ -511,6 +511,24 @@ test("the skill without its rules is reported, and Download and Save write nothi
   await expect(skill).toHaveAccessibleDescription(
     /Select the TypeScript type rules integration, or clear this artifact\./,
   );
+  // The checkbox keeps the artifact's notes beside the problem.
+  const notes = "Needs the typescript-types-rules integration in the same recipe.";
+  await expect(skill).toHaveAccessibleDescription(
+    `${notes} Select the TypeScript type rules integration, or clear this artifact.`,
+  );
+  // A change that leaves the problem as it was does not rewrite the status, which would announce
+  // it again.
+  await status.evaluate((node) => {
+    globalThis.statusWrites = 0;
+    new MutationObserver((records) => (globalThis.statusWrites += records.length)).observe(node, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  });
+  await page.getByRole("radio", { name: "pnpm" }).check();
+  await expect(page.locator("#recipe-summary")).toContainText("pnpm");
+  expect(await page.evaluate(() => globalThis.statusWrites)).toBe(0);
   await expect(download).toHaveAccessibleDescription(/cannot be saved or downloaded/);
   await expect(save).toHaveAccessibleDescription(/cannot be saved or downloaded/);
 
@@ -530,7 +548,7 @@ test("the skill without its rules is reported, and Download and Save write nothi
   await skill.uncheck();
   await expect(status).toHaveText("");
   await expect(problem).toBeHidden();
-  await expect(skill).not.toHaveAccessibleDescription(/clear this artifact/);
+  await expect(skill).toHaveAccessibleDescription(notes);
   expect(await skill.evaluate((input) => input.validity.valid)).toBe(true);
 });
 

@@ -893,8 +893,8 @@ const quotedList = (values) => values.map((value) => JSON.stringify(value)).join
  * Why an integration needs a project that Vite+ manages, as the clause after "because" in the
  * stop's message: the integration's own `vitePlusReason` from the catalog when it has one. An
  * integration that runs the project's tests with Vitest reads the Vitest that vite-plus installs.
- * Every other integration falls under ADR-0009, which gives no JavaScript or TypeScript tooling to
- * a project that has not adopted Vite+.
+ * Every other integration falls under ADR-0009, which gives no JavaScript or TypeScript test tooling
+ * to a project that has not adopted Vite+.
  *
  * @param {Integration} integration
  * @param {import("./stryker-options.js").SelectedTestRunner | undefined} runner
@@ -903,7 +903,7 @@ function vitePlusReason({ vitePlusReason: reason, runsProjectTests }, runner) {
   if (reason !== undefined) return reason;
   return runsProjectTests && (runner === undefined || runner.id === "vitest")
     ? "it runs the project's tests with the Vitest that vite-plus installs"
-    : "Calavera provides no JavaScript or TypeScript tooling to a project that has not adopted Vite+";
+    : "Calavera provides no JavaScript or TypeScript test tooling to a project that has not adopted Vite+";
 }
 
 /**

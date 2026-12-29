@@ -36,7 +36,7 @@ Feature: Stryker mutation testing for a project that tests with node:test
     Given a project whose package.json does not depend on vite-plus and whose test script runs "node --test"
     When the dry run or apply runs the recipe
     Then Calavera stops before writing anything
-    And the message says that Calavera provides no JavaScript or TypeScript tooling to a project that has not adopted Vite+, and points to "vp create" or "vp migrate"
+    And the message says that Calavera provides no JavaScript or TypeScript test tooling to a project that has not adopted Vite+, and points to "vp create" or "vp migrate"
 
   Scenario: An invalid option is rejected with the values Calavera accepts
     When a recipe sets integrationOptions.stryker.testRunner to "jest"
