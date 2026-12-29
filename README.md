@@ -744,12 +744,17 @@ Calavera writes no CI workflow, so run one of the two in your own.
 The script checks the folder it runs in. To check only some files or folders, pass their paths, as
 in `npm run lint:types -- src` or `vp run lint:types src`. It takes no options.
 
-pnpm 11 refuses to install a package whose install script nobody approved, so where pnpm installs
-`@ast-grep/cli`, the install command carries `--allow-build=@ast-grep/cli`, and the dry run shows
-it. pnpm records the approval in `pnpm-workspace.yaml`, or pnpm 10 records it in a `package.json`
-that has a `pnpm` field. The command leaves the flag out for a pnpm older than 10.4.0, when the
-project has already recorded a decision about the package or about all builds, and when pnpm 10
-settings such as `neverBuiltDependencies` conflict with it.
+pnpm 11 blocks an install script that nobody approved, and the install, and every later frozen
+install, then exits with an error. So where pnpm installs `@ast-grep/cli`, the install command
+carries `--allow-build=@ast-grep/cli`, and the dry run shows it. pnpm records the approval in
+`pnpm-workspace.yaml` or, for some versions of pnpm 10, in `package.json`. When Vite+ manages the
+folder of a `pnpm-workspace.yaml` that gained the approval, Calavera formats the file, unless it was
+not formatted that way before.
+
+The command leaves the flag out for a pnpm older than 10.4.0, when the project allows every build,
+and when the project has already recorded a decision for the package. Of the decisions for a single
+version, only a refusal under pnpm 10 counts. With pnpm 10, the flag is also left out when settings
+such as `neverBuiltDependencies` conflict with it.
 
 #### What checks what
 
@@ -794,6 +799,10 @@ In a `.tsx` file, the name that ast-grep shows ends in `-tsx`, such as
 
 Only ast-grep enforces the reason: `suppression-needs-reason` reads `ast-grep-ignore` comments, and
 nothing checks that an `oxlint-disable` comment says why.
+
+If your project sets `reportUnusedDisableDirectives: "error"` and leaves the rule off in its own lint
+settings, `vp check` calls such an `oxlint-disable` comment unused, and `vp lint --fix` deletes it.
+Enable the rule in your own settings too.
 
 #### Add the rules to an existing project
 

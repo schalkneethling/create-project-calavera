@@ -57,10 +57,10 @@ Calavera adds, on top of that toolchain:
   no script of its own and no step to `quality`. The catalog lists it as
   `optional`.
 - TypeScript type rules, which check what the `typescript-types` skill teaches.
-  In a project that Vite+ manages, the `lint:types` script leaves five rules to
-  the linter in Vite+, run with `static-rules/oxlint.json`, and runs ast-grep
-  only for the three rules the linter has no equivalent for, so each finding is
-  reported once. In any other project, ast-grep checks all nine rules
+  In a project that Vite+ manages, the `lint:types` script runs five rules of the
+  linter in Vite+, from `static-rules/oxlint.json`, which cover six of the nine
+  rules. ast-grep runs only the three rules the linter has no equivalent for, so
+  each finding is reported once. In any other project, ast-grep checks all nine rules
   (ADR-0036). The catalog lists the integration as `optional`.
 - AI artifacts: skills, hooks, and subagents under `.agents/`, versioned as npm
   packages and tracked for updates (`docs/evolution-brief.md` Section 3, C3).
