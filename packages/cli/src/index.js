@@ -1505,7 +1505,7 @@ async function planDevDependencyInstall(
     notes.push(
       `pnpm records in its settings, ${PNPM_WORKSPACE_FILE} or package.json, that the install script of ${approvals.join(", ")} may run.${
         delegatesToVitePlus(detection)
-          ? ` Calavera then formats a ${PNPM_WORKSPACE_FILE} that this changes, unless it was not in the shape of the project's formatter before.`
+          ? ` Calavera then formats a ${PNPM_WORKSPACE_FILE} that this changes, if Vite+ manages the folder it is in and the file was in the formatter's shape before.`
           : ""
       }`,
     );

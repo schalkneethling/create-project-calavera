@@ -170,11 +170,15 @@ function isDecided(dependency, { workspace, manifest, pnpm10 }) {
     }) =>
       dangerouslyAllowAllBuilds === true ||
       // pnpm 11 writes a text, not a decision, for a package it blocked. An entry for one version
-      // does not count: pnpm keeps it beside the approval, and without the approval the install
-      // fails for every other version.
+      // does not count for pnpm 11, which keeps it beside the approval and stops at any other
+      // version without the approval.
       (isPlainObject(allowBuilds) && typeof allowBuilds[dependency] === "boolean") ||
       (pnpm10 &&
         (neverBuiltDependencies !== undefined ||
+          // Given the option, pnpm 10 runs the script of a version that the project refused.
+          Object.entries(isPlainObject(allowBuilds) ? allowBuilds : {}).some(
+            ([key, decision]) => decision === false && key.startsWith(`${dependency}@`),
+          ) ||
           [ignoredBuiltDependencies, onlyBuiltDependencies].flat().includes(dependency))),
   );
 }

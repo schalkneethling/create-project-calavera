@@ -235,7 +235,7 @@ const WORKSPACE = "pnpm-workspace.yaml";
 
 test("the dry run says where pnpm records the approval, and when Calavera formats that file", async () => {
   await inProject({ vitePlus: true }, async ({ cli, dryRun }) => {
-    const note = `${APPROVAL_NOTE} Calavera then formats a pnpm-workspace.yaml that this changes, unless it was not in the shape of the project's formatter before.`;
+    const note = `${APPROVAL_NOTE} Calavera then formats a pnpm-workspace.yaml that this changes, if Vite+ manages the folder it is in and the file was in the formatter's shape before.`;
     assert.ok(dryRun().installNotes.includes(note));
     assert.ok(cli("apply", "--dry-run").stdout.includes(note));
   });

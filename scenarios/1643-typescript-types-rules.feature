@@ -62,6 +62,7 @@ Feature: One command that checks the types, with one tool for each rule
       | uses npm, Yarn, or Bun                                                                        |
       | uses pnpm 9                                                                                   |
       | sets "@ast-grep/cli" to true or false in allowBuilds of its workspace                         |
+      | uses pnpm 10 and sets one version of "@ast-grep/cli" to false in allowBuilds                  |
       | uses pnpm 10 and has neverBuiltDependencies in package.json or pnpm-workspace.yaml            |
 
   Scenario: vp check still passes after pnpm records the approval

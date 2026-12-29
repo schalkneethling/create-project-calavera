@@ -87,15 +87,14 @@ const settingsIn = (
   },
 });
 
-test("a decision in allowBuilds stands for the package, and an entry for one version or a text is none", async () => {
+test("a decision in allowBuilds stands for the package, and a text or the approval of one version is none", async () => {
   for (const version of ["10.34.10", "11.28.10"]) {
     /** @param {Record<string, unknown>} allowBuilds */
     const decided = (allowBuilds) => approvals(settingsIn(version, { allowBuilds }).workspace);
     for (const decision of [true, false]) {
       assert.deepEqual(await decided({ [PACKAGE]: decision }), [], version);
-      // pnpm keeps such an entry beside the approval, and pnpm 11 stops without the approval.
-      assert.deepEqual(await decided({ [`${PACKAGE}@0.40.0`]: decision }), [PACKAGE], version);
     }
+    assert.deepEqual(await decided({ [`${PACKAGE}@0.40.0`]: true }), [PACKAGE], version);
     // The text pnpm 11 writes for a package it blocked, and packages with a similar name.
     assert.deepEqual(await decided({ [PACKAGE]: "set this to true or false" }), [PACKAGE]);
     assert.deepEqual(await decided({ esbuild: false, [`${PACKAGE}-extra`]: false }), [PACKAGE]);
@@ -103,6 +102,17 @@ test("a decision in allowBuilds stands for the package, and an entry for one ver
   assert.deepEqual(await approvals({ ...manifest(), "pnpm-workspace.yaml": ": not yaml: [" }), [
     PACKAGE,
   ]);
+});
+
+// Measured with pnpm 10.34.10 and 11.28.10: given the option, pnpm 10 runs the script of a version
+// that the project refused, and it installs without the option. pnpm 11 keeps the refusal, and stops
+// without the option when it installs another version.
+test("the refusal of one version rules the option out for pnpm 10 only", async () => {
+  const refusal = { allowBuilds: { [`${PACKAGE}@0.40.0`]: false } };
+  for (const files of Object.values(settingsIn("10.34.10", refusal))) {
+    assert.deepEqual(await approvals(files), []);
+  }
+  assert.deepEqual(await approvals(settingsIn("11.28.10", refusal).workspace), [PACKAGE]);
 });
 
 // Measured with pnpm 10.34.10 and 11.28.10: --allow-build with one of these settings makes pnpm 10
