@@ -2739,6 +2739,55 @@ test("the app vp check check fails when vp check does, and names its output", as
   });
 });
 
+test("the app lint:types check needs each rule once, and puts the app back as it was", async () => {
+  const linter = [
+    "ban-ts-comment",
+    "ban-ts-comment",
+    "consistent-type-assertions",
+    "no-explicit-any",
+    "no-inferrable-types",
+    "no-non-null-assertion",
+  ].map((rule) => `src/calavera-types-probe.ts:1:1: error typescript(${rule}): text`);
+  const astGrep = [
+    "error[no-unvalidated-json-parse]: text",
+    "error[suppression-needs-reason]: text",
+    "warning[switch-default-hides-new-cases]: text",
+  ];
+  const project = await mkdtemp(join(scratch, "app-types-"));
+  await mkdir(join(project, "src"));
+  await writeFile(join(project, "vite.config.ts"), "original\n");
+  /** @param {string[]} lines @param {number} [cleanExit] */
+  const contextWith = (lines, cleanExit = 0) => {
+    const results = [
+      { exitCode: cleanExit, output: "" },
+      { exitCode: 1, output: lines.join("\n") },
+    ];
+    return {
+      shared: new Map([["app-apply", Promise.resolve({ project, written: {} })]]),
+      run: async () => ({
+        signal: null,
+        timedOut: false,
+        stdout: "",
+        stderr: "",
+        display: "pnpm run lint:types",
+        ...results.shift(),
+      }),
+    };
+  };
+  const check = appCheck("app-lint-types");
+  await check.run(contextWith([...linter, ...astGrep]));
+  for (const context of [
+    contextWith([...linter, ...astGrep], 1),
+    contextWith(linter),
+    contextWith([...linter, ...astGrep, "error[no-explicit-any]: text"]),
+    contextWith([...linter, ...astGrep, "src/x.ts:1:1: error eslint(no-debugger): text"]),
+  ]) {
+    await assert.rejects(check.run(context), (error) => error instanceof CheckFailure);
+  }
+  assert.equal(await readFile(join(project, "vite.config.ts"), "utf8"), "original\n");
+  assert.deepEqual(await readdir(join(project, "src")), []);
+});
+
 // ---------------------------------------------------------------------------------------------
 // The eject checks (#1074): a stubbed CLI over a real project directory, so the footprint that
 // remains is read by the same `footprintIn` the release candidate ships.
