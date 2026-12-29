@@ -1308,7 +1308,7 @@ for (const [name, files, reason] of /** @type {[string, Record<string, string>, 
   ["a lock without entries", { [LOCK]: MANAGED_RECORDS[LOCK] ?? "" }, /artifacts\.lock\.json/],
 ])) {
   test(`${name} that arrives while apply downloads stops the run and stays`, async () => {
-    // Without a dry run, `.calavera/` is new, and a failed install empties a folder it created.
+    // Without a dry run, `.calavera/` is new, so a failed install removes what it wrote there.
     for (const isPlanned of [true, false]) {
       await inProject({}, async () => {
         const recipe = isPlanned ? (await dryRun(SKILL)).recipe : SKILL;

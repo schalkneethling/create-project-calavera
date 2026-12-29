@@ -13,7 +13,7 @@ import fsPromises, {
 import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -995,6 +995,96 @@ test("a commit that fails part way is rolled back and leaves the project unchang
     assert.deepEqual(await snapshot(), before);
   });
 });
+
+/**
+ * A registry stand-in that fills the npm cache in `.calavera/`, as a real download does, then runs
+ * `duringDownload`, and then fails.
+ *
+ * @param {() => Promise<void>} duringDownload
+ */
+function registryThatFailsAfterCaching(duringDownload) {
+  return {
+    ...stubRegistry(new Map([["skill-code-review", "0.3.0"]])),
+    extract: async () => {
+      await mkdir(".calavera/cache/npm/_cacache/tmp", { recursive: true });
+      await writeFile(".calavera/cache/npm/_cacache/index", "cached\n");
+      await duringDownload();
+      throw new Error("The package cannot be extracted.");
+    },
+  };
+}
+
+/** What a person can save in `.calavera/` while an install runs, by path. */
+const PERSONS_FILES = {
+  ".calavera/team.md": "mine\n",
+  ".calavera/notes/plan.md": "mine\n",
+  ".calavera/cache/team.md": "mine\n",
+  ".calavera/packages/team.md": "mine\n",
+  ".calavera/.transactions/team.md": "mine\n",
+};
+
+/** @param {Record<string, string>} files */
+async function save(files) {
+  for (const [path, contents] of Object.entries(files)) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, contents);
+  }
+}
+
+// #1629: a failed install removes only what it wrote, in a managed project and in any other.
+for (const managed of [true, false]) {
+  const project = managed ? "a managed project" : "a project that is not managed";
+
+  test(`a download that fails keeps a person's files in .calavera/ and removes its own, in ${project}`, async () => {
+    for (const files of [PERSONS_FILES, {}]) {
+      await inProject(async () => {
+        if (managed) await startManaged();
+        const before = await snapshot();
+
+        await assert.rejects(
+          applyRecipeObject(
+            recipeWith(["skill-code-review"]),
+            applyOptions,
+            registryThatFailsAfterCaching(() => save(files)),
+          ),
+          /The package cannot be extracted\./,
+        );
+
+        const after = await snapshot();
+        await rm(".calavera", { recursive: true, force: true });
+        if (managed) await startManaged();
+        await save(files);
+        assert.deepEqual(after, { ...(await snapshot()), ...before });
+      });
+    }
+  });
+
+  test(`a commit that fails part way keeps a person's files in .calavera/ and removes its own, in ${project}`, async (t) => {
+    await inProject(async () => {
+      if (managed) await startManaged();
+      const registry = stubRegistry(new Map([["skill-code-review", "0.3.0"]]));
+      const { extract } = registry;
+      registry.extract = async (...args) => {
+        await save(PERSONS_FILES);
+        return extract(...args);
+      };
+      failCommitPartway(t);
+
+      await assert.rejects(
+        applyRecipeObject(recipeWith(["skill-code-review"]), applyOptions, registry),
+        /ENOSPC/,
+      );
+
+      const { ".calavera/state.json": state, ...after } = await snapshot();
+      // A not-managed run records its mode right before the commit, and the record stays.
+      assert.equal(JSON.parse(await readFile(".calavera/state.json", "utf8")).managed, managed);
+      assert.ok(state);
+      await rm(".calavera", { recursive: true });
+      await save(PERSONS_FILES);
+      assert.deepEqual(after, await snapshot());
+    });
+  });
+}
 
 test("a failed rollback reports both the install failure and the rollback failure", async (t) => {
   await inProject(async () => {
