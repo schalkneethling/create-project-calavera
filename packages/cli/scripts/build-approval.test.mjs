@@ -3,10 +3,14 @@
 // when the project has not decided about the package itself. The rules that say which package
 // manager vp add runs are those of Vite+ 1.12.0.
 import assert from "node:assert/strict";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import test from "node:test";
 
-import { buildApprovals, vitePlusPackageManager } from "../src/build-approval.js";
+import {
+  approvalRecordFile,
+  planBuildApprovals,
+  vitePlusPackageManager,
+} from "../src/build-approval.js";
 import { devDependencyInstallCommand } from "../src/index.js";
 import { createTemporaryFixture, json } from "./vite-plus-fixtures.mjs";
 
@@ -21,7 +25,7 @@ async function approvals(
   { vitePlus = true, packageManager = "npm", pnpmVersion, env = {}, in: folder = "." } = {},
 ) {
   await using fixture = await createTemporaryFixture("build-approval", files);
-  return await buildApprovals({
+  const { packages } = await planBuildApprovals({
     packages: [PACKAGE],
     directory: join(fixture.root, folder),
     vitePlus,
@@ -29,6 +33,7 @@ async function approvals(
     pnpmVersion: async () => pnpmVersion,
     env,
   });
+  return packages;
 }
 
 /** @param {object} fields */
@@ -75,23 +80,110 @@ test("with Vite+, a pinned version or range that cannot be 10.4.0 or later gets 
   assert.deepEqual(await range("latest"), [PACKAGE]);
 });
 
-test("a recorded decision about the package stands, and anything else is no decision", async () => {
-  /** @param {string} workspace @param {object} [fields] */
-  const decided = (workspace, fields) =>
-    approvals({ ...manifest(fields), "pnpm-workspace.yaml": workspace });
-  assert.deepEqual(await decided(`allowBuilds:\n  "${PACKAGE}": true\n`), []);
-  assert.deepEqual(await decided(`allowBuilds:\n  "${PACKAGE}": false\n`), []);
-  assert.deepEqual(await decided(`ignoredBuiltDependencies:\n  - "${PACKAGE}"\n`), []);
-  assert.deepEqual(
-    await decided("catalog: {}\n", { pnpm: { ignoredBuiltDependencies: [PACKAGE] } }),
-    [],
-  );
-  // The text pnpm 11 writes for a package it blocked.
-  assert.deepEqual(await decided(`allowBuilds:\n  "${PACKAGE}": set this to true or false\n`), [
+/** The two places pnpm 10 reads its build settings from, with the pnpm the project pins. */
+const settingsIn = (
+  /** @type {string} */ version,
+  /** @type {Record<string, unknown>} */ settings,
+) => ({
+  manifest: { ...manifest({ packageManager: `pnpm@${version}`, pnpm: settings }) },
+  workspace: {
+    ...manifest({ packageManager: `pnpm@${version}` }),
+    "pnpm-workspace.yaml": JSON.stringify(settings),
+  },
+});
+
+test("a decision in allowBuilds stands, for the package or one version of it, and a text is no decision", async () => {
+  for (const version of ["10.34.10", "11.28.10"]) {
+    /** @param {Record<string, unknown>} allowBuilds */
+    const decided = (allowBuilds) => approvals(settingsIn(version, { allowBuilds }).workspace);
+    for (const decision of [true, false]) {
+      assert.deepEqual(await decided({ [PACKAGE]: decision }), [], version);
+      assert.deepEqual(await decided({ [`${PACKAGE}@0.51.4`]: decision }), [], version);
+    }
+    // The text pnpm 11 writes for a package it blocked, and packages with a similar name.
+    assert.deepEqual(await decided({ [PACKAGE]: "set this to true or false" }), [PACKAGE]);
+    assert.deepEqual(await decided({ esbuild: false, [`${PACKAGE}-extra`]: false }), [PACKAGE]);
+  }
+  assert.deepEqual(await approvals({ ...manifest(), "pnpm-workspace.yaml": ": not yaml: [" }), [
     PACKAGE,
   ]);
-  assert.deepEqual(await decided("allowBuilds:\n  esbuild: false\n"), [PACKAGE]);
-  assert.deepEqual(await decided(": not yaml: ["), [PACKAGE]);
+});
+
+// Measured with pnpm 10.34.10 and 11.28.10: --allow-build with one of these settings makes pnpm 10
+// stop, and pnpm 10 never needs the option. pnpm 11 ignores all of them, except
+// dangerouslyAllowAllBuilds in pnpm-workspace.yaml, and stops without the option.
+test("the build settings of pnpm 10 rule the option out for pnpm 10 only", async () => {
+  for (const settings of [
+    { neverBuiltDependencies: ["esbuild"] },
+    { neverBuiltDependencies: [] },
+    { ignoredBuiltDependencies: [PACKAGE] },
+    { onlyBuiltDependencies: [PACKAGE] },
+  ]) {
+    for (const [place, files] of Object.entries(settingsIn("10.34.10", settings))) {
+      assert.deepEqual(await approvals(files), [], `${place} ${json(settings)}`);
+    }
+    for (const [place, files] of Object.entries(settingsIn("11.28.10", settings))) {
+      assert.deepEqual(await approvals(files), [PACKAGE], `${place} ${json(settings)}`);
+    }
+  }
+  for (const settings of [
+    { ignoredBuiltDependencies: ["esbuild"] },
+    { onlyBuiltDependencies: ["esbuild"] },
+    { dangerouslyAllowAllBuilds: false },
+  ]) {
+    for (const files of Object.values(settingsIn("10.34.10", settings))) {
+      assert.deepEqual(await approvals(files), [PACKAGE], json(settings));
+    }
+  }
+  const allowsAll = { dangerouslyAllowAllBuilds: true };
+  for (const version of ["10.34.10", "11.28.10"]) {
+    assert.deepEqual(await approvals(settingsIn(version, allowsAll).workspace), [], version);
+  }
+  assert.deepEqual(await approvals(settingsIn("11.28.10", allowsAll).manifest), [PACKAGE]);
+});
+
+test("without a known version, the settings count as pnpm 11 reads them", async () => {
+  const files = {
+    ...manifest({ pnpm: { neverBuiltDependencies: [] } }),
+    "pnpm-workspace.yaml": "catalog: {}\n",
+  };
+  assert.deepEqual(await approvals(files), [PACKAGE]);
+  assert.deepEqual(await approvals(files, { vitePlus: false, packageManager: "pnpm" }), [PACKAGE]);
+  assert.deepEqual(
+    await approvals(files, { vitePlus: false, packageManager: "pnpm", pnpmVersion: "10.34.10" }),
+    [],
+  );
+});
+
+test("pnpm records the approval in the workspace root, and pnpm 10 in a package.json with a pnpm field", async () => {
+  /** @param {Record<string, string>} files @param {string} [folder] */
+  const recordedIn = async (files, folder = ".") => {
+    await using fixture = await createTemporaryFixture("approval-record", files);
+    const { version } = await vitePlusPackageManager(join(fixture.root, folder), {});
+    const { directory, file } = await approvalRecordFile(join(fixture.root, folder), version);
+    return [relative(fixture.root, directory), file];
+  };
+  const yaml = "pnpm-workspace.yaml";
+  assert.deepEqual(await recordedIn(manifest({ packageManager: "pnpm@10.34.10" })), ["", yaml]);
+  assert.deepEqual(await recordedIn(settingsIn("10.34.10", { overrides: {} }).manifest), [
+    "",
+    "package.json",
+  ]);
+  assert.deepEqual(await recordedIn(settingsIn("11.28.10", { overrides: {} }).manifest), [
+    "",
+    yaml,
+  ]);
+  assert.deepEqual(
+    await recordedIn(
+      {
+        ...manifest({ packageManager: "pnpm@11.28.10" }),
+        [yaml]: "packages:\n  - apps/*\n",
+        "apps/a/package.json": "{}",
+      },
+      "apps/a",
+    ),
+    ["", yaml],
+  );
 });
 
 test("a workspace member follows the pin and the decision of its workspace root", async () => {

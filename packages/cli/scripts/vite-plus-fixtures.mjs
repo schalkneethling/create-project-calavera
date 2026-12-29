@@ -334,6 +334,11 @@ if (${exitCode} !== 0) {
   // pnpm writes the dependencies in alphabetical order.
   manifest.devDependencies = Object.fromEntries(Object.entries(manifest.devDependencies).sort(([a], [b]) => a.localeCompare(b)));
   writeFileSync("package.json", JSON.stringify(manifest, null, 2) + "\\n");
+  // pnpm 11.28.10 records each approval in single quotes, which Oxfmt does not keep.
+  const approved = argv.filter((arg) => arg.startsWith("--allow-build="));
+  if (approved.length > 0) {
+    appendFileSync(process.env.VP_STUB_WORKSPACE_FILE ?? "pnpm-workspace.yaml", "allowBuilds:\\n" + approved.map((arg) => "  '" + arg.split("=")[1] + "': true\\n").join(""));
+  }
   if (process.env.VP_STUB_ADD_MARKER) writeFileSync(process.env.VP_STUB_ADD_MARKER, "");
   if (process.env.VP_STUB_ADD_FAILS_AFTER_WRITE === "1") {
     console.log("vp stub: ERR_STUB_INSTALL the install failed after writing package.json");

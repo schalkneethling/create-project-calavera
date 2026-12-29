@@ -17,15 +17,16 @@ import { ProjectWriteRefusal, directProjectWriter } from "./utils/project-writer
  * project partway through it. Its refusal says what the run had already written, because those
  * files stay.
  *
+ * @param {string} [root] The project folder, which each path is relative to.
  * @returns {import("./utils/project-writer.js").ProjectWriter}
  */
-export function containedProjectWriter() {
+export function containedProjectWriter(root = ".") {
   /** @type {string[]} Project paths, in the order they were written. */
   const written = [];
 
   /** @param {string} path */
   function record(path) {
-    const projectPath = relative(resolve("."), resolve(path));
+    const projectPath = relative(resolve(root), resolve(root, path));
     // A file copied into a replaced folder is named by that folder.
     if (!written.some((each) => projectPath === each || projectPath.startsWith(`${each}${sep}`))) {
       written.push(projectPath);
@@ -51,29 +52,29 @@ export function containedProjectWriter() {
   /** @param {string} path */
   const checkFile = (path) =>
     checkAgain(async () => {
-      await refuseLinkedArtifactFolders([dirname(path)]);
-      await refuseFileLinksOutsideProject([path]);
+      await refuseLinkedArtifactFolders([dirname(path)], root);
+      await refuseFileLinksOutsideProject([path], { root });
     });
 
   return {
     async writeFile(path, data) {
       await checkFile(path);
-      await directProjectWriter.writeFile(path, data);
+      await directProjectWriter.writeFile(resolve(root, path), data);
       record(path);
     },
     async replaceFile(path, data) {
       await checkFile(path);
-      await directProjectWriter.replaceFile(path, data);
+      await directProjectWriter.replaceFile(resolve(root, path), data);
       record(path);
     },
     async copyFile(source, path) {
       await checkFile(path);
-      await directProjectWriter.copyFile(source, path);
+      await directProjectWriter.copyFile(source, resolve(root, path));
       record(path);
     },
     async replaceFolder(path) {
-      await checkAgain(() => refuseLinkedArtifactFolders([path]));
-      await directProjectWriter.replaceFolder(path);
+      await checkAgain(() => refuseLinkedArtifactFolders([path], root));
+      await directProjectWriter.replaceFolder(resolve(root, path));
       record(path);
     },
   };

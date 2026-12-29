@@ -228,3 +228,111 @@ test("doctor reports a missing rule file and a changed .tsx copy", async () => {
     assert.match(messages[1], /static-rules\/rules-tsx\/no-ts-ignore-tsx\.yml differs/);
   });
 });
+
+const APPROVAL_NOTE =
+  "The install records in pnpm-workspace.yaml that the install script of @ast-grep/cli may run.";
+const WORKSPACE = "pnpm-workspace.yaml";
+
+test("the dry run names the file that records the approval, and says when Calavera formats it", async () => {
+  await inProject({ vitePlus: true }, async ({ cli, dryRun }) => {
+    const note = `${APPROVAL_NOTE} Calavera then formats pnpm-workspace.yaml as the project's formatter does, unless it was not formatted that way before.`;
+    assert.ok(dryRun().installNotes.includes(note));
+    assert.ok(cli("apply", "--dry-run").stdout.includes(note));
+  });
+  await inProject({}, async ({ dryRun }) => {
+    assert.ok(dryRun().installNotes.includes(APPROVAL_NOTE));
+  });
+  await inProject({ packageManager: "npm" }, async ({ dryRun }) => {
+    assert.ok(
+      !dryRun().installNotes.some((/** @type {string} */ note) => note.includes("may run")),
+    );
+  });
+});
+
+test("apply leaves the file that records the approval in the formatter's shape", async () => {
+  await inProject({ vitePlus: true }, async ({ root, cli }) => {
+    const { status, stderr, stdout } = cli("apply", "--yes");
+    assert.equal(status, 0, stderr);
+    assert.doesNotMatch(stdout, /build approval/);
+    assert.equal(
+      await readFile(join(root, WORKSPACE), "utf8"),
+      'allowBuilds:\n  "@ast-grep/cli": true\n',
+    );
+  });
+});
+
+test("apply from a workspace member formats the file of the root, with the root's formatter", async () => {
+  await using fixture = await createTemporaryFixture("type-rules-member", {
+    "package.json": json({
+      name: "root",
+      packageManager: "pnpm@11.28.10",
+      devDependencies: { "vite-plus": "1.12.0" },
+    }),
+    [WORKSPACE]: "packages:\n  - packages/*\n",
+    "packages/a/package.json": json({ name: "a", devDependencies: { "vite-plus": "1.12.0" } }),
+    "packages/a/calavera.config.json": json(buildRecipe("default", [ID], "pnpm")),
+  });
+  const log = join(fixture.root, "vp.log");
+  await mkdir(join(fixture.root, ".git"));
+  await writeVitePlusStub(fixture.root, { logPath: log });
+  const member = join(fixture.root, "packages/a");
+  const run = (/** @type {string[]} */ ...args) =>
+    spawnSync(process.execPath, [cliPath, ...args], {
+      cwd: member,
+      encoding: "utf8",
+      // pnpm writes to the root's file, and the stand-in to its working folder.
+      env: { ...process.env, VP_STUB_WORKSPACE_FILE: join(fixture.root, WORKSPACE) },
+    });
+  assert.match(
+    run("apply", "--dry-run").stdout,
+    /The install records in \.\.\/\.\.\/pnpm-workspace\.yaml/,
+  );
+  const { status, stderr } = run("apply", "--yes");
+  assert.equal(status, 0, stderr);
+  assert.equal(
+    await readFile(join(fixture.root, WORKSPACE), "utf8"),
+    'packages:\n  - packages/*\nallowBuilds:\n  "@ast-grep/cli": true\n',
+  );
+});
+
+test("a file that apply cannot format is a warning, and the apply succeeds", async () => {
+  await inProject({ vitePlus: true }, async ({ root, cli }) => {
+    process.env.VP_STUB_FMT_FAIL_FOR = WORKSPACE;
+    try {
+      const { status, stdout, stderr } = cli("apply", "--yes");
+      assert.equal(status, 0, stderr);
+      assert.match(
+        stdout,
+        /Inspection warning: The install recorded a build approval in pnpm-workspace\.yaml, and Calavera could not format that file, so vp check may report it\. Run vp fmt pnpm-workspace\.yaml/,
+      );
+      assert.match(await readFile(join(root, WORKSPACE), "utf8"), /'@ast-grep\/cli'/);
+    } finally {
+      delete process.env.VP_STUB_FMT_FAIL_FOR;
+    }
+  });
+});
+
+test("an install that fails after pnpm recorded the approval still leaves the file in shape", async () => {
+  await inProject({ vitePlus: true }, async ({ root, cli }) => {
+    process.env.VP_STUB_ADD_FAILS_AFTER_WRITE = "1";
+    try {
+      assert.equal(cli("apply", "--yes").status, 1);
+      assert.match(await readFile(join(root, WORKSPACE), "utf8"), /"@ast-grep\/cli"/);
+    } finally {
+      delete process.env.VP_STUB_ADD_FAILS_AFTER_WRITE;
+    }
+  });
+});
+
+test("without Vite+, the pnpm that runs in the project decides whether it gets the approval", async () => {
+  await inProject({}, async ({ root, dryRun }) => {
+    const pnpm = join(root, "../bin/pnpm");
+    for (const [version, command] of [
+      ["9.15.9", "pnpm add --save-dev @ast-grep/cli"],
+      ["10.4.0", `pnpm add --save-dev ${APPROVAL} @ast-grep/cli`],
+    ]) {
+      await writeFile(pnpm, `#!/usr/bin/env node\nconsole.log(${JSON.stringify(version)});\n`);
+      assert.equal(dryRun().installCommand, command);
+    }
+  });
+});

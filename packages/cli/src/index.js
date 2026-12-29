@@ -254,7 +254,8 @@ import {
   STRYKER_ID,
 } from "./stryker-options.js";
 import { BOMBADIL_ID, bombadilFindings } from "./bombadil-options.js";
-import { buildApprovals } from "./build-approval.js";
+import { watchApprovalRecord } from "./approval-record.js";
+import { planBuildApprovals } from "./build-approval.js";
 
 import {
   aiArtifactOutputPaths,
@@ -1263,7 +1264,7 @@ async function isPnpmWorkspaceRoot(directory) {
  * commands are unchanged.
  *
  * `allowBuilds` names the packages whose install script the command approves (ADR-0036, Decision 7).
- * The caller takes it from `buildApprovals`, because only some versions of pnpm accept the option.
+ * The caller takes it from `planBuildApprovals`, because only some versions of pnpm accept the option.
  *
  * @param {PackageManager} packageManager
  * @param {VitePlusDetection} detection
@@ -1487,21 +1488,33 @@ async function planDevDependencyInstall(
   projectDirectory,
   { explicitPackageManager, allowBuilds },
 ) {
+  const approvals = await planBuildApprovals({
+    packages: allowBuilds,
+    directory: projectDirectory,
+    vitePlus: delegatesToVitePlus(detection),
+    packageManager,
+    pnpmVersion: () => installedPnpmVersion(projectDirectory),
+  });
+  const { record } = approvals;
   const command = devDependencyInstallCommand(packageManager, detection, dependencies, {
     pnpmWorkspaceRoot: await isPnpmWorkspaceRoot(projectDirectory),
-    allowBuilds: await buildApprovals({
-      packages: allowBuilds,
-      directory: projectDirectory,
-      vitePlus: delegatesToVitePlus(detection),
-      packageManager,
-      pnpmVersion: () => installedPnpmVersion(projectDirectory),
-    }),
+    allowBuilds: approvals.packages,
   });
   /** @type {string[]} */
   const notes = [];
+  if (record !== undefined) {
+    const path = relative(projectDirectory, join(record.directory, record.file));
+    notes.push(
+      `The install records in ${path} that the install script of ${approvals.packages.join(", ")} may run.${
+        formatsApprovalRecord(record, detection)
+          ? ` Calavera then formats ${path} as the project's formatter does, unless it was not formatted that way before.`
+          : ""
+      }`,
+    );
+  }
 
   if (command[0] !== "vp") {
-    return { command, spawn: command, problem: undefined, notes };
+    return { command, spawn: command, problem: undefined, notes, record };
   }
 
   if (explicitPackageManager) {
@@ -1521,7 +1534,7 @@ async function planDevDependencyInstall(
     /** @type {[string, string[]]} */
     const spawn = [process.execPath, [vpBin, ...command[1]]];
     notes.push(`${VP_RUNNER_NOTE_PREFIX}${formatCommand(spawn)}`);
-    return { command, spawn, problem: undefined, notes };
+    return { command, spawn, problem: undefined, notes, record };
   } catch (error) {
     // --no-install does not get around this: apply formats the files it writes with the same vp
     // (#669), so the project's dependencies must be installed either way.
@@ -1530,8 +1543,19 @@ async function planDevDependencyInstall(
       { cause: error },
     );
     notes.push(`Apply with the install stops before writing anything: ${problem.message}`);
-    return { command, spawn: undefined, problem, notes };
+    return { command, spawn: undefined, problem, notes, record };
   }
+}
+
+/**
+ * Whether apply formats the file in which pnpm records a build approval. pnpm writes package.json as
+ * Oxfmt does, and a project without Vite+ has no formatter that Calavera runs.
+ *
+ * @param {{ file: string }} record
+ * @param {VitePlusDetection} detection
+ */
+function formatsApprovalRecord({ file }, detection) {
+  return file !== "package.json" && delegatesToVitePlus(detection);
 }
 
 /**
@@ -5083,6 +5107,18 @@ async function applyRecipeHere(
 
   if (runPlan?.spawn && !applyOptions.dryRun) {
     const [command, commandArgs] = runPlan.spawn;
+    const { record } = runPlan;
+    const approvalRecord =
+      record !== undefined && formatsApprovalRecord(record, vitePlusDetection)
+        ? await watchApprovalRecord({
+            ...record,
+            // The file of a workspace root follows the root's settings, not those of the member.
+            loadFormatter:
+              record.directory === process.cwd()
+                ? loadFormatter
+                : projectFormatterLoader(record.directory),
+          })
+        : undefined;
     const spin = applyOptions.json ? null : spinner();
     spin?.start("Installing development dependencies...");
 
@@ -5097,6 +5133,9 @@ async function applyRecipeHere(
     } catch (error) {
       // A spinner left running keeps its timer alive, and the process never exits.
       spin?.error("Could not install development dependencies");
+      // pnpm records the approval before it runs the script, and the next apply finds it recorded,
+      // so nothing would format the file later.
+      const recordFinding = approvalRecordFinding(record, await approvalRecord?.format());
       // #1085: the install may have changed a package.json Calavera created, so the record takes
       // the file's text now, and the apply that runs the install again formats it.
       const recordProblem =
@@ -5132,6 +5171,7 @@ async function applyRecipeHere(
           createdPackageJSONText === undefined
             ? `To finish the install, run the install command in ${process.cwd()}.`
             : `To finish the install, run apply again, which installs and formats package.json, or run the install command in ${process.cwd()}.`,
+          ...(recordFinding === undefined ? [] : [recordFinding.message]),
           ...(recordProblem === undefined
             ? []
             : [
@@ -5151,6 +5191,9 @@ async function applyRecipeHere(
     }
 
     spin?.stop("Dependencies installed");
+
+    const recordFinding = approvalRecordFinding(record, await approvalRecord?.format());
+    if (recordFinding !== undefined) projectInspection.findings.push(recordFinding);
 
     // #1085: vp add appends devDependencies as the last key of package.json, where Oxfmt would not
     // keep it, so a package.json Calavera created is formatted again, and the record dropped. The
@@ -5275,6 +5318,22 @@ async function applyRecipeHere(
     ...cleanup,
   };
   return result;
+}
+
+/**
+ * @param {{ directory: string, file: string } | undefined} record
+ * @param {string | undefined} problem Why apply could not format that file.
+ * @returns {ProjectInspectionFinding | undefined}
+ */
+function approvalRecordFinding(record, problem) {
+  if (record === undefined || problem === undefined) return undefined;
+  const path = relative(process.cwd(), join(record.directory, record.file));
+  return {
+    severity: "warning",
+    kind: "unformatted-build-approval",
+    path,
+    message: `The install recorded a build approval in ${path}, and Calavera could not format that file, so vp check may report it. Run vp fmt ${record.file} in ${record.directory}. The reason: ${problem}`,
+  };
 }
 
 /** What apply says about a selected base skill in a project that Calavera does not manage. */

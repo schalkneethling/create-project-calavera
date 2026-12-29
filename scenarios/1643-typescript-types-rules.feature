@@ -42,6 +42,8 @@ Feature: One command that checks the types, with one tool for each rule
     Then it checks only that file
     When the person runs it with a path that does not exist
     Then it exits with 2 and names the path
+    When the person runs it with a path outside the project
+    Then it exits with 2 and says that the path is outside
 
   Scenario: The dry run shows the build approval, and pnpm accepts later installs
     Given a project that uses pnpm 11
@@ -56,10 +58,19 @@ Feature: One command that checks the types, with one tool for each rule
     Then the install command does not contain "--allow-build"
 
     Examples:
-      | condition                                                              |
-      | uses npm, Yarn, or Bun                                                 |
-      | uses pnpm 9                                                            |
-      | sets "@ast-grep/cli" to true or false in allowBuilds of its workspace  |
+      | condition                                                                                     |
+      | uses npm, Yarn, or Bun                                                                        |
+      | uses pnpm 9                                                                                   |
+      | sets "@ast-grep/cli", or one version of it, to true or false in allowBuilds of its workspace  |
+      | uses pnpm 10 and has neverBuiltDependencies in package.json or pnpm-workspace.yaml            |
+
+  Scenario: vp check still passes after pnpm records the approval
+    Given a project that Vite+ manages and that uses pnpm 11, where "vp check" passes
+    When the person runs "apply --dry-run"
+    Then it names pnpm-workspace.yaml as the file that records the approval
+    When apply runs
+    Then pnpm-workspace.yaml holds the approval in the shape of the project's formatter
+    And "vp check" passes
 
   Scenario: An existing project is told before it applies
     Given a project with TypeScript files
