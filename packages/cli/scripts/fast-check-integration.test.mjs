@@ -301,6 +301,16 @@ for (const [packageManager, installArguments] of [
       installs.map(({ argv }) => argv),
       [installArguments],
     );
+
+    // Apply removes Calavera's own files from a project it does not manage. The stand-in installs
+    // nothing, so the only other change is the empty scripts object apply adds.
+    const after = await snapshotTree(fixture.root);
+    assert.deepEqual([...after.keys()], ["package.json"]);
+    assert.deepEqual(JSON.parse(String(after.get("package.json"))), {
+      name: "plain",
+      private: true,
+      scripts: {},
+    });
   });
 }
 
@@ -339,7 +349,11 @@ test("the property-based testing guidance imports fast-check as a namespace, wit
     assert.equal(line, 'import * as fc from "fast-check";');
   }
   assert.match(reference, /from "vite-plus\/test";/);
-  assert.match(reference, /from "vitest";/);
+  // A default create-next-app project does not allow a .ts extension in an import (TS5097).
+  assert.match(
+    reference,
+    /import \{ expect, test \} from "vitest";\n\nimport \{ toQueryString \} from "\.\/query";/,
+  );
 });
 
 test("vp create monorepo root: fast-check stops, through the MCP tools and the CLI, and writes nothing", async () => {

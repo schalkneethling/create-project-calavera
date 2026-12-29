@@ -118,23 +118,23 @@ test("toQueryString matches URLSearchParams for any name and value pairs", async
 });
 ```
 
-In a project that Vite+ does not manage, import `test` and `expect` from `vitest` instead, and run the file with `vitest run`, through the package manager or a `test` script. The rest of the file is the same:
+In a project that Vite+ does not manage, import `test` and `expect` from `vitest` instead, and run the file with `vitest run`, through the package manager or a `test` script. Leave the `.ts` extension off the import of the module under test: TypeScript rejects it (error TS5097) unless `allowImportingTsExtensions` is set, which a default `create-next-app` project does not set, so `next build` fails. With `moduleResolution` set to `nodenext`, write `./query.js` instead. The rest of the file is the same:
 
 ```typescript
 // src/query.test.ts, without Vite+
 import * as fc from "fast-check";
 import { expect, test } from "vitest";
 
-import { toQueryString } from "./query.ts";
+import { toQueryString } from "./query";
 ```
 
-Checked in the scratch project: the property passes. With the `FORM_RESERVED` replacement removed from `encode`, it failed in 20 of 20 runs. With the expected value replaced by the unencoded pairs, it failed on the first case.
+Both forms were checked: the `vite-plus/test` form in the `vp create vite:application` project, and the `vitest` form in a `create-next-app` project (Next.js 16.5.3, TypeScript 5.9.3, Vitest 5.1.2), where it also passed `tsc --noEmit` and `next build`. In each, the property passes. With the `FORM_RESERVED` replacement removed from `encode`, it failed in 20 of 20 runs. With the expected value replaced by the unencoded pairs, it failed on the first case.
 
 `@fast-check/vitest` offers `test.prop`, which wraps Vitest's `test`. With `@fast-check/vitest` 0.6.1 and Bun 1.4.5, it fails under Bun, because the install leaves two copies of Vitest and `@fast-check/vitest` registers its tests with the copy that is not running. Plain `fast-check` imports no test runner, so it works under every package manager. Use `fc.assert` inside `test` unless the project already uses `@fast-check/vitest` and does not use Bun.
 
 ## Starter property for `node:test`
 
-The same property, for a project whose tests run with `node --test`. Node.js runs the TypeScript file directly, so the import names the `.ts` file:
+The same property, for a project whose tests run with `node --test`. Node.js runs the TypeScript file directly, so the import names the `.ts` file. If the project type-checks its test files, set `allowImportingTsExtensions` in `tsconfig.json`, which TypeScript allows only with `noEmit` or a similar option:
 
 ```typescript
 // test/query.test.ts
@@ -160,7 +160,7 @@ test("toQueryString matches URLSearchParams for any name and value pairs", async
 });
 ```
 
-Checked in the same way: it passes, fails in 20 of 20 runs against the broken encoder, and fails on the first case with the false expected value.
+Checked in the `create-next-app` project with Node.js 26.15.1: it passes, fails in 20 of 20 runs against the broken encoder, and fails on the first case with the false expected value. That project needed `allowImportingTsExtensions` to type-check this file.
 
 Each runner collects the other's `*.test.ts` files by default and fails on them: Vitest reports "No test suite found" for a `node:test` file, and `node --test` reports "Vitest failed to find the current suite" for a Vitest file. In a project that runs both, keep each runner's files out of the other's patterns, for example with Vitest's `include` and explicit patterns for `node --test`.
 

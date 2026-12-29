@@ -49,3 +49,13 @@ Feature: fast-check in a project that Vite+ does not manage
     Given the property-based testing reference of the frontend testing skill
     Then every fast-check import is a namespace import, because fast-check 5 has no default export
     And it shows a starter property for Vitest without Vite+
+
+  Scenario: The Composer keeps the Vite+ note while the published CLI still requires Vite+
+    Given the published CLI is older than 8.2.0
+    When a person or an agent reads fast-check in the Composer
+    Then its notes say that it needs a project that Vite+ manages
+    And from CLI 8.2.0 the notes do not say so
+
+  Scenario: The starter without Vite+ type-checks in a create-next-app project
+    Given the property-based testing reference of the frontend testing skill
+    Then the starter imports the module under test without a ".ts" extension

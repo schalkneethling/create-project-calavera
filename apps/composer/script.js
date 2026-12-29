@@ -27,6 +27,7 @@ import {
 } from "../../packages/baseline-core/src/index.js";
 import {
   artifactResponseForCli,
+  explanationResponseForCli,
   filterArtifactsForCli,
   filterIntegrationsForCli,
   filterProfilesForCli,
@@ -1191,8 +1192,11 @@ async function registerWebMcpTools() {
           untrustedContentHint: false,
         },
         execute: async (input) =>
-          explainRecipeResponse(
-            assertPublishedCliCompatibility(input.recipe, cliCompatibility.version),
+          explanationResponseForCli(
+            explainRecipeResponse(
+              assertPublishedCliCompatibility(input.recipe, cliCompatibility.version),
+            ),
+            cliCompatibility.version,
           ),
       }),
 

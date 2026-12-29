@@ -340,7 +340,7 @@ export function projectLocalCommandSteps(packageManager = "npm") {
  * @param {{ appliesAt?: string, requiresVitePlus?: boolean, standaloneScript?: string, existingCodeScript?: string, platforms?: string[] }} integration
  * @returns {string[]}
  */
-function integrationNotes({
+export function integrationNotes({
   appliesAt,
   requiresVitePlus,
   standaloneScript,
