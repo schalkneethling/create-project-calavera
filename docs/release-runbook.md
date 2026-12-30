@@ -144,7 +144,8 @@ Typing the exact phrase is the one human approval in the whole flow. After that,
    publish output warns a fresh version "may take a few minutes to become available" — before failing;
    any other registry error still fails immediately;
 4. smoke-tests the published CLI with `npx create-project-calavera@<version> --help`, and, when an
-   artifact package changed, installs it into a disposable fixture project;
+   artifact package changed, installs it into a disposable fixture project that Calavera manages.
+   `pnpm quality` runs the same smoke test on every pull request, against the workspace CLI;
 5. reports any public package whose `next` dist-tag resolves to a version lower than `latest`, and
    any stable package in this release that has no `next` tag, with the exact `npm dist-tag add`
    command for each, under an `ACTION REQUIRED` heading after the final success line. This report

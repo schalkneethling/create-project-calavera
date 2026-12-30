@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -16,6 +14,11 @@ import {
   hashArtifactPayload,
 } from "@schalkneethling/calavera-artifact-core/registry";
 import { resolveArtifactPackage as resolvePackedArtifact } from "../fixtures/packed-registry/registry.mjs";
+import {
+  artifactPackagesRoot,
+  packArtifact,
+  serveTarballs,
+} from "../fixtures/packed-registry/tarballs.mjs";
 import cliPackageJson from "../package.json" with { type: "json" };
 
 import {
@@ -41,7 +44,6 @@ const execFileAsync = promisify(execFile);
 const pacote = createRequire(
   fileURLToPath(import.meta.resolve("@schalkneethling/calavera-artifact-core")),
 )("pacote");
-const artifactPackagesRoot = fileURLToPath(new URL("../../artifacts/", import.meta.url));
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const packedRegistryPreload = fileURLToPath(
   new URL("../fixtures/packed-registry/register.mjs", import.meta.url),
@@ -63,54 +65,12 @@ const packedArtifacts = new Map();
 /** @type {import("node:http").Server | undefined} */
 let tarballServer;
 
-/**
- * Serves each packed tarball at /<artifact id>.tgz on a loopback port, because Calavera fetches
- * artifact tarballs only from https URLs or loopback http URLs, never from a local path (#1194).
- * @param {Map<string, { path: string }>} tarballs
- */
-async function serveTarballs(tarballs) {
-  const server = createServer(async (request, response) => {
-    const tarball = tarballs.get(request.url?.slice(1, -".tgz".length) ?? "");
-    if (!tarball || !request.url?.endsWith(".tgz")) {
-      response.writeHead(404).end();
-      return;
-    }
-    response.writeHead(200, { "content-type": "application/octet-stream" });
-    response.end(await readFile(tarball.path));
-  });
-  await new Promise((listening) => server.listen(0, "127.0.0.1", () => listening(undefined)));
-  return server;
-}
-
 async function artifactDirectories() {
   const entries = await readdir(artifactPackagesRoot, { withFileTypes: true });
   return entries
     .filter((entry) => entry.isDirectory())
     .map(({ name }) => name)
     .sort();
-}
-
-/** @param {string} directory */
-async function packArtifact(directory) {
-  const packageRoot = join(artifactPackagesRoot, directory);
-  const destination = join(workRoot, "tarballs", directory);
-  await mkdir(destination, { recursive: true });
-  await execFileAsync("pnpm", ["pack", "--pack-destination", destination], { cwd: packageRoot });
-  const name = (await readdir(destination)).find((entry) => entry.endsWith(".tgz"));
-  if (!name) throw new Error(`pnpm pack produced no tarball for ${directory}.`);
-  const path = join(destination, name);
-  const packageJson = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
-  const manifest = JSON.parse(await readFile(join(packageRoot, "calavera-artifact.json"), "utf8"));
-  assert.equal(manifest.id, directory, `${directory} manifest id must match its directory`);
-  return {
-    id: manifest.id,
-    packageName: packageJson.name,
-    version: packageJson.version,
-    path,
-    integrity: `sha512-${createHash("sha512")
-      .update(await readFile(path))
-      .digest("base64")}`,
-  };
 }
 
 /**
@@ -205,7 +165,11 @@ async function installInFixture(name, ids) {
 
 before(async () => {
   workRoot = await mkdtemp(join(tmpdir(), "calavera-release-integration-"));
-  const packed = await Promise.all((await artifactDirectories()).map(packArtifact));
+  const packed = await Promise.all(
+    (await artifactDirectories()).map((directory) =>
+      packArtifact(directory, join(workRoot, "tarballs")),
+    ),
+  );
   tarballServer = await serveTarballs(new Map(packed.map(({ id, path }) => [id, { path }])));
   const { port } = /** @type {import("node:net").AddressInfo} */ (tarballServer.address());
   for (const { id, ...details } of packed) {
