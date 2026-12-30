@@ -174,8 +174,9 @@ test("bombadil is offered from CLI 7.2.0 as experimental, with its script and pl
   const group = page.locator(".group", {
     has: page.getByRole("heading", { name: "Property-based UI testing" }),
   });
-  const notes =
-    "Needs a project that Vite+ manages. Adds a test:explore script, which quality does not run. Its tool runs only on macOS on Apple silicon, Linux on x64, and Linux on arm64. Applies in a single-package project or a workspace member, not at a workspace root.";
+  const otherNotes =
+    "Adds a test:explore script, which quality does not run. Its tool runs only on macOS on Apple silicon, Linux on x64, and Linux on arm64. Applies in a single-package project or a workspace member, not at a workspace root.";
+  const notes = `Needs a project that Vite+ manages. ${otherNotes}`;
 
   await openComposer(page, "7.1.0");
   await expect(bombadilRow).toHaveCount(0);
@@ -188,6 +189,12 @@ test("bombadil is offered from CLI 7.2.0 as experimental, with its script and pl
   await expect(group.locator(".hint")).toBeVisible();
   // The status chip comes first, so a screen reader announces Experimental before the notes.
   await expect(checkbox).toHaveAccessibleDescription(`Experimental ${notes}`);
+
+  // #1660, ADR-0037: the first CLI that accepts a command that serves the app without Vite+.
+  await openComposer(page, "8.2.0");
+  await expect(group.locator(".hint")).toHaveText(
+    `Needs a project that Vite+ manages, or the command that serves the app, recorded in integrationOptions.bombadil.serve. ${otherNotes}`,
+  );
 });
 
 // #1504: fast-check needs only its catalog fields. One package serves every runner (ADR-0028

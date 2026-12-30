@@ -1,6 +1,6 @@
 // Issue #735: the Composer and the MCP server say where an integration works. The notes come
-// from catalog metadata (`appliesAt`, `requiresVitePlus`, `standaloneScript`,
-// `existingCodeScript`), so a client that lists or describes an integration reads the Vite+
+// from catalog metadata (`appliesAt`, `requiresVitePlus`, `requiresVitePlusOrServeCommand`,
+// `standaloneScript`, `existingCodeScript`), so a client that lists or describes an integration reads the Vite+
 // requirement, the `test:mutation` script, and the workspace-member scope without the README.
 import assert from "node:assert/strict";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
@@ -115,6 +115,9 @@ test("the script the note names is the script apply plans", async () => {
 // Issue #1498: the Bombadil integration reaches people and agents through the same notes. The
 // platforms note reads the catalog entry's `platforms`, named as the dry run names them.
 const bombadil = integrationCatalog.find(({ id }) => id === "bombadil");
+// ADR-0037 Decision 2: without Vite+, the recipe records the command that serves the app.
+const serveNote =
+  "Needs a project that Vite+ manages, or the command that serves the app, recorded in integrationOptions.bombadil.serve.";
 const exploreNote = "Adds a test:explore script, which quality does not run.";
 const platformNote =
   "Its tool runs only on macOS on Apple silicon, Linux on x64, and Linux on arm64.";
@@ -122,7 +125,7 @@ const platformNote =
 test("bombadil lists its conditions as notes, with the platforms after the script", () => {
   const { notes, description } = describeIntegrationResponse("bombadil");
 
-  assert.deepEqual(notes, [viteNote, exploreNote, platformNote, packageNote]);
+  assert.deepEqual(notes, [serveNote, exploreNote, platformNote, packageNote]);
   assert.ok(description.includes("Status: experimental."), description);
   assert.ok(description.endsWith(` ${notes.join(" ")}`), description);
 });
@@ -137,8 +140,16 @@ test("the Composer's bombadil row reads Experimental from the catalog status", (
 test("list_integrations tells an agent to show the notes and the experimental status", () => {
   const description = recipeToolDescriptions.list_integrations;
 
-  for (const phrase of ["status and notes", "experimental", "platforms"]) {
+  for (const phrase of ["status and notes", "experimental", "platforms", "serves the app"]) {
     assert.ok(description.includes(phrase), `list_integrations does not mention ${phrase}`);
+  }
+});
+
+test("the integrationOptions input tells an agent what bombadil records", () => {
+  const description = recipeToolInputDescriptions.integrationOptions;
+
+  for (const phrase of ["Bombadil", "serve", "build", "path", "{port}", "confirm"]) {
+    assert.ok(description.includes(phrase), `integrationOptions does not mention ${phrase}`);
   }
 });
 
@@ -447,6 +458,14 @@ for (const { source, url } of bundledSkillCopies) {
       "`notes`",
     ]) {
       assert.ok(guidance[0].includes(fact), `${source} does not name ${fact} for bombadil`);
+    }
+    // ADR-0037 Decision 2: the agent proposes the commands, and the person confirms them.
+    const commands = skill
+      .split("\n")
+      .filter((line) => line.includes("integrationOptions.bombadil"));
+    assert.equal(commands.length, 1, `${source} has no single line about bombadil's commands`);
+    for (const fact of ["`serve`", "`build`", "`path`", "`{port}`", "confirm", "scripts"]) {
+      assert.ok(commands[0].includes(fact), `${source} does not name ${fact} for the commands`);
     }
   });
 }

@@ -52,6 +52,9 @@
         },
         "stryker": {
           "$ref": "#/$defs/strykerOptions"
+        },
+        "bombadil": {
+          "$ref": "#/$defs/bombadilOptions"
         }
       }
     },
@@ -164,6 +167,27 @@
             "type": "array",
             "contains": {
               "const": "stryker"
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "integrationOptions": {
+            "type": "object",
+            "required": ["bombadil"]
+          }
+        },
+        "required": ["integrationOptions"]
+      },
+      "then": {
+        "properties": {
+          "integrations": {
+            "type": "array",
+            "contains": {
+              "const": "bombadil"
             }
           }
         }
@@ -358,6 +382,33 @@
         "required": ["testRunner"],
         "properties": {
           "testRunner": { "const": "node:test" }
+        }
+      }
+    },
+    "bombadilOptions": {
+      "description": "How test:explore builds and serves the app. A project that Vite+ does not manage needs serve. A project that Vite+ manages can leave these options out, and test:explore then runs vp build and vp preview.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["serve"],
+      "properties": {
+        "build": {
+          "description": "The command that builds the app, as a list of the command and its arguments, such as [\"next\", \"build\"]. test:explore runs it without a shell before it serves the app. Leave it out when the server needs no build.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "serve": {
+          "description": "The command that serves the app on 127.0.0.1, as a list of the command and its arguments, such as [\"next\", \"start\", \"--hostname\", \"127.0.0.1\", \"--port\", \"{port}\"]. test:explore replaces {port} with a free port and starts the command without a shell. The command must stay in the foreground while the server runs.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "contains": { "type": "string", "pattern": "\\{port\\}" }
+        },
+        "path": {
+          "description": "The path to explore, for an app served under a base path. It starts with a single slash.",
+          "type": "string",
+          "pattern": "^/(?![/\\\\])",
+          "default": "/"
         }
       }
     },

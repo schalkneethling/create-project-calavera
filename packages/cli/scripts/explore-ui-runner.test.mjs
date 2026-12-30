@@ -1,4 +1,5 @@
-// Issue #1497, ADR-0027 Decision 4: the managed runner that test:explore runs. The unit tests
+// Issue #1497, ADR-0027 Decision 4, and issue #1660, ADR-0037 Decision 3: the managed runner that
+// test:explore runs, with vp and with the commands a recipe records. The unit tests
 // cover its argument parsing and the URL it reads from Vite's "Local:" line. The run tests copy
 // the template into a temporary project as scripts/explore-ui.mjs and put stand-ins for vp and
 // bombadil on PATH, as the package manager does when it runs a script, so they show what the
@@ -7,12 +8,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { integrationCatalog } from "../src/catalog.js";
+import { plannedManagedFiles } from "../src/managed-file-plans.js";
 import {
   descendantProcesses,
   isRunning as runnerIsRunning,
@@ -22,7 +25,7 @@ import {
 } from "../src/templates/explore-ui.mjs";
 import { createTemporaryFixture } from "./vite-plus-fixtures.mjs";
 
-const template = new URL("../src/templates/explore-ui.mjs", import.meta.url);
+const bombadilEntry = integrationCatalog.filter(({ id }) => id === "bombadil");
 
 test("parseRunnerArgs defaults the time limit to two minutes", () => {
   assert.deepEqual(parseRunnerArgs([]), { timeLimit: "2m" });
@@ -147,19 +150,27 @@ if (process.env.BOMBADIL_STUB_HANG === "1") {
 
 /**
  * A temporary project with the runner at scripts/explore-ui.mjs and the stand-ins in a bin folder
- * outside it.
+ * outside it. The runner is the file apply writes for a recipe that records `commands` in
+ * integrationOptions.bombadil, or none.
  *
  * @param {Record<string, string>} [files]
+ * @param {{ build?: string[], serve: string[], path?: string }} [commands]
  */
-async function runnerProject(files = {}) {
+async function runnerProject(files = {}, commands) {
   const fixture = await createTemporaryFixture("explore-ui", {});
   const project = join(fixture.root, "project");
   const bin = join(fixture.root, "bin");
   await mkdir(join(project, "scripts"), { recursive: true });
   await mkdir(bin);
-  await copyFile(template, join(project, "scripts/explore-ui.mjs"));
+  const [runner] = plannedManagedFiles(
+    /** @type {any} */ (bombadilEntry),
+    commands ? { bombadil: commands } : {},
+  );
+  assert.ok(runner);
+  await writeFile(join(project, runner.path), runner.contents);
   for (const [name, source] of [
     ["vp", vpStub],
+    ["app", appStub],
     ["bombadil", bombadilStub],
   ]) {
     await writeFile(join(bin, name), source);
@@ -177,6 +188,7 @@ async function runnerProject(files = {}) {
     project,
     bin,
     vpLog: join(fixture.root, "vp.log"),
+    appLog: join(fixture.root, "app.log"),
     bombadilLog: join(fixture.root, "bombadil.log"),
     [Symbol.asyncDispose]: () => fixture[Symbol.asyncDispose](),
   };
@@ -222,11 +234,15 @@ function startRunner(project, args, env = {}) {
         ...process.env,
         PATH: `${project.bin}${delimiter}${process.env.PATH}`,
         VP_STUB_LOG: project.vpLog,
+        APP_STUB_LOG: project.appLog,
         BOMBADIL_STUB_LOG: project.bombadilLog,
         VP_STUB_PREVIEW_LINE: "\n  ➜  Local:   http://127.0.0.1:43210/app/\n",
         ...env,
       },
       stdio: ["ignore", "pipe", "pipe"],
+      // A runner that should have stopped fails its test instead of holding the suite open. On
+      // SIGTERM it stops what it started.
+      timeout: 60_000,
     },
   );
   let stdout = "";
@@ -447,4 +463,342 @@ test("descendantProcesses lists grandchildren with their command lines, and isRu
   process.kill(sleeper.pid, "SIGKILL");
   await once(shell, "exit");
   assert.equal(runnerIsRunning(sleeper.pid), false);
+});
+
+// Issue #1660, ADR-0037 Decisions 2 and 3: with commands from integrationOptions.bombadil, the
+// runner calls them instead of vp. appStub stands in for the project's own build tool and server.
+
+/**
+ * The stand-in for the project's own tool. Each call records its argv, working directory, and
+ * process ID as one JSON line in APP_STUB_LOG. `build` exits with APP_STUB_BUILD_EXIT. Any other
+ * call serves on the port after `--port`: it prints APP_STUB_OUTPUT, exits with APP_STUB_EXIT when
+ * that is set, and otherwise answers each request with APP_STUB_STATUS. With APP_STUB_SILENT it
+ * accepts connections and never answers. With APP_STUB_LATE_EXIT it exits with that code once
+ * Bombadil has started. With APP_STUB_BACKGROUND it leaves a process in the background and exits,
+ * as a server that detaches does. With APP_STUB_ORPHAN it stays in the foreground, but starts a
+ * worker that ignores SIGTERM through a process that then exits, and serves once the worker runs.
+ */
+const appStub = `#!/usr/bin/env node
+const { appendFileSync, existsSync, readFileSync } = require("node:fs");
+const { spawn } = require("node:child_process");
+const { createServer } = require("node:http");
+const argv = process.argv.slice(2);
+const log = (entry) => appendFileSync(process.env.APP_STUB_LOG, JSON.stringify(entry) + "\\n");
+log({ argv, cwd: process.cwd(), pid: process.pid });
+const env = process.env;
+if (argv[0] === "build") {
+  process.exit(Number(env.APP_STUB_BUILD_EXIT ?? "0"));
+} else {
+  process.stdout.write(env.APP_STUB_OUTPUT ?? "");
+  if (env.APP_STUB_BACKGROUND === "1") {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 60_000)"], { stdio: "ignore" });
+    log({ background: child.pid });
+    child.unref();
+    process.exit(0);
+  }
+  if (env.APP_STUB_EXIT !== undefined) process.exit(Number(env.APP_STUB_EXIT));
+  if (env.APP_STUB_ORPHAN === "1") {
+    const worker = 'process.on("SIGTERM", () => {}); setInterval(() => {}, 60_000); require("node:fs").appendFileSync(process.env.APP_STUB_LOG, JSON.stringify({ orphan: process.pid }) + String.fromCharCode(10));';
+    const parent = 'require("node:child_process").spawn(process.execPath, ["-e", process.env.APP_STUB_WORKER], { stdio: "ignore" }).unref();';
+    spawn(process.execPath, ["-e", parent], { stdio: "ignore", env: { ...env, APP_STUB_WORKER: worker } });
+    while (!readFileSync(env.APP_STUB_LOG, "utf8").includes('"orphan"')) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+  const port = Number(argv[argv.indexOf("--port") + 1]);
+  createServer((request, response) => {
+    log({ request: request.url });
+    if (env.APP_STUB_SILENT === "1") return;
+    response.writeHead(Number(env.APP_STUB_STATUS ?? "200"));
+    response.end("ok");
+  }).listen(port, "127.0.0.1");
+  if (env.APP_STUB_LATE_EXIT !== undefined) {
+    setInterval(() => {
+      if (!existsSync(env.BOMBADIL_STUB_LOG)) return;
+      process.stderr.write("the server crashed\\n");
+      process.exit(Number(env.APP_STUB_LATE_EXIT));
+    }, 50);
+  }
+}
+`;
+
+const serveCommand = ["app", "start", "--hostname", "127.0.0.1", "--port", "{port}"];
+
+/** @param {Awaited<ReturnType<typeof runnerProject>>} project */
+async function assertServerStopped(project) {
+  const server = (await readLog(project.appLog)).find(({ argv }) => argv?.[0] === "start");
+  assert.ok(server, "the recorded serve command was not started");
+  assert.equal(isRunning(server.pid), false, "the server is still running");
+  return server;
+}
+
+test("with recorded commands, a run builds, serves on a free port, explores the path, and never calls vp", async () => {
+  await using project = await runnerProject(
+    {},
+    { build: ["app", "build", "--production"], serve: serveCommand, path: "/docs/" },
+  );
+
+  const { code, stdout, stderr } = await startRunner(project, ["--time-limit", "30s"], {
+    BOMBADIL_STUB_EXIT: "2",
+  }).done;
+
+  assert.equal(code, 2, stderr);
+  assert.deepEqual(await readLog(project.vpLog), []);
+  const [build, server, ...requests] = await readLog(project.appLog);
+  assert.deepEqual(build.argv, ["build", "--production"]);
+  assert.equal(build.cwd, project.project);
+  assert.equal(server.cwd, project.project);
+  const port = server.argv.at(-1);
+  assert.match(port, /^\d+$/);
+  assert.deepEqual(server.argv, ["start", "--hostname", "127.0.0.1", "--port", port]);
+  assert.deepEqual(requests, [{ request: "/docs/" }]);
+  const url = `http://127.0.0.1:${port}/docs/`;
+  assert.match(stdout, new RegExp(`^Exploring ${url} for 30s`, "m"));
+  const [{ argv }] = await readLog(project.bombadilLog);
+  assert.equal(argv.at(-1), url);
+  await assertServerStopped(project);
+});
+
+test("with only serve recorded, a run builds nothing and explores /", async () => {
+  await using project = await runnerProject({}, { serve: serveCommand });
+
+  const { code, stderr } = await startRunner(project, []).done;
+
+  assert.equal(code, 0, stderr);
+  const [server, ...requests] = await readLog(project.appLog);
+  assert.equal(server.argv[0], "start");
+  assert.deepEqual(requests, [{ request: "/" }]);
+  assert.deepEqual(await readLog(project.vpLog), []);
+  await assertServerStopped(project);
+});
+
+test("a recorded argument with spaces and shell characters arrives unchanged, because no shell runs", async () => {
+  const strange = `a  b; $HOME \`id\` $(id) * "q" 'r' \\ & | > x`;
+  await using project = await runnerProject(
+    {},
+    { build: ["app", "build", strange], serve: ["app", "start", strange, "--port", "{port}"] },
+  );
+
+  const { code, stderr } = await startRunner(project, []).done;
+
+  assert.equal(code, 0, stderr);
+  const [build, server] = await readLog(project.appLog);
+  assert.deepEqual(build.argv, ["build", strange]);
+  assert.equal(server.argv[1], strange);
+});
+
+test("every {port} in the serve command is the same free port", async () => {
+  await using project = await runnerProject(
+    {},
+    { serve: ["app", "start", "--url=http://127.0.0.1:{port}/?p={port}", "--port", "{port}"] },
+  );
+
+  const { code, stderr } = await startRunner(project, []).done;
+
+  assert.equal(code, 0, stderr);
+  const [{ argv }] = await readLog(project.appLog);
+  const port = argv.at(-1);
+  assert.equal(argv[1], `--url=http://127.0.0.1:${port}/?p=${port}`);
+});
+
+test("a failed recorded build stops the run with code 1 and names the command", async () => {
+  await using project = await runnerProject({}, { build: ["app", "build"], serve: serveCommand });
+
+  const { code, stderr } = await startRunner(project, [], { APP_STUB_BUILD_EXIT: "2" }).done;
+
+  assert.equal(code, 1);
+  assert.match(stderr, /^app build exited with code 2, so there is nothing to explore\.$/m);
+  assert.equal((await readLog(project.appLog)).length, 1, "the server was started");
+  assert.deepEqual(await readLog(project.bombadilLog), []);
+});
+
+test("a recorded command that does not exist stops the run with code 1 and names it", async () => {
+  await using project = await runnerProject({}, { serve: ["no-such-command", "{port}"] });
+
+  const { code, stderr } = await startRunner(project, []).done;
+
+  assert.equal(code, 1);
+  assert.match(stderr, /no-such-command/);
+  assert.match(stderr, /ENOENT/);
+  assert.deepEqual(await readLog(project.bombadilLog), []);
+});
+
+test("a recorded server that exits before it answers stops the run with code 1 and its output", async () => {
+  await using project = await runnerProject({}, { serve: serveCommand });
+
+  const { code, stderr } = await startRunner(project, [], {
+    APP_STUB_OUTPUT: "error: unknown option '--no-such-flag'\n",
+    APP_STUB_EXIT: "2",
+  }).done;
+
+  assert.equal(code, 1);
+  assert.match(stderr, /app start --hostname 127\.0\.0\.1 --port \d+ exited with code 2/);
+  assert.match(stderr, /error: unknown option '--no-such-flag'/);
+  assert.doesNotMatch(stderr, /foreground/);
+  assert.deepEqual(await readLog(project.bombadilLog), []);
+});
+
+test("a recorded server that exits during the exploration stops the run with code 1, not Bombadil's code", async () => {
+  await using project = await runnerProject({}, { serve: serveCommand });
+
+  const { code, stderr } = await startRunner(project, [], {
+    APP_STUB_LATE_EXIT: "3",
+    BOMBADIL_STUB_HANG: "1",
+  }).done;
+
+  assert.equal(code, 1);
+  assert.match(stderr, /exited with code 3/);
+  assert.match(stderr, /the server crashed/);
+  const [bombadil] = await readLog(project.bombadilLog);
+  assert.equal(isRunning(bombadil.pid), false, "Bombadil is still running");
+});
+
+test("a recorded server that never answers stops the run after 60 seconds, with its output", async () => {
+  await using project = await runnerProject({}, { serve: serveCommand });
+  // The runner's own clock for the wait runs 50 times as fast, so the test does not take a minute.
+  const preload = `data:text/javascript,${encodeURIComponent("const timeout = AbortSignal.timeout; AbortSignal.timeout = (millis) => timeout.call(AbortSignal, millis / 50);")}`;
+
+  const { code, stderr } = await startRunner(project, [], {
+    APP_STUB_SILENT: "1",
+    APP_STUB_OUTPUT: "starting\n",
+    NODE_OPTIONS: `--import=${preload}`,
+  }).done;
+
+  assert.equal(code, 1);
+  assert.match(
+    stderr,
+    /did not answer http:\/\/127\.0\.0\.1:\d+\/ within 60 seconds\. Check that it listens on 127\.0\.0\.1 and on the port that replaces \{port\}\./,
+  );
+  assert.match(stderr, /^starting$/m);
+  assert.deepEqual(await readLog(project.bombadilLog), []);
+  await assertServerStopped(project);
+});
+
+test("an error status counts as an answer, because Bombadil reports it", async () => {
+  await using project = await runnerProject({}, { serve: serveCommand });
+
+  const { code, stderr } = await startRunner(project, [], {
+    APP_STUB_STATUS: "500",
+    BOMBADIL_STUB_EXIT: "2",
+  }).done;
+
+  assert.equal(code, 2, stderr);
+  assert.equal((await readLog(project.bombadilLog)).length, 1);
+});
+
+test("the readiness request goes to the server, not to a proxy from the environment", async () => {
+  await using project = await runnerProject({}, { serve: serveCommand });
+  let proxied = 0;
+  // As a proxy does for an address it cannot reach.
+  const proxy = createServer((_request, response) => {
+    proxied += 1;
+    response.writeHead(502).end();
+  });
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const { port } = /** @type {import("node:net").AddressInfo} */ (proxy.address());
+
+  try {
+    const { code, stderr } = await startRunner(project, [], {
+      NODE_USE_ENV_PROXY: "1",
+      HTTP_PROXY: `http://127.0.0.1:${port}`,
+      http_proxy: `http://127.0.0.1:${port}`,
+      NO_PROXY: "",
+      no_proxy: "",
+    }).done;
+
+    assert.equal(code, 0, stderr);
+    assert.equal(proxied, 0, "the proxy received the readiness request");
+    const [, ...requests] = await readLog(project.appLog);
+    assert.deepEqual(requests, [{ request: "/" }]);
+  } finally {
+    proxy.close();
+  }
+});
+
+test("a command that exited and left nothing behind receives no signal, because its number can be reused", async () => {
+  await using project = await runnerProject({}, { build: ["app", "build"], serve: serveCommand });
+  const signalLog = join(project.root, "signals.log");
+  // Records each signal the runner sends in SIGNAL_LOG. Signal 0 only checks whether a process
+  // exists.
+  const preload = `data:text/javascript,${encodeURIComponent('import { appendFileSync } from "node:fs"; const kill = process.kill; process.kill = (pid, signal) => { if (signal !== 0) appendFileSync(process.env.SIGNAL_LOG, JSON.stringify({ pid, signal }) + "\\n"); return kill.call(process, pid, signal); };')}`;
+
+  const { code, stderr } = await startRunner(project, [], {
+    NODE_OPTIONS: `--import=${preload}`,
+    SIGNAL_LOG: signalLog,
+  }).done;
+
+  assert.equal(code, 0, stderr);
+  const [build, server] = await readLog(project.appLog);
+  assert.deepEqual(build.argv, ["build"]);
+  assert.deepEqual(await readLog(signalLog), [{ pid: -server.pid, signal: "SIGTERM" }]);
+  await assertServerStopped(project);
+});
+
+test("a serve command that exits and leaves a process in the background fails, and that process is stopped", async () => {
+  await using project = await runnerProject({}, { serve: serveCommand });
+
+  const { code, stderr } = await startRunner(project, [], { APP_STUB_BACKGROUND: "1" }).done;
+
+  assert.equal(code, 1);
+  assert.match(stderr, /exited with code 0/);
+  assert.match(stderr, /The serve command must stay in the foreground/);
+  const { background } = (await readLog(project.appLog)).find((entry) => entry.background);
+  assert.equal(isRunning(background), false, "the background process is still running");
+});
+
+test("a worker that a foreground server lost track of, and that ignores SIGTERM, is stopped too", async (t) => {
+  await using project = await runnerProject({}, { serve: serveCommand });
+  // The runner's grace period runs 10 times as fast, so the test does not take 10 seconds.
+  const preload = `data:text/javascript,${encodeURIComponent("const now = Date.now; const start = now(); Date.now = () => start + (now() - start) * 10;")}`;
+
+  const { code, stderr } = await startRunner(project, [], {
+    APP_STUB_ORPHAN: "1",
+    NODE_OPTIONS: `--import=${preload}`,
+  }).done;
+
+  const { orphan } = (await readLog(project.appLog)).find((entry) => entry.orphan);
+  t.after(() => {
+    if (isRunning(orphan)) process.kill(orphan, "SIGKILL");
+  });
+  assert.equal(code, 0, stderr);
+  assert.equal(isRunning(orphan), false, "the worker is still running");
+  assert.match(stderr, /Sending SIGKILL to 1 processes still running/);
+  await assertServerStopped(project);
+});
+
+for (const [signal, expected] of /** @type {const} */ ([
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+])) {
+  test(`${signal} stops a recorded server while the runner waits for it and while Bombadil explores`, async () => {
+    for (const phase of ["wait", "explore"]) {
+      await using project = await runnerProject({}, { serve: serveCommand });
+      const runner = startRunner(
+        project,
+        [],
+        phase === "wait" ? { APP_STUB_SILENT: "1" } : { BOMBADIL_STUB_HANG: "1" },
+      );
+
+      if (phase === "wait") await waitForStart(project.appLog, "the server");
+      else await waitForStart(project.bombadilLog, "Bombadil");
+      runner.child.kill(signal);
+      const { code, stderr } = await runner.done;
+
+      assert.equal(code, expected, `${phase}: ${stderr}`);
+      await assertServerStopped(project);
+      const [bombadil] = await readLog(project.bombadilLog);
+      assert.equal(bombadil !== undefined, phase === "explore");
+      if (bombadil) assert.equal(isRunning(bombadil.pid), false, "Bombadil is still running");
+    }
+  });
+}
+
+test("the usage line names vp only when the runner uses it", async () => {
+  await using project = await runnerProject({}, { serve: serveCommand });
+
+  const { code, stderr } = await startRunner(project, ["--headed"]).done;
+
+  assert.equal(code, 1);
+  assert.match(stderr, /^Usage: test:explore \[--time-limit 2m\]$/m);
+  assert.deepEqual(await readLog(project.appLog), []);
 });

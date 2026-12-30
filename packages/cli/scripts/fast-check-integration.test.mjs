@@ -146,7 +146,6 @@ test("the fast-check entry is optional, needs no Vite+, applies in a package, an
     {
       status: entry?.status,
       requiresVitePlus: entry?.requiresVitePlus,
-      vitePlusReason: entry?.vitePlusReason,
       runsProjectTests: entry?.runsProjectTests,
       appliesAt: entry?.appliesAt,
       dependencies: entry?.dependencies,
@@ -158,7 +157,6 @@ test("the fast-check entry is optional, needs no Vite+, applies in a package, an
     {
       status: "optional",
       requiresVitePlus: undefined,
-      vitePlusReason: undefined,
       runsProjectTests: undefined,
       appliesAt: "package",
       dependencies: ["fast-check"],

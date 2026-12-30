@@ -1,5 +1,6 @@
 import { AI_TARGET_LABELS, aiArtifactCatalog, DEFAULT_AI_TARGET } from "./ai/catalog.js";
 import { assertSupportedTarget, normalizeAiItems } from "./ai/recipe-items.js";
+import { BOMBADIL_ID, normalizeBombadilOptions } from "./bombadil-options.js";
 import { integrationCatalog, integrationStatusLabels, platformSentence } from "./catalog.js";
 import { normalizeBaselineTarget } from "@schalkneethling/calavera-baseline-core";
 import {
@@ -112,7 +113,7 @@ export const recipeToolDescriptions = Object.freeze({
   list_profiles:
     "List Calavera profiles, package managers, and default integrations. Use this first when composing a recipe.",
   list_integrations:
-    "List available Calavera integration options. Pass a profile to see only integrations valid for that profile. Each integration has a status and notes, both read from the catalog. When the status is experimental, tell the user before they select it. Show the user every note: the notes say where the integration applies, whether it needs a project that Vite+ manages, the script it adds that quality does not run, and the platforms its tool runs on.",
+    "List available Calavera integration options. Pass a profile to see only integrations valid for that profile. Each integration has a status and notes, both read from the catalog. When the status is experimental, tell the user before they select it. Show the user every note: the notes say where the integration applies, whether it needs a project that Vite+ manages or, without Vite+, a recorded command that serves the app, the script it adds that quality does not run, and the platforms its tool runs on.",
   describe_integration:
     "Describe one Calavera integration, including its profile availability, dependency packages, and included parent integrations.",
   list_ai_artifacts:
@@ -160,7 +161,7 @@ export const recipeToolInputDescriptions = Object.freeze({
     'Values for the inputs the artifact declares, keyed by input name, such as { protectedBranch: "main" }. compose_recipe reports each declared input with its default; confirm the value with the user before dry_run_apply.',
   aiArtifacts: "Bundled AI skills, hooks, and agents to include in the recipe.",
   integrationOptions:
-    "Options keyed by selected integration ID. Stylelint Baseline requires available, which is widely, newly, or a Baseline year, and accepts severity, warning by default or error; HTML Validate accepts quality, which is false to leave lint:html out of the generated quality script in a project without static HTML files; GitHub repository controls require repository identity and accept governance policy overrides; defaultBranch has no fixed default: record the repository's default branch, or let the apply dry run fill it in from the repository and report where the value came from; Stryker accepts testRunner, vitest by default or node:test for a project that tests with node:test, and, with node:test, testFiles, the globs the project's test script passes to node --test.",
+    "Options keyed by selected integration ID. Stylelint Baseline requires available, which is widely, newly, or a Baseline year, and accepts severity, warning by default or error; HTML Validate accepts quality, which is false to leave lint:html out of the generated quality script in a project without static HTML files; GitHub repository controls require repository identity and accept governance policy overrides; defaultBranch has no fixed default: record the repository's default branch, or let the apply dry run fill it in from the repository and report where the value came from; Stryker accepts testRunner, vitest by default or node:test for a project that tests with node:test, and, with node:test, testFiles, the globs the project's test script passes to node --test; Bombadil accepts serve, the command that serves the app, as a list of the command and its arguments with {port} where the port goes, which a project that Vite+ does not manage needs, and with it build, the command that builds the app, in the same form, and path, the path to explore, / by default: propose the commands from the project's own scripts and confirm them with the user, because the script Bombadil adds runs them.",
   artifactStatusConfig:
     "The recipe file path, relative to the project, as `artifacts status --config` names it.",
   checkUpdates:
@@ -334,15 +335,17 @@ export function projectLocalCommandSteps(packageManager = "npm") {
 /**
  * The sentences the catalog description, `explain_recipe`, and the Composer add for an
  * integration, read from its catalog metadata: where it applies, whether it needs a project
- * that Vite+ manages, the script it adds that `quality` does not run, and the platforms its tool
- * runs on (ADR-0027 Decision 5).
+ * that Vite+ manages, or a recorded serve command without one (ADR-0037 Decision 2), the script it
+ * adds that `quality` does not run, and the platforms its tool runs on (ADR-0027 Decision 5).
  *
- * @param {{ appliesAt?: string, requiresVitePlus?: boolean, standaloneScript?: string, existingCodeScript?: string, platforms?: string[] }} integration
+ * @param {{ id: string, appliesAt?: string, requiresVitePlus?: boolean, requiresVitePlusOrServeCommand?: boolean, standaloneScript?: string, existingCodeScript?: string, platforms?: string[] }} integration
  * @returns {string[]}
  */
-export function integrationNotes({
+function integrationNotes({
+  id,
   appliesAt,
   requiresVitePlus,
+  requiresVitePlusOrServeCommand,
   standaloneScript,
   existingCodeScript,
   platforms,
@@ -350,6 +353,8 @@ export function integrationNotes({
   return [
     appliesAt === "repository-root" && "Applies at the repository root.",
     requiresVitePlus && "Needs a project that Vite+ manages.",
+    requiresVitePlusOrServeCommand &&
+      `Needs a project that Vite+ manages, or the command that serves the app, recorded in integrationOptions.${id}.serve.`,
     standaloneScript && `Adds a ${standaloneScript} script, which quality does not run.`,
     existingCodeScript &&
       `Adds a ${existingCodeScript} script, which also checks existing files, so it, and quality with it, may fail until their findings are addressed.`,
@@ -366,15 +371,25 @@ function integrationNoteSuffix(integration) {
     .join("");
 }
 
+/**
+ * A catalog entry with the texts that describe it to a person or an agent. The Composer also calls
+ * it for an entry as an earlier CLI release had it.
+ *
+ * @param {(typeof integrationCatalog)[number]} integration
+ */
+export function describedIntegration(integration) {
+  return {
+    ...integration,
+    statusLabel: integrationStatusLabels[integration.status],
+    profiles: integrationProfiles(integration.id),
+    notes: integrationNotes(integration),
+    description: `${integration.summary} ${integration.label}. Category: ${integration.group}. Status: ${integration.status}.${integrationNoteSuffix(integration)}`,
+  };
+}
+
 export function listIntegrationOptions(profile) {
   return integrationCatalog
-    .map((integration) => ({
-      ...integration,
-      statusLabel: integrationStatusLabels[integration.status],
-      profiles: integrationProfiles(integration.id),
-      notes: integrationNotes(integration),
-      description: `${integration.summary} ${integration.label}. Category: ${integration.group}. Status: ${integration.status}.${integrationNoteSuffix(integration)}`,
-    }))
+    .map(describedIntegration)
     .filter((integration) => !profile || integration.profiles.includes(profile));
 }
 
@@ -649,6 +664,7 @@ export function normalizeIntegrationOptions(integrationOptions, integrationIds) 
     "html-validate",
     GITHUB_REPOSITORY_CONTROLS_ID,
     STRYKER_ID,
+    BOMBADIL_ID,
   ];
   const unknownIds = Object.keys(integrationOptions).filter((id) => !supportedIds.includes(id));
 
@@ -740,6 +756,13 @@ export function normalizeIntegrationOptions(integrationOptions, integrationIds) 
     if (strykerOptions) {
       normalized[STRYKER_ID] = strykerOptions;
     }
+  }
+
+  if (Object.hasOwn(integrationOptions, BOMBADIL_ID)) {
+    if (!resolvedIds.has(BOMBADIL_ID)) {
+      throw new Error(`integrationOptions.${BOMBADIL_ID} requires the ${BOMBADIL_ID} integration.`);
+    }
+    normalized[BOMBADIL_ID] = normalizeBombadilOptions(integrationOptions[BOMBADIL_ID]);
   }
 
   return Object.keys(normalized).length > 0 ? normalized : undefined;

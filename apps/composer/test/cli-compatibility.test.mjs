@@ -285,30 +285,65 @@ test("filterArtifactsForCli removes only notes it can find at the end of the des
   assert.deepEqual(filterArtifactsForCli([raw], "7.0.1"), [raw]);
 });
 
-// #1659: CLI 8.1.0 and earlier still stop on fast-check where Vite+ does not manage the project.
-test("a CLI older than an integration's first Vite+-free version keeps its Vite+ note", () => {
-  const current = describeIntegrationResponse("fast-check");
-  const [before] = filterIntegrationsForCli([current], "8.1.0");
-  const [from] = filterIntegrationsForCli([current], "8.2.0");
-  const note = "Needs a project that Vite+ manages.";
+// #1659, #1660, ADR-0037: CLI 8.1.0 and earlier stop on both tools where Vite+ does not manage the
+// project, and refuse integrationOptions.bombadil, so the texts must not promise more for them. The
+// notes are written out, as a contract: a catalog change must update them.
+const needsVitePlus = "Needs a project that Vite+ manages.";
+const appliesInPackage =
+  "Applies in a single-package project or a workspace member, not at a workspace root.";
+const bombadilNotes = [
+  "Adds a test:explore script, which quality does not run.",
+  "Its tool runs only on macOS on Apple silicon, Linux on x64, and Linux on arm64.",
+  appliesInPackage,
+];
+for (const { id, before, from } of [
+  {
+    id: "fast-check",
+    before: [needsVitePlus, appliesInPackage],
+    from: [appliesInPackage],
+  },
+  {
+    id: "bombadil",
+    before: [needsVitePlus, ...bombadilNotes],
+    from: [
+      "Needs a project that Vite+ manages, or the command that serves the app, recorded in integrationOptions.bombadil.serve.",
+      ...bombadilNotes,
+    ],
+  },
+]) {
+  test(`${id} says that it needs Vite+ before CLI 8.2.0, when listed, described, and explained`, () => {
+    const current = describeIntegrationResponse(id);
+    const explanation = explainRecipeResponse(
+      composeRecipeResponse({ profile: "minimal", tools: [id] }).recipe,
+    );
+    assert.equal(current.withoutVitePlusMinimumCliVersion, "8.2.0");
 
-  assert.equal(current.withoutVitePlusMinimumCliVersion, "8.2.0");
-  assert.deepEqual(from, current);
-  assert.deepEqual(before.notes, [note, ...current.notes]);
-  assert.ok(before.description.endsWith(` ${before.notes.join(" ")}`), before.description);
+    for (const [cliVersion, notes] of /** @type {const} */ ([
+      ["8.1.0", before],
+      ["8.2.0", from],
+    ])) {
+      const listed = integrationResponseForCli(
+        listIntegrationsResponse(),
+        cliVersion,
+      ).integrations.find((integration) => integration.id === id);
+      const [described] = filterIntegrationsForCli([current], cliVersion);
+      const [explained] = explanationResponseForCli(explanation, cliVersion).integrations;
 
-  const listed = integrationResponseForCli(listIntegrationsResponse(), "8.1.0");
-  assert.deepEqual(
-    listed.integrations.find(({ id }) => id === "fast-check"),
-    before,
-  );
-
-  const recipe = composeRecipeResponse({ profile: "minimal", tools: ["fast-check"] }).recipe;
-  const explained = (/** @type {string} */ version) =>
-    explanationResponseForCli(explainRecipeResponse(recipe), version).integrations[0].reason;
-  assert.ok(explained("8.1.0").endsWith(` ${before.notes.join(" ")}`), explained("8.1.0"));
-  assert.equal(explained("8.2.0"), explainRecipeResponse(recipe).integrations[0].reason);
-});
+      const sentences = `${current.summary} ${current.label}. Category: ${current.group}. Status: ${current.status}.`;
+      for (const integration of [listed, described]) {
+        assert.deepEqual(integration.notes, notes, cliVersion);
+        assert.equal(integration.description, `${sentences} ${notes.join(" ")}`, cliVersion);
+      }
+      assert.equal(
+        explained.reason,
+        `Explicitly selected in the recipe. ${notes.join(" ")}`,
+        cliVersion,
+      );
+    }
+    assert.deepEqual(filterIntegrationsForCli([current], "8.2.0"), [current]);
+    assert.deepEqual(explanationResponseForCli(explanation, "8.2.0"), explanation);
+  });
+}
 
 test("published CLI lookup fails closed to the known v2.2 catalog", async () => {
   const compatibility = await loadPublishedCliCompatibility(async () => {

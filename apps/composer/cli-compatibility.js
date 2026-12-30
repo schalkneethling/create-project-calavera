@@ -2,7 +2,7 @@ import satisfies from "semver/functions/satisfies.js";
 import validRange from "semver/ranges/valid.js";
 
 import { integrationCatalog } from "../../packages/cli/src/catalog.js";
-import { integrationNotes } from "../../packages/cli/src/recipe.js";
+import { describedIntegration } from "../../packages/cli/src/recipe.js";
 
 export const NPM_LATEST_CLI_URL = "https://registry.npmjs.org/create-project-calavera/latest";
 export const SAFE_CLI_FALLBACK_VERSION = "2.2.0";
@@ -105,28 +105,27 @@ function noteSuffix(notes) {
   return notes.map((note) => ` ${note}`).join("");
 }
 
-function stillNeedsVitePlus(integration, cliVersion) {
-  const minimumCliVersion = integration?.withoutVitePlusMinimumCliVersion;
-  return Boolean(minimumCliVersion) && !versionMeetsMinimum(cliVersion, minimumCliVersion);
-}
-
 /**
- * The integration with the note that it needs Vite+, when the CLI is older than the first version
- * that offers it without Vite+ (`withoutVitePlusMinimumCliVersion`). That CLI still stops apply, so
- * the person has to be told. A catalog entry without notes passes through unchanged.
+ * The integration as the CLI treats it when the CLI is older than the first version that offers it
+ * without Vite+ (`withoutVitePlusMinimumCliVersion`, ADR-0037). That CLI still stops apply where
+ * Vite+ does not manage the project, so the person has to be told. A catalog entry without notes
+ * passes through unchanged.
  */
 function withVitePlusNoteBefore(integration, cliVersion) {
-  if (!integration.notes || !stillNeedsVitePlus(integration, cliVersion)) return integration;
+  const minimumCliVersion = integration.withoutVitePlusMinimumCliVersion;
+  if (
+    !minimumCliVersion ||
+    !integration.notes ||
+    versionMeetsMinimum(cliVersion, minimumCliVersion)
+  ) {
+    return integration;
+  }
 
-  const notes = integrationNotes({ ...integration, requiresVitePlus: true });
-  const suffix = noteSuffix(integration.notes);
-  return {
+  return describedIntegration({
     ...integration,
-    notes,
-    description: integration.description.endsWith(suffix)
-      ? `${integration.description.slice(0, -suffix.length)}${noteSuffix(notes)}`
-      : integration.description,
-  };
+    requiresVitePlus: true,
+    requiresVitePlusOrServeCommand: undefined,
+  });
 }
 
 export function filterIntegrationsForCli(integrations, cliVersion) {
@@ -137,21 +136,21 @@ export function filterIntegrationsForCli(integrations, cliVersion) {
     .map((integration) => withVitePlusNoteBefore(integration, cliVersion));
 }
 
-/** `explain_recipe` ends each reason with the integration's notes, so an older CLI needs them too. */
+/** `explain_recipe` ends each reason with the integration's notes, so an older CLI needs its own. */
 export function explanationResponseForCli(response, cliVersion) {
   return {
     ...response,
     integrations: response.integrations.map((explained) => {
-      const entry = integrationCatalog.find(({ id }) => id === explained.id);
-      if (!stillNeedsVitePlus(entry, cliVersion)) return explained;
+      const current = describedIntegration(
+        integrationCatalog.find(({ id }) => id === explained.id),
+      );
+      const earlier = withVitePlusNoteBefore(current, cliVersion);
+      const suffix = noteSuffix(current.notes);
+      if (earlier === current || !explained.reason.endsWith(suffix)) return explained;
 
-      const suffix = noteSuffix(integrationNotes(entry));
-      if (!explained.reason.endsWith(suffix)) return explained;
       return {
         ...explained,
-        reason: `${explained.reason.slice(0, -suffix.length)}${noteSuffix(
-          integrationNotes({ ...entry, requiresVitePlus: true }),
-        )}`,
+        reason: `${explained.reason.slice(0, -suffix.length)}${noteSuffix(earlier.notes)}`,
       };
     }),
   };
