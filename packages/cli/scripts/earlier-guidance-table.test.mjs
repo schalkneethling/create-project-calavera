@@ -171,7 +171,7 @@ function unlistedVersion(kindEpochs, version) {
   const current = kindEpochs[kindEpochs.length - 1];
   if (current.releases.includes(version)) return undefined;
   if (kindEpochs.slice(0, -1).some(({ releases }) => releases.includes(version))) return undefined;
-  return `${version} is in no template: on main, not on the Version Packages branch, which Changesets regenerates, add it to the releases of the last template in fixtures/agent-guidance/epochs.json and src/utils/earlier-guidance.js`;
+  return `${version} is in no template: \`pnpm release:version\` adds it to the releases of the last template in fixtures/agent-guidance/epochs.json and src/utils/earlier-guidance.js, so find out why it did not (#1405)`;
 }
 
 test("Given the version this checkout publishes, then the table lists it", async () => {
