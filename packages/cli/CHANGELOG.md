@@ -1,5 +1,17 @@
 # create-project-calavera
 
+## 8.2.0
+
+### Minor Changes
+
+- be95c26: Offer the `fast-check` integration in projects that Vite+ does not manage (ADR-0037, Decision 1). Apply installs `fast-check` with `vp add -D` where it delegates to Vite+, and with the project's package manager elsewhere. It still stops at a workspace root.
+
+  The property-based testing reference of `skill-frontend-testing` follows fast-check 5: it imports fast-check as a namespace, because there is no default export, awaits every `fc.assert`, because it returns a promise, and shows a starter property for Vitest without Vite+.
+
+- b9f0b25: Offer the experimental `bombadil` integration in projects that Vite+ does not manage (#1660, ADR-0037). The recipe records how to serve the app in `integrationOptions.bombadil`: `serve`, a list of the command and its arguments with `{port}` where the port goes, and optionally `build`, a command in the same form, and `path`, the path to explore. `test:explore` starts the commands without a shell, waits until the server answers, and stops with the server's output when the server exits or does not answer within 60 seconds.
+
+  The dry run shows the recorded commands, and neither the dry run nor apply runs them. In a project that Vite+ does not manage, a recipe that records no `serve` command stops before anything is written, and the message shows an example. A project that Vite+ manages keeps `vp build` and `vp preview` unless its recipe records commands.
+
 ## 8.1.0
 
 ### Minor Changes

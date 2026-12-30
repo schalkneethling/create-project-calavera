@@ -1,5 +1,11 @@
 # @schalkneethling/calavera-skill-calavera
 
+## 0.4.2
+
+### Patch Changes
+
+- b9f0b25: The Calavera skill tells an agent to propose build and serve commands for Bombadil in a project that Vite+ does not manage, from the project's own scripts, and to record them only after the user confirms them (#1660).
+
 ## 0.4.1
 
 ### Patch Changes
