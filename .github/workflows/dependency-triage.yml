@@ -1,0 +1,95 @@
+# Reviews one Dependabot pull request and posts a comment on it. Keep the name of this file, because
+# the Anthropic federation rule trusts only the workflow file with this path. It needs the secret
+# SUBQ_API_KEY and the four ANTHROPIC_* variables below, as the README of the Action explains:
+# https://github.com/schalkneethling/dependency-triage#readme
+name: Dependency triage
+
+# A review starts only when somebody asks for it, because each one can cost money: with the comment
+# "/dependency-triage review" on a Dependabot pull request, or by hand from the Actions tab.
+on:
+  # This trigger is safe here: nothing checks out or runs code of a pull request, the text of the
+  # comment is only compared, and the first job checks who wrote it.
+  issue_comment: # zizmor: ignore[dangerous-triggers] the reasons above
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pull-request:
+        description: "The number of the Dependabot pull request to review now"
+        required: true
+
+permissions: {}
+
+jobs:
+  # Starts the same workflow by hand, so that Anthropic has to trust only one event.
+  request:
+    name: Start a review from a comment
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request &&
+      github.event.issue.user.login == 'dependabot[bot]' &&
+      startsWith(github.event.comment.body, '/dependency-triage review')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # start the workflow
+      pull-requests: write # react to the comment
+    steps:
+      - name: Start the review if the author can write to this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+          AUTHOR: ${{ github.event.comment.user.login }}
+          COMMENT: ${{ github.event.comment.id }}
+          PULL_REQUEST: ${{ github.event.issue.number }}
+        run: |
+          permission=$(gh api "repos/$GH_REPO/collaborators/$AUTHOR/permission" --jq .permission)
+          if [[ "$permission" != admin && "$permission" != write ]]; then
+            echo "Only people with write access can start a review."
+            exit 0
+          fi
+          gh workflow run dependency-triage.yml --ref "$BRANCH" -f "pull-request=$PULL_REQUEST"
+          gh api "repos/$GH_REPO/issues/comments/$COMMENT/reactions" -f content=eyes --silent ||
+            echo "::warning::The review was started, but the reaction could not be added."
+
+  review:
+    name: Review the update
+    # Skips a run that somebody starts from another branch by mistake. The federation rule is what
+    # keeps other branches away from Claude.
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Not on the whole workflow, because then any comment could replace a review that waits. Without
+    # queue: max, GitHub cancels a waiting run when a newer one arrives. actionlint 1.7.12 does not
+    # know the key.
+    concurrency:
+      group: dependency-triage
+      queue: max
+    permissions:
+      contents: read # check out the default branch
+      pull-requests: write # read the pull request, and write the comment
+      actions: read # see whether a workflow still runs, and read the logs of failed jobs
+      checks: read
+      statuses: read
+      id-token: write # prove to Anthropic which workflow asks
+    steps:
+      # The default branch, never the pull request, so that a pull request cannot change its review.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      # A commit of its main branch of 30 December 2026. The comment behind it does not name the branch,
+      # because zizmor fails when the branch has moved on.
+      # Dependabot cannot move a pin that has no tag, so update it by hand, and read the diff first.
+      - uses: schalkneethling/dependency-triage@852b1521dcaea2bbc674220a9898c929a3daf79c # no release yet
+        with:
+          pull-request: ${{ inputs.pull-request }}
+          subq-api-key: ${{ secrets.SUBQ_API_KEY }}
+          # These IDs are not secret. They work only for this workflow file, in the repositories that
+          # the federation rule names.
+          anthropic-federation-rule-id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          anthropic-organization-id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          anthropic-service-account-id: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          anthropic-workspace-id: ${{ vars.ANTHROPIC_WORKSPACE_ID }}

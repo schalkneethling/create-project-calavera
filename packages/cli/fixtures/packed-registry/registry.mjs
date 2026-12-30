@@ -1,5 +1,5 @@
-// Stands in for the npm registry only: it answers with the workspace artifact tarballs that
-// scripts/release-integration.test.mjs packs and serves on a loopback port, named by
+// Stands in for the npm registry only: it answers with the workspace artifact tarballs that a test
+// packs and serves on a loopback port with tarballs.mjs, named by
 // CALAVERA_PACKED_ARTIFACTS (a JSON object keyed by artifact ID). The real
 // extractArtifactPackage then verifies integrity, package identity, the manifest, compatibility
 // with the workspace CLI version, and the payload.
