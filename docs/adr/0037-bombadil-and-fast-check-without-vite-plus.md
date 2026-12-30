@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-12-30, Schalk Neethling, with the instruction to merge it)
 - **Date:** 2026-12-30
 - **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1658
-- **Decides:** that Calavera offers Bombadil and fast-check to a project that Vite+ does not manage, and on what terms. fast-check loses its Vite+ requirement. Bombadil needs either Vite+ or commands that the recipe records. This replaces the "only where apply delegates to Vite+" part of Decision 2 in [ADR-0027](./0027-bombadil-property-based-ui-testing.md) and in [ADR-0028](./0028-fast-check-property-based-testing.md), and leaves the rest of both in force. ADR-0009 and Stryker (ADR-0014) do not change.
+- **Decides:** that Calavera offers Bombadil and fast-check to a project that Vite+ does not manage, and on what terms. fast-check loses its Vite+ requirement. Bombadil needs either Vite+ or commands that the recipe records. This replaces the "only where apply delegates to Vite+" part of Decision 2 in [ADR-0027](./0027-bombadil-property-based-ui-testing.md) and in [ADR-0028](./0028-fast-check-property-based-testing.md), and limits three terms of those records to where Vite+ is used: the installs with `vp add -D` (ADR-0027, Decision 6, and ADR-0028, Decision 3), the `index.html` warning (ADR-0027, Decision 2), and the runner's `vp build` and `vp preview` (ADR-0027, Decision 4). The rest of both stays in force. ADR-0009 and Stryker (ADR-0014) do not change.
 
 ## Context
 
@@ -73,7 +73,7 @@ A project that has neither Vite+ nor recorded commands still stops the dry run a
 3. It requests the URL until it gets any HTTP response. An error status counts, because Bombadil reports it. If the server exits first, or does not answer within 60 seconds, the runner stops with code 1 and prints the server's output.
 4. The rest is unchanged: the time limit, the specification, the exit codes, and stopping every process.
 
-Another process could take the port between the check and the server's start. A server that then exits is reported like any other failure.
+Another process could take the port between the check and the server's start. A server that then exits is reported like any other failure, also when the other process has already answered, because the exit ends the run with code 1. A server that moves to another port instead of exiting is not detected, so the recorded command should fail when its port is taken, as `next start` does.
 
 ### 4. The dry run
 

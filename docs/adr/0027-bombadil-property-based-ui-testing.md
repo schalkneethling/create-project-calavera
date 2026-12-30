@@ -138,3 +138,5 @@ The C8 safety properties are unchanged. The runner is a managed file under the e
 - **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1658
 
 [ADR-0037](./0037-bombadil-and-fast-check-without-vite-plus.md) replaces the part of Decision 2 that limits the integration to projects apply delegates to Vite+. Bombadil also applies without Vite+, when the recipe records the command that serves the app.
+
+Three other terms hold only where Vite+ is used. The warning about a missing `index.html` (Decision 2), and the runner's `vp build` and `vp preview` (Decision 4), apply only when the recipe records no commands. The install with `vp add -D` (Decision 6) applies only where apply delegates to Vite+; elsewhere the project's package manager installs Bombadil.
