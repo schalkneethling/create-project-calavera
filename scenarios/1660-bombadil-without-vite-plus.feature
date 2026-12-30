@@ -11,14 +11,15 @@ Feature: Bombadil explores an app that Vite+ does not build or serve
     When the person runs "apply --dry-run" with a recipe that selects "bombadil" and records integrationOptions.bombadil.serve
     Then an info finding shows the recorded build and serve commands and the path
     And the dry run does not warn about a missing index.html
-    And it installs "@antithesishq/bombadil" with the project's package manager
+    And it lists the project's own package manager command that installs "@antithesishq/bombadil"
     And none of the recorded commands runs
     And nothing in the project changes on disk outside .calavera/tmp
 
   Scenario: Apply writes a runner that holds the recorded commands
     Given the same project
     When apply runs the recipe
-    Then scripts/explore-ui.mjs holds the recorded build and serve commands
+    Then it installs "@antithesishq/bombadil" with the project's package manager
+    And scripts/explore-ui.mjs holds the recorded build and serve commands
     And package.json has "test:explore": "node scripts/explore-ui.mjs"
     And none of the recorded commands runs
 

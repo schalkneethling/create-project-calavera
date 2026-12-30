@@ -399,15 +399,14 @@ async function stopAll(children) {
     );
   }
   for (const [child, stopSignal] of children) {
-    if (child.pid === undefined) continue;
-    // A command that has exited is still in the map only because it left processes in its group
-    // when it exited, such as a server it put in the background. They are no longer descendants, so
-    // the wait below follows the group instead. They can have ended since; the signal below then
-    // finds no group.
-    if ((child.exitCode !== null || child.signalCode !== null) && isRunning(-child.pid)) {
-      processes.push({ pid: -child.pid, command: `the processes ${child.spawnfile} left behind` });
-    }
-    sendSignal(-child.pid, stopSignal);
+    if (child.pid === undefined || !isRunning(-child.pid)) continue;
+    // The wait follows the whole group instead of its first process, because a process whose parent
+    // has exited is no longer a descendant: a server that a command put in the background, or a
+    // worker that a running server lost track of.
+    const { pid } = child;
+    processes = processes.filter((descendant) => descendant.pid !== pid);
+    processes.push({ pid: -pid, command: `the process group of ${child.spawnfile}` });
+    sendSignal(-pid, stopSignal);
   }
   const running = await waitForExit(processes, SHUTDOWN_GRACE_MILLIS);
   if (running.length === 0) return;

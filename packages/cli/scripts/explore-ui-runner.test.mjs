@@ -475,10 +475,11 @@ test("descendantProcesses lists grandchildren with their command lines, and isRu
  * that is set, and otherwise answers each request with APP_STUB_STATUS. With APP_STUB_SILENT it
  * accepts connections and never answers. With APP_STUB_LATE_EXIT it exits with that code once
  * Bombadil has started. With APP_STUB_BACKGROUND it leaves a process in the background and exits,
- * as a server that detaches does.
+ * as a server that detaches does. With APP_STUB_ORPHAN it stays in the foreground, but starts a
+ * worker that ignores SIGTERM through a process that then exits, and serves once the worker runs.
  */
 const appStub = `#!/usr/bin/env node
-const { appendFileSync, existsSync } = require("node:fs");
+const { appendFileSync, existsSync, readFileSync } = require("node:fs");
 const { spawn } = require("node:child_process");
 const { createServer } = require("node:http");
 const argv = process.argv.slice(2);
@@ -496,6 +497,14 @@ if (argv[0] === "build") {
     process.exit(0);
   }
   if (env.APP_STUB_EXIT !== undefined) process.exit(Number(env.APP_STUB_EXIT));
+  if (env.APP_STUB_ORPHAN === "1") {
+    const worker = 'process.on("SIGTERM", () => {}); setInterval(() => {}, 60_000); require("node:fs").appendFileSync(process.env.APP_STUB_LOG, JSON.stringify({ orphan: process.pid }) + String.fromCharCode(10));';
+    const parent = 'require("node:child_process").spawn(process.execPath, ["-e", process.env.APP_STUB_WORKER], { stdio: "ignore" }).unref();';
+    spawn(process.execPath, ["-e", parent], { stdio: "ignore", env: { ...env, APP_STUB_WORKER: worker } });
+    while (!readFileSync(env.APP_STUB_LOG, "utf8").includes('"orphan"')) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
   const port = Number(argv[argv.indexOf("--port") + 1]);
   createServer((request, response) => {
     log({ request: request.url });
@@ -709,11 +718,13 @@ test("the readiness request goes to the server, not to a proxy from the environm
 test("a command that exited and left nothing behind receives no signal, because its number can be reused", async () => {
   await using project = await runnerProject({}, { build: ["app", "build"], serve: serveCommand });
   const signalLog = join(project.root, "signals.log");
-  // Records each signal the runner sends. Signal 0 only checks whether a process exists.
-  const preload = `data:text/javascript,${encodeURIComponent(`import { appendFileSync } from "node:fs"; const kill = process.kill; process.kill = (pid, signal) => { if (signal !== 0) appendFileSync(${JSON.stringify(signalLog)}, JSON.stringify({ pid, signal }) + "\\n"); return kill.call(process, pid, signal); };`)}`;
+  // Records each signal the runner sends in SIGNAL_LOG. Signal 0 only checks whether a process
+  // exists.
+  const preload = `data:text/javascript,${encodeURIComponent('import { appendFileSync } from "node:fs"; const kill = process.kill; process.kill = (pid, signal) => { if (signal !== 0) appendFileSync(process.env.SIGNAL_LOG, JSON.stringify({ pid, signal }) + "\\n"); return kill.call(process, pid, signal); };')}`;
 
   const { code, stderr } = await startRunner(project, [], {
     NODE_OPTIONS: `--import=${preload}`,
+    SIGNAL_LOG: signalLog,
   }).done;
 
   assert.equal(code, 0, stderr);
@@ -733,6 +744,26 @@ test("a serve command that exits and leaves a process in the background fails, a
   assert.match(stderr, /The serve command must stay in the foreground/);
   const { background } = (await readLog(project.appLog)).find((entry) => entry.background);
   assert.equal(isRunning(background), false, "the background process is still running");
+});
+
+test("a worker that a foreground server lost track of, and that ignores SIGTERM, is stopped too", async (t) => {
+  await using project = await runnerProject({}, { serve: serveCommand });
+  // The runner's grace period runs 10 times as fast, so the test does not take 10 seconds.
+  const preload = `data:text/javascript,${encodeURIComponent("const now = Date.now; const start = now(); Date.now = () => start + (now() - start) * 10;")}`;
+
+  const { code, stderr } = await startRunner(project, [], {
+    APP_STUB_ORPHAN: "1",
+    NODE_OPTIONS: `--import=${preload}`,
+  }).done;
+
+  const { orphan } = (await readLog(project.appLog)).find((entry) => entry.orphan);
+  t.after(() => {
+    if (isRunning(orphan)) process.kill(orphan, "SIGKILL");
+  });
+  assert.equal(code, 0, stderr);
+  assert.equal(isRunning(orphan), false, "the worker is still running");
+  assert.match(stderr, /Sending SIGKILL to 1 processes still running/);
+  await assertServerStopped(project);
 });
 
 for (const [signal, expected] of /** @type {const} */ ([
