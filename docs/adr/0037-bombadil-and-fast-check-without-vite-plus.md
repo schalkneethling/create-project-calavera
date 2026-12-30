@@ -1,6 +1,6 @@
 # ADR-0037: Bombadil and fast-check Are Offered With or Without Vite+
 
-- **Status:** Proposed (2026-12-30)
+- **Status:** Accepted (2026-12-30, Schalk Neethling, with the instruction to merge it)
 - **Date:** 2026-12-30
 - **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1658
 - **Decides:** that Calavera offers Bombadil and fast-check to a project that Vite+ does not manage, and on what terms. fast-check loses its Vite+ requirement. Bombadil needs either Vite+ or commands that the recipe records. This replaces the "only where apply delegates to Vite+" part of Decision 2 in [ADR-0027](./0027-bombadil-property-based-ui-testing.md) and in [ADR-0028](./0028-fast-check-property-based-testing.md), and leaves the rest of both in force. ADR-0009 and Stryker (ADR-0014) do not change.
