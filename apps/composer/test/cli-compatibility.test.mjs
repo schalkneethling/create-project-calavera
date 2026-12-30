@@ -6,7 +6,9 @@ import { integrationCatalog } from "../../../packages/cli/src/catalog.js";
 import { aiArtifactCatalog } from "../../../packages/cli/src/ai/catalog.js";
 import {
   aiArtifactsResponse,
+  composeRecipeResponse,
   describeIntegrationResponse,
+  explainRecipeResponse,
   listAiArtifactOptions,
   listIntegrationsResponse,
   profileCatalog,
@@ -18,6 +20,7 @@ import {
   assertRecipeIntegrationsSupported,
   assertRecipeProfileSupported,
   CLI_VERSION_PATTERN,
+  explanationResponseForCli,
   filterArtifactsForCli,
   filterIntegrationsForCli,
   filterProfilesForCli,
@@ -280,6 +283,31 @@ test("filterArtifactsForCli removes only notes it can find at the end of the des
   // The raw catalog carries bootstrapRule without notes, and passes through unchanged.
   const raw = aiArtifactCatalog.find(({ id }) => id === "skill-calavera");
   assert.deepEqual(filterArtifactsForCli([raw], "7.0.1"), [raw]);
+});
+
+// #1659: CLI 8.1.0 and earlier still stop on fast-check where Vite+ does not manage the project.
+test("a CLI older than an integration's first Vite+-free version keeps its Vite+ note", () => {
+  const current = describeIntegrationResponse("fast-check");
+  const [before] = filterIntegrationsForCli([current], "8.1.0");
+  const [from] = filterIntegrationsForCli([current], "8.2.0");
+  const note = "Needs a project that Vite+ manages.";
+
+  assert.equal(current.withoutVitePlusMinimumCliVersion, "8.2.0");
+  assert.deepEqual(from, current);
+  assert.deepEqual(before.notes, [note, ...current.notes]);
+  assert.ok(before.description.endsWith(` ${before.notes.join(" ")}`), before.description);
+
+  const listed = integrationResponseForCli(listIntegrationsResponse(), "8.1.0");
+  assert.deepEqual(
+    listed.integrations.find(({ id }) => id === "fast-check"),
+    before,
+  );
+
+  const recipe = composeRecipeResponse({ profile: "minimal", tools: ["fast-check"] }).recipe;
+  const explained = (/** @type {string} */ version) =>
+    explanationResponseForCli(explainRecipeResponse(recipe), version).integrations[0].reason;
+  assert.ok(explained("8.1.0").endsWith(` ${before.notes.join(" ")}`), explained("8.1.0"));
+  assert.equal(explained("8.2.0"), explainRecipeResponse(recipe).integrations[0].reason);
 });
 
 test("published CLI lookup fails closed to the known v2.2 catalog", async () => {

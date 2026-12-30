@@ -1,13 +1,12 @@
-// Issue #1502, ADR-0028: the fast-check integration installs fast-check with vp add -D in a
-// `vp create` project, and writes no file of its own: no managed file, no script, no ignore line.
-// It stops before writing anything where apply does not delegate to Vite+ and at a workspace root,
-// through the catalog's requiresVitePlus and appliesAt fields, and the stop gives ADR-0009's reason
-// because the entry declares no vitePlusReason. Each case applies to a temporary copy of a
-// committed vp create fixture, never to the fixture itself.
+// Issue #1502, ADR-0028: the fast-check integration installs fast-check and writes no file of its
+// own: no managed file, no script, no ignore line. Apply uses vp add -D in a `vp create` project,
+// and the project's package manager elsewhere (#1659, ADR-0037 Decision 1). It stops at a
+// workspace root through the catalog's appliesAt field. Each Vite+ case applies to a temporary copy
+// of a committed vp create fixture, never to the fixture itself.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFile, readdir, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { delimiter, join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -22,14 +21,11 @@ import {
   copyReleaseFixture,
   createTemporaryFixture,
   readStubInvocations,
+  writePackageManagerStubs,
   writeVitePlusStub,
 } from "./vite-plus-fixtures.mjs";
 
 const cliPath = fileURLToPath(new URL("../bin/create-project-calavera.js", import.meta.url));
-// ADR-0028 Decision 2: the entry omits vitePlusReason, so the stop falls back to ADR-0009's reason,
-// not to the Vitest reason of an integration that runs the project's tests.
-const vitePlusRefusal =
-  "fast-check needs a project that Vite+ manages, because Calavera provides no JavaScript or TypeScript test tooling to a project that has not adopted Vite+, and Vite+ does not manage this project. The dry run and apply stop before writing anything. Run vp create or vp migrate to adopt Vite+, then apply again, or remove fast-check from this recipe.";
 const workspaceRootRefusal =
   "fast-check applies in each workspace member, not at the workspace root. The dry run and apply stop before writing anything. Apply a recipe that selects fast-check from each workspace member (cd <member> && pnpm dlx create-project-calavera apply --dry-run), and remove fast-check from this recipe.";
 
@@ -68,11 +64,14 @@ async function snapshotTree(root) {
   return files;
 }
 
-/** @param {string[]} tools */
-async function composeRecipe(tools) {
+/**
+ * @param {string[]} tools
+ * @param {string} [packageManager]
+ */
+async function composeRecipe(tools, packageManager = "pnpm") {
   const { recipe } = await callMcpTool("compose_recipe", {
     profile: "minimal",
-    packageManager: "pnpm",
+    packageManager,
     tools,
   });
   return recipe;
@@ -95,10 +94,12 @@ async function writeRecipe(directory, recipe) {
  *
  * @param {string} directory
  * @param {string[]} args
+ * @param {NodeJS.ProcessEnv} [env]
  */
-function runCliApply(directory, args) {
+function runCliApply(directory, args, env = process.env) {
   return spawnSync(process.execPath, [cliPath, "apply", ...args], {
     cwd: directory,
+    env,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     timeout: 60_000,
@@ -138,7 +139,7 @@ async function applyToLibrary(tools) {
   });
 }
 
-test("the fast-check entry is optional, needs Vite+, applies in a package, and installs fast-check alone", () => {
+test("the fast-check entry is optional, needs no Vite+, applies in a package, and installs fast-check alone", () => {
   const entry = integrationCatalog.find(({ id }) => id === "fast-check");
 
   assert.deepEqual(
@@ -156,7 +157,7 @@ test("the fast-check entry is optional, needs Vite+, applies in a package, and i
     },
     {
       status: "optional",
-      requiresVitePlus: true,
+      requiresVitePlus: undefined,
       vitePlusReason: undefined,
       runsProjectTests: undefined,
       appliesAt: "package",
@@ -173,7 +174,6 @@ test("fast-check lists its conditions as notes, from the same metadata as bombad
   const { notes } = describeIntegrationResponse("fast-check");
 
   assert.deepEqual(notes, [
-    "Needs a project that Vite+ manages.",
     "Applies in a single-package project or a workspace member, not at a workspace root.",
   ]);
 });
@@ -247,39 +247,113 @@ test("vp create library: apply installs fast-check with vp add -D and writes no 
   assert.deepEqual(after, before);
 });
 
-test("a project that Vite+ does not manage stops on fast-check with ADR-0009's reason, through the MCP tools and the CLI, and writes nothing", async () => {
-  await using fixture = await createTemporaryFixture("fast-check-unmanaged", {
-    "package.json": `${JSON.stringify({ name: "plain", private: true }, null, 2)}\n`,
+for (const [packageManager, installArguments] of [
+  ["npm", ["install", "--save-dev", "fast-check"]],
+  ["pnpm", ["add", "--save-dev", "fast-check"]],
+  ["yarn", ["add", "--dev", "fast-check"]],
+  ["bun", ["add", "--dev", "fast-check"]],
+]) {
+  test(`a project that Vite+ does not manage gets fast-check through ${packageManager}, and no other file`, async () => {
+    await using fixture = await createTemporaryFixture("fast-check-unmanaged", {
+      "package.json": `${JSON.stringify({ name: "plain", private: true }, null, 2)}\n`,
+    });
+    await using tools = await createTemporaryFixture("fast-check-package-managers", {});
+    const bin = join(tools.root, "bin");
+    await writePackageManagerStubs(bin);
+    // The log does not name the stub that ran, so every other package manager fails.
+    for (const other of ["npm", "pnpm", "yarn", "bun"].filter((name) => name !== packageManager)) {
+      await writeFile(join(bin, other), "#!/bin/sh\nexit 1\n");
+    }
+    const logPath = join(tools.root, "package-manager.log");
+    const env = {
+      ...process.env,
+      PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+      STUB_LOG: logPath,
+    };
+
+    const recipe = await inDirectory(fixture.root, () =>
+      composeRecipe(["fast-check"], packageManager),
+    );
+    await writeRecipe(fixture.root, recipe);
+    const before = await snapshotTree(fixture.root);
+
+    const { result } = await inDirectory(fixture.root, () =>
+      callMcpTool("dry_run_apply", { recipe }),
+    );
+    assert.equal(result.installCommand, `${packageManager} ${installArguments.join(" ")}`);
+    assert.deepEqual(result.scriptChanges, []);
+    assert.deepEqual(result.ignoreChanges, []);
+    // Apply removes Calavera's own files from a project it does not manage, so the dry run writes
+    // the plan for that under .calavera/tmp/ (ADR-0030) and nothing else.
+    const afterDryRun = [...(await snapshotTree(fixture.root))].filter(
+      ([path]) => !path.startsWith(".calavera/tmp/"),
+    );
+    assert.deepEqual(new Map(afterDryRun), before, "the dry run changed a file");
+
+    const dryRun = runCliApply(fixture.root, ["--dry-run"], env);
+    assert.equal(dryRun.status, 0, dryRun.stderr);
+    const apply = runCliApply(fixture.root, [], env);
+    assert.equal(apply.status, 0, `${apply.stdout}\n${apply.stderr}`);
+    const installs = (await readStubInvocations(logPath)).filter(({ argv }) =>
+      argv.includes("fast-check"),
+    );
+    assert.deepEqual(
+      installs.map(({ argv }) => argv),
+      [installArguments],
+    );
+
+    // Apply removes Calavera's own files from a project it does not manage. The stand-in installs
+    // nothing, so the only other change is the empty scripts object apply adds.
+    const after = await snapshotTree(fixture.root);
+    assert.deepEqual([...after.keys()], ["package.json"]);
+    assert.deepEqual(JSON.parse(String(after.get("package.json"))), {
+      name: "plain",
+      private: true,
+      scripts: {},
+    });
+  });
+}
+
+test("a workspace root that Vite+ does not manage stops on fast-check and writes nothing", async () => {
+  await using fixture = await createTemporaryFixture("fast-check-unmanaged-root", {
+    "package.json": `${JSON.stringify({ name: "root", private: true, workspaces: ["packages/*"] }, null, 2)}\n`,
+    "packages/member/package.json": `${JSON.stringify({ name: "member" }, null, 2)}\n`,
   });
 
-  const recipe = await inDirectory(fixture.root, () =>
-    composeRecipe(["editorconfig", "fast-check"]),
-  );
+  const recipe = await inDirectory(fixture.root, () => composeRecipe(["fast-check"]));
   await writeRecipe(fixture.root, recipe);
   const before = await snapshotTree(fixture.root);
 
-  const cli = runCliApply(fixture.root, ["--dry-run"]);
-  assert.notEqual(cli.status, 0, cli.stdout);
-  assert.ok(cli.stderr.includes(vitePlusRefusal), cli.stderr);
-  assert.deepEqual(await snapshotTree(fixture.root), before, "the CLI dry run changed a file");
+  for (const args of [["--dry-run"], ["--no-install"]]) {
+    const stopped = runCliApply(fixture.root, args);
+    assert.notEqual(stopped.status, 0, stopped.stdout);
+    assert.ok(stopped.stderr.includes(workspaceRootRefusal), stopped.stderr);
+    assert.deepEqual(await snapshotTree(fixture.root), before, "the refusal changed a file");
+  }
+});
 
-  await inDirectory(fixture.root, async () => {
-    const refuses = (/** @type {unknown} */ error) =>
-      error instanceof Error && error.message === vitePlusRefusal;
+// ADR-0037: fast-check 5 has no default export, so a default import fails the type check and fails
+// to load. A namespace import works with fast-check 4 and 5.
+test("the property-based testing guidance imports fast-check as a namespace, with and without Vite+", async () => {
+  const reference = await readFile(
+    new URL(
+      "../../artifacts/skill-frontend-testing/payload/frontend-testing/references/property-based-testing.md",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const imports = reference.split("\n").filter((line) => /^import .*"fast-check";$/.test(line));
 
-    const inspection = await callMcpTool("inspect_project", { recipe });
-    assert.deepEqual(
-      inspection.findings.filter(({ kind }) => kind === "vite-plus-required"),
-      [{ severity: "error", kind: "vite-plus-required", message: vitePlusRefusal }],
-    );
-    await assert.rejects(callMcpTool("dry_run_apply", { recipe }), refuses);
-    await assert.rejects(callMcpTool("apply_recipe", { recipe, noInstall: true }), refuses);
-  });
-
-  const apply = runCliApply(fixture.root, ["--no-install"]);
-  assert.notEqual(apply.status, 0, apply.stdout);
-  assert.ok(apply.stderr.includes(vitePlusRefusal), apply.stderr);
-  assert.deepEqual(await snapshotTree(fixture.root), before, "the refusal changed a file");
+  assert.ok(imports.length > 0);
+  for (const line of imports) {
+    assert.equal(line, 'import * as fc from "fast-check";');
+  }
+  assert.match(reference, /from "vite-plus\/test";/);
+  // A default create-next-app project does not allow a .ts extension in an import (TS5097).
+  assert.match(
+    reference,
+    /import \{ expect, test \} from "vitest";\n\nimport \{ toQueryString \} from "\.\/query";/,
+  );
 });
 
 test("vp create monorepo root: fast-check stops, through the MCP tools and the CLI, and writes nothing", async () => {

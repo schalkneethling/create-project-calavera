@@ -202,12 +202,16 @@ test("fast-check is offered from CLI 7.2.0 as optional, with no runner choice", 
     has: page.getByRole("heading", { name: "Property-based testing", exact: true }),
   });
   const notes =
-    "Needs a project that Vite+ manages. Applies in a single-package project or a workspace member, not at a workspace root.";
+    "Applies in a single-package project or a workspace member, not at a workspace root.";
 
   await openComposer(page, "7.1.0");
   await expect(fastCheckRow).toHaveCount(0);
 
-  await openComposer(page, "7.2.0");
+  // #1659: a CLI before 8.2.0 still stops where Vite+ does not manage the project.
+  await openComposer(page, "8.1.0");
+  await expect(group.locator(".hint")).toHaveText(`Needs a project that Vite+ manages. ${notes}`);
+
+  await openComposer(page, "8.2.0");
   const checkbox = fastCheckRow.getByRole("checkbox", { name: "fast-check" });
   await expect(checkbox).toBeAttached();
   await expect(fastCheckRow.locator(".chip")).toHaveText("Optional");

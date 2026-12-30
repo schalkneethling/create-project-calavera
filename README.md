@@ -341,7 +341,7 @@ Calavera includes curated integration packs grouped by outcome:
 - Mutation testing with [Stryker](https://stryker-mutator.io), for projects that Vite+ manages
 - Property-based UI testing with [Bombadil](https://github.com/antithesishq/bombadil), for apps that
   Vite+ manages (experimental)
-- Property-based testing with [fast-check](https://fast-check.dev), for projects that Vite+ manages
+- Property-based testing with [fast-check](https://fast-check.dev), with or without Vite+
 - TypeScript type rules that check what the `typescript-types` skill teaches, with or without Vite+
 
 React Doctor is a deterministic scanner for React codebases that complements
@@ -688,13 +688,13 @@ and a test keeps its Bombadil guidance in step with the catalog entry.
 
 ### fast-check property-based testing
 
-The optional `fast-check` integration installs [fast-check](https://fast-check.dev) with
-`vp add -D`, so the project's own tests can state a rule that must hold for every input and let
+The optional `fast-check` integration installs [fast-check](https://fast-check.dev) as a development
+dependency, so the project's own tests can state a rule that must hold for every input and let
 fast-check generate the inputs. When a rule fails, fast-check shrinks the input to a minimal one
 that still fails and prints the seed that replays the run. Write each property inside an ordinary
-test with `fc.assert(fc.property(...))`: Vitest properties run in `vp test`, and `node:test`
-properties run in `node --test`. The same package serves both runners, because fast-check imports no
-test runner (ADR-0028, Decision 3).
+`async` test with `await fc.assert(fc.property(...))`: Vitest properties run in `vp test` or `vitest
+run`, and `node:test` properties run in `node --test`. The same package serves both runners, because
+fast-check imports no test runner (ADR-0028, Decision 3).
 
 Apply writes nothing else: no script, no configuration, no `.gitignore` line, and no starter test.
 Properties are tests, so they run wherever the project's tests already run, and `quality` gains no
@@ -702,25 +702,29 @@ step for them (ADR-0028, Decision 4). To change how many inputs a property check
 `numRuns` to that property's `fc.assert`. The frontend testing skill's
 `references/property-based-testing.md` shows how to write a first property that can fail.
 
-The integration needs a project that Vite+ manages, because Calavera provides no JavaScript or
-TypeScript test tooling to a project that has not adopted Vite+ (ADR-0009). A dry run or apply that
-selects `fast-check` in any other project stops before it writes anything, and tells you to run
-`vp create` or `vp migrate` first. It also stops at the root of a workspace, which has no tests of
-its own: apply it in each workspace member instead.
+The integration works with or without Vite+ (ADR-0037, Decision 1). In a project that Vite+
+manages, apply installs `fast-check` with `vp add -D`. In any other project, it uses the project's
+own package manager. It stops at the root of a workspace, which has no tests of its own: apply it in
+each workspace member instead.
 
-`apply` with `fast-check` was run under Yarn 4 through `vp add`
+Import fast-check as a namespace, with `import * as fc from "fast-check"`, because fast-check 5 has
+no default export. fast-check 5 also needs Node.js 22.12 or later.
+
+In a project that Vite+ manages, `apply` with `fast-check` was run under Yarn 4 through `vp add`
 ([#1502](https://github.com/schalkneethling/create-project-calavera/issues/1502)), and
-`vp add -D fast-check` under pnpm, npm, and Bun (ADR-0028).
+`vp add -D fast-check` under pnpm, npm, and Bun (ADR-0028). In a project without Vite+, it was run
+with npm, pnpm, Yarn 4, and Bun
+([#1659](https://github.com/schalkneethling/create-project-calavera/issues/1659)).
 
 The hosted Composer offers `fast-check` only when the published CLI is 7.2.0 or later. It marks it
-Optional, lists the Vite+ requirement and the workspace-member scope under the Property-based
-testing heading, and offers no test runner choice. The MCP server builds the same `notes` from the
-catalog entry, and `list_integrations` and `describe_integration` list no `testRunners` for it. The
-Calavera skill tells an agent when to suggest it and not to ask which runner the project uses. A
-test fails if the Composer, the MCP descriptions, or the skill name a package that the catalog does
-not list as a scoped name, in an npm package URL, or in an install or run command, such as
-`vp add` or `vpx`. It does not read `exec` commands, such as `vp exec`, which run a binary the
-project already has.
+Optional, lists the workspace-member scope under the Property-based testing heading, adds the Vite+
+requirement while the published CLI is older than 8.2.0, and offers no test runner choice. The MCP
+server builds the same `notes` from the catalog entry, and `list_integrations` and
+`describe_integration` list no `testRunners` for it. The Calavera skill tells an agent when to
+suggest it and not to ask which runner the project uses. A test fails if the Composer, the MCP
+descriptions, or the skill name a package that the catalog does not list as a scoped name, in an npm
+package URL, or in an install or run command, such as `vp add` or `vpx`. It does not read `exec`
+commands, such as `vp exec`, which run a binary the project already has.
 
 ### TypeScript type rules and the typescript-types skill
 
@@ -978,7 +982,7 @@ for a value, such as the test runner Stryker drives, it records the answer in
 the recipe's `integrationOptions` or `ai` member and changes nothing else. An id
 the recipe already selects, directly or through another integration that
 includes it, changes nothing. An unknown id, or one the project cannot use,
-such as `bombadil` or `fast-check` in a project that Vite+ does not manage,
+such as `bombadil` in a project that Vite+ does not manage,
 stops before anything is written. An integration that needs options of its
 own, such as `github-repository-controls`, stops until you add those options to
 the recipe's `integrationOptions`. When the recipe selects artifacts, the apply

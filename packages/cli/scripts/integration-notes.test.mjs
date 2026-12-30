@@ -451,13 +451,13 @@ for (const { source, url } of bundledSkillCopies) {
   });
 }
 
-// Issue #1504: fast-check reaches the same surfaces through its catalog entry alone. It needs
-// Vite+, applies at the package level, adds no script, and lists no test runners, because one
+// Issue #1504: fast-check reaches the same surfaces through its catalog entry alone. It
+// applies at the package level, adds no script, and lists no test runners, because one
 // package serves every runner (ADR-0028 Decision 3).
 test("fast-check lists its conditions as notes, with no script, platforms, or runner choice", () => {
   const { notes, description, testRunners } = describeIntegrationResponse("fast-check");
 
-  assert.deepEqual(notes, [viteNote, packageNote]);
+  assert.deepEqual(notes, [packageNote]);
   assert.equal(testRunners, undefined);
   assert.ok(description.includes("Status: optional."), description);
   assert.ok(description.endsWith(` ${notes.join(" ")}`), description);
@@ -473,9 +473,9 @@ test("list_integrations, describe_integration, and explain_recipe carry the fast
   const reason = explained.integrations.find(({ id }) => id === "fast-check").reason;
 
   for (const text of [fromList.description, described.description, reason]) {
-    assert.ok(text.includes(`${viteNote} ${packageNote}`), text);
+    assert.ok(text.includes(packageNote), text);
   }
-  assert.deepEqual(fromList.notes, [viteNote, packageNote]);
+  assert.deepEqual(fromList.notes, [packageNote]);
   assert.equal(fromList.testRunners, undefined);
   assert.deepEqual(described.dependencies, fastCheck?.dependencies);
 });

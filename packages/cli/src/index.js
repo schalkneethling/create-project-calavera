@@ -495,6 +495,7 @@ import { VARLOCK_POINTER, VARLOCK_SCHEMA_PATH } from "./varlock.js";
  * @property {string} [existingCodeScript] The package.json script the integration adds that also checks code the project already has, so the notes say that it may fail at first (ADR-0036 Decision 8).
  * @property {string[]} [allowBuilds] The dependencies whose install script the install command approves where pnpm installs them (ADR-0036 Decision 7).
  * @property {boolean} [requiresVitePlus] The integration needs a project that apply delegates to Vite+, so the dry run and apply stop before writing anything anywhere else (ADR-0009, ADR-0014 Decision 2, ADR-0027 Decision 2).
+ * @property {string} [withoutVitePlusMinimumCliVersion] The first CLI version that offers the integration without Vite+. The hosted Composer says that it needs Vite+ while the published CLI is older.
  * @property {string} [vitePlusReason] Why the integration needs Vite+, as the clause after "because" in the stop's message; without it, the message gives the reason for an integration that runs the project's tests, or ADR-0009's.
  * @property {boolean} [runsProjectTests] The integration runs the project's own tests, so the dry run warns when no file matches the test files of the selected runner (ADR-0014).
  * @property {string[]} [platforms] The Node.js `platform-arch` pairs the integration's tool runs on, which the dry run names; on any other the tool stops at run time (ADR-0027 Decision 5).
