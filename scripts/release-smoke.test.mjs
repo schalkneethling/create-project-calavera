@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -28,20 +28,16 @@ const testEnvironment = new URL("../packages/cli/scripts/test-environment.mjs", 
 // workspace CLI still reports the last released version.
 const ARTIFACT = "skill-release-with-confidence";
 
-/** @type {Awaited<ReturnType<typeof packArtifact>>} */
-let packed;
+const folder = await temporaryFolder({ after }, "calavera-release-smoke-test-");
 /** @type {import("node:http").Server | undefined} */
 let server;
-/** @type {NodeJS.ProcessEnv} */
-let env;
+after(() => new Promise((closed) => (server ? server.close(closed) : closed(undefined))));
 
-const folder = await temporaryFolder({ after }, "calavera-release-smoke-test-");
-
-before(async () => {
-  packed = await packArtifact(ARTIFACT, folder);
+async function startFixture() {
+  const packed = await packArtifact(ARTIFACT, folder);
   server = await serveTarballs(new Map([[ARTIFACT, packed]]));
   const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
-  env = {
+  const env = {
     // Leave out the npm settings of this computer and of the pnpm process that runs the tests.
     ...Object.fromEntries(
       Object.entries(process.env).filter(([name]) => !/^npm_config_/i.test(name)),
@@ -51,19 +47,24 @@ before(async () => {
       [ARTIFACT]: { ...packed, url: `http://127.0.0.1:${port}/${ARTIFACT}.tgz` },
     }),
   };
-});
+  /** @type {import("./release-smoke.mjs").RunCli} */
+  const runCli = (args, { cwd } = {}) =>
+    execFileAsync(
+      process.execPath,
+      ["--import", testEnvironment, "--import", packedRegistryPreload, cliPath, ...args],
+      { cwd, env, timeout: 60_000 },
+    );
+  return { packed, runCli };
+}
 
-after(() => new Promise((closed) => (server ? server.close(closed) : closed(undefined))));
-
-/** @type {import("./release-smoke.mjs").RunCli} */
-const runCli = (args, { cwd } = {}) =>
-  execFileAsync(
-    process.execPath,
-    ["--import", testEnvironment, "--import", packedRegistryPreload, cliPath, ...args],
-    { cwd, env, timeout: 60_000 },
-  );
+/** @type {ReturnType<typeof startFixture> | undefined} */
+let started;
+// The first test that runs starts the fixture, not a `before` hook: when a name filter skips every
+// test, Node.js runs `after` before an async `before` ends, and the packed file would stay behind.
+const fixture = () => (started ??= startFixture());
 
 test("the smoke test of release:publish passes with the workspace CLI and a packed artifact", async () => {
+  const { packed, runCli } = await fixture();
   const cli = { name: "create-project-calavera", version: "1.0.0" };
   const npxArgs = npxSmokeArgs(cli, [cli.name]);
   /** @type {string[][]} */
@@ -92,10 +93,12 @@ test("the smoke test of release:publish passes with the workspace CLI and a pack
   assert.deepEqual(ran, [["--help"], ["artifacts", "install", "--tag", "latest", "--yes"]]);
 });
 
-test("the release smoke test fails when another version than the released one is installed", () =>
-  assert.rejects(
+test("the release smoke test fails when another version than the released one is installed", async () => {
+  const { packed, runCli } = await fixture();
+  await assert.rejects(
     smokeArtifactInstall({ id: ARTIFACT, version: "999.0.0", channel: "latest" }, runCli),
     {
       message: `The release smoke test installed ${ARTIFACT} ${packed.version} instead of 999.0.0.`,
     },
-  ));
+  );
+});
