@@ -152,6 +152,24 @@ test("the runner holds the recorded commands, and a missing path is /", async ()
   );
 });
 
+test("quotes inside an argument and a path past the print width keep the shape Oxfmt gives them", async () => {
+  // The property test below reaches these cases only by chance.
+  for (const [argument, literal] of [
+    [`say "hi"`, `'say "hi"'`],
+    [`it's "so"`, `'it\\'s "so"'`],
+    ["it's", `"it's"`],
+  ]) {
+    const contents = runnerFor({ serve: [argument, "{port}"] });
+    assert.ok(contents.includes(`    ${literal},\n`), literal);
+    assert.equal((await commandsIn(contents)).serve[0], argument);
+    assert.equal((await format("explore-ui.mjs", contents, { printWidth: 100 })).code, contents);
+  }
+  const path = `/${"p".repeat(200)}`;
+  const contents = runnerFor({ serve, path });
+  assert.ok(contents.includes(`  path: "${path}",\n`));
+  assert.equal((await format("explore-ui.mjs", contents, { printWidth: 100 })).code, contents);
+});
+
 test("any recorded command reaches the runner unchanged, in the shape Oxfmt gives the file", async () => {
   // Quotes, backslashes, `$&` (a replacement pattern), line breaks, and template syntax are what
   // could break a string that is rendered into source text.

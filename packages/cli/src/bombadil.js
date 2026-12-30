@@ -87,9 +87,6 @@ export async function bombadilFindings(
 /** The line of the runner's template that the recorded commands replace. */
 const NO_RECORDED_COMMANDS = "export const RECORDED_COMMANDS = null;\n";
 
-/** Oxfmt's default print width, past which it moves a long string to its own line. */
-const PRINT_WIDTH = 100;
-
 /**
  * A JavaScript string literal in the quotes Oxfmt picks: double, unless single quotes need fewer
  * escapes.
@@ -130,13 +127,12 @@ export function renderExploreUiRunner(template, commands) {
     ...command.map((argument) => `    ${stringLiteral(argument)},`),
     "  ],",
   ];
-  const path = stringLiteral(commands.path ?? "/");
-  const pathLine = `  path: ${path},`;
   const rendered = [
     "export const RECORDED_COMMANDS = {",
     ...(commands.build ? list("build", commands.build) : []),
     ...list("serve", commands.serve),
-    ...(pathLine.length > PRINT_WIDTH ? ["  path:", `    ${path},`] : [pathLine]),
+    // Oxfmt keeps a string next to a key as short as this one, however long the string is.
+    `  path: ${stringLiteral(commands.path ?? "/")},`,
     "};",
     "",
   ].join("\n");

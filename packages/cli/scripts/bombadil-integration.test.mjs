@@ -8,10 +8,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFile, readdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { bombadilFindings } from "../src/bombadil.js";
 import { integrationCatalog, platformLabels } from "../src/catalog.js";
 import { callMcpTool } from "../src/mcp.js";
 import { textHash } from "../src/utils/hash.js";
@@ -390,6 +392,22 @@ const recordedCommandsFinding = {
   kind: "recorded-commands",
   message: `test:explore will run what integrationOptions.bombadil records, without a shell: build ${JSON.stringify(markerCommands.build)}, then serve ${JSON.stringify(markerCommands.serve)}, where {port} becomes a free port. bombadil then explores the path "/docs/". Apply writes this to scripts/explore-ui.mjs and runs none of it.`,
 };
+
+test("the finding for a recipe that records only serve names no build, and explores /", async () => {
+  const serve = ["next", "start", "--port", "{port}"];
+  const findings = await bombadilFindings(
+    { id: "bombadil", platforms: ["darwin-arm64"], standaloneScript: "test:explore" },
+    { bombadil: { serve } },
+    tmpdir(),
+  );
+  assert.deepEqual(findings.slice(1), [
+    {
+      severity: "info",
+      kind: "recorded-commands",
+      message: `test:explore will run what integrationOptions.bombadil records, without a shell: serve ${JSON.stringify(serve)}, where {port} becomes a free port. bombadil then explores the path "/". Apply writes this to scripts/explore-ui.mjs and runs none of it.`,
+    },
+  ]);
+});
 
 test("without Vite+, a recorded serve command passes the dry run and apply, which show it and never run it", async () => {
   await using fixture = await createTemporaryFixture("bombadil-commands", {
