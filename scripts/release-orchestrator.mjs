@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import semver from "semver";
+
+import { smokeArtifactInstall, smokeCliHelp } from "./release-smoke.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const repository = "schalkneethling/create-project-calavera";
@@ -663,67 +665,30 @@ export function npxSmokeArgs(cli, args) {
   return ["--yes", "--prefer-online", "--package", `${cli.name}@${cli.version}`, ...args];
 }
 
-async function smokePublishedArtifacts(plan) {
+/**
+ * Smoke-tests the published CLI, and the first changed artifact when the release has one.
+ * @param {(command: string, args: string[], options?: { cwd?: string }) => unknown} [runCommand]
+ *   Runs `npx`. release-smoke.test.mjs passes one that starts the workspace CLI instead.
+ */
+export async function smokePublishedArtifacts(plan, runCommand = runQuiet) {
   const cli = plan.packages.find(({ name }) => name === "create-project-calavera");
   if (!cli) throw new ReleaseError("The workspace does not expose create-project-calavera.");
-  runQuiet("npx", npxSmokeArgs(cli, ["create-project-calavera", "--help"]));
+  /** @type {import("./release-smoke.mjs").RunCli} */
+  const runCli = (args, options) =>
+    runCommand("npx", npxSmokeArgs(cli, ["create-project-calavera", ...args]), options);
+  await smokeCliHelp(runCli);
   console.info(`Smoke-tested npx create-project-calavera@${cli.version} --help.`);
 
   const candidateArtifact = plan.packages.find(
     ({ published, path }) => !published && path.startsWith("packages/artifacts/"),
   );
   if (!candidateArtifact) return;
-  const manifest = JSON.parse(
+  const { id } = JSON.parse(
     await readFile(join(root, candidateArtifact.path, "calavera-artifact.json"), "utf8"),
   );
-  const directory = await mkdtemp(join(tmpdir(), "calavera-release-smoke-"));
-  try {
-    await writeFile(
-      join(directory, "package.json"),
-      `${JSON.stringify({ name: basename(directory), private: true }, null, 2)}\n`,
-    );
-    await writeFile(
-      join(directory, "calavera.config.json"),
-      `${JSON.stringify(
-        {
-          version: 1,
-          profile: "minimal",
-          packageManager: "npm",
-          integrations: [],
-          ai: [{ id: manifest.id }],
-          scripts: {},
-        },
-        null,
-        2,
-      )}\n`,
-    );
-    runQuiet(
-      "npx",
-      npxSmokeArgs(cli, [
-        "create-project-calavera",
-        "artifacts",
-        "install",
-        "--tag",
-        candidateArtifact.channel,
-        "--yes",
-      ]),
-      { cwd: directory },
-    );
-    console.info(
-      `Smoke-tested artifacts install for ${manifest.id}@${candidateArtifact.version} into a disposable fixture.`,
-    );
-    const lock = JSON.parse(
-      await readFile(join(directory, ".calavera", "artifacts.lock.json"), "utf8"),
-    );
-    const installed = lock.artifacts.find(({ id }) => id === manifest.id);
-    if (installed?.version !== candidateArtifact.version) {
-      throw new ReleaseError(
-        `Consumer smoke installed ${installed?.version ?? "nothing"} instead of ${candidateArtifact.version}.`,
-      );
-    }
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  const { version, channel } = candidateArtifact;
+  await smokeArtifactInstall({ id, version, channel }, runCli);
+  console.info(`Smoke-tested artifacts install for ${id}@${version} into a disposable fixture.`);
 }
 
 // The publish job fails after publishing when a next tag did not move, so a failed run does not

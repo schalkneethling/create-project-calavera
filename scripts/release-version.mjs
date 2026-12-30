@@ -65,6 +65,66 @@ function restoreIgnoredPackages(rootDir, packages) {
   }
 }
 
+const cliManifest = "packages/cli/package.json";
+const guidanceEpochs = "packages/cli/fixtures/agent-guidance/epochs.json";
+const guidanceTable = "packages/cli/src/utils/earlier-guidance.js";
+
+function listInEpochs(contents, version) {
+  const epochs = JSON.parse(contents);
+  for (const kind of ["guidance", "section", "mcp"]) {
+    const templates = epochs[kind];
+    if (!templates?.at(-1)?.releases) {
+      throw new Error(`${guidanceEpochs}: found no releases list in "${kind}"`);
+    }
+    if (!templates.some(({ releases }) => releases.includes(version))) {
+      templates.at(-1).releases.push(version);
+    }
+  }
+  return `${JSON.stringify(epochs, null, 2)}\n`;
+}
+
+function listInTable(contents, version) {
+  return ["GUIDANCE", "SECTION", "MCP"].reduce((source, name) => {
+    const start = source.indexOf(`const ${name} = [\n`);
+    const end = source.indexOf("\n];\n", start);
+    const templates = start === -1 || end === -1 ? "" : source.slice(start, end);
+    const lastReleases = templates.lastIndexOf("releases: [");
+    if (lastReleases === -1) {
+      throw new Error(`${guidanceTable}: found no releases list in "${name}"`);
+    }
+    if (templates.includes(`"${version}"`)) return source;
+    const listEnd = start + templates.indexOf("]", lastReleases);
+    // A list on several lines already ends with a comma. The formatter tidies the result.
+    const separator = source.slice(0, listEnd).trimEnd().endsWith(",") ? "" : ",";
+    return `${source.slice(0, listEnd)}${separator} "${version}"${source.slice(listEnd)}`;
+  }, contents);
+}
+
+/**
+ * Lists the CLI's version in the earlier-guidance table, which names the releases that wrote each
+ * agent guidance text, so that nobody has to do it by hand for every release (#1405). A version no
+ * template lists goes to the last one, the text this checkout writes. A version some template
+ * lists stays where it is. earlier-guidance-table.test.mjs checks the result: it fails when the
+ * last template is not the text this checkout writes, or when the version is missing.
+ *
+ * @returns {string[]} The files it changed.
+ */
+function listReleasedVersion(rootDir) {
+  if (!existsSync(join(rootDir, cliManifest))) return [];
+  const { version } = JSON.parse(readFileSync(join(rootDir, cliManifest), "utf8"));
+  // Both results are ready before either file is written, so a failure changes neither.
+  const changes = [
+    [guidanceEpochs, listInEpochs],
+    [guidanceTable, listInTable],
+  ].map(([path, list]) => {
+    const contents = readFileSync(join(rootDir, path), "utf8");
+    return { path, contents, listed: list(contents, version) };
+  });
+  const changed = changes.filter(({ contents, listed }) => contents !== listed);
+  for (const { path, listed } of changed) writeFileSync(join(rootDir, path), listed);
+  return changed.map(({ path }) => path);
+}
+
 export function versionPackages(options = {}) {
   const rootDir = options.rootDir ?? root;
   const changesetBin = options.changesetBin ?? join(root, "node_modules", ".bin", "changeset");
@@ -81,15 +141,17 @@ export function versionPackages(options = {}) {
     restoreIgnoredPackages(rootDir, ignoredPackages);
   }
 
+  const listedPaths = listReleasedVersion(rootDir);
+
   const generatedPaths = capturePendingPaths(rootDir).filter((path) => {
     const previousContents = pathsBeforeVersioning.get(path);
     return (
       previousContents === undefined || !previousContents.equals(readFileSync(join(rootDir, path)))
     );
   });
-  const formatPaths = generatedFormatPaths(generatedPaths).filter((path) =>
-    existsSync(join(rootDir, path)),
-  );
+  const formatPaths = [
+    ...new Set([...generatedFormatPaths(generatedPaths), ...listedPaths]),
+  ].filter((path) => existsSync(join(rootDir, path)));
 
   if (formatPaths.length > 0) {
     execFileSync(formatterBin, ["--write", ...formatPaths], {
