@@ -13,7 +13,7 @@ import { join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { bombadilFindings } from "../src/bombadil.js";
+import { bombadilFindings as inspectBombadil } from "../src/bombadil.js";
 import { integrationCatalog, platformLabels } from "../src/catalog.js";
 import { callMcpTool } from "../src/mcp.js";
 import { textHash } from "../src/utils/hash.js";
@@ -395,7 +395,7 @@ const recordedCommandsFinding = {
 
 test("the finding for a recipe that records only serve names no build, and explores /", async () => {
   const serve = ["next", "start", "--port", "{port}"];
-  const findings = await bombadilFindings(
+  const findings = await inspectBombadil(
     { id: "bombadil", platforms: ["darwin-arm64"], standaloneScript: "test:explore" },
     { bombadil: { serve } },
     tmpdir(),
