@@ -400,9 +400,10 @@ async function stopAll(children) {
   }
   for (const [child, stopSignal] of children) {
     if (child.pid === undefined) continue;
-    // A command that has exited is still in the map only because it left processes in its group,
-    // such as a server it put in the background. They are no longer descendants, so the wait below
-    // follows the group instead.
+    // A command that has exited is still in the map only because it left processes in its group
+    // when it exited, such as a server it put in the background. They are no longer descendants, so
+    // the wait below follows the group instead. They can have ended since; the signal below then
+    // finds no group.
     if ((child.exitCode !== null || child.signalCode !== null) && isRunning(-child.pid)) {
       processes.push({ pid: -child.pid, command: `the processes ${child.spawnfile} left behind` });
     }

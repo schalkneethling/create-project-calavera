@@ -472,9 +472,10 @@ test("descendantProcesses lists grandchildren with their command lines, and isRu
  * The stand-in for the project's own tool. Each call records its argv, working directory, and
  * process ID as one JSON line in APP_STUB_LOG. `build` exits with APP_STUB_BUILD_EXIT. Any other
  * call serves on the port after `--port`: it prints APP_STUB_OUTPUT, exits with APP_STUB_EXIT when
- * that is set, and otherwise answers each request with APP_STUB_STATUS. With APP_STUB_SILENT it accepts connections and never answers. With
- * APP_STUB_LATE_EXIT it exits with that code once Bombadil has started. With APP_STUB_BACKGROUND
- * it leaves a process in the background and exits, as a server that detaches does.
+ * that is set, and otherwise answers each request with APP_STUB_STATUS. With APP_STUB_SILENT it
+ * accepts connections and never answers. With APP_STUB_LATE_EXIT it exits with that code once
+ * Bombadil has started. With APP_STUB_BACKGROUND it leaves a process in the background and exits,
+ * as a server that detaches does.
  */
 const appStub = `#!/usr/bin/env node
 const { appendFileSync, existsSync } = require("node:fs");
