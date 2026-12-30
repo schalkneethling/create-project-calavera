@@ -1,8 +1,9 @@
 // The smoke test that `release:publish` runs on the packages it has just published (#1661).
 //
 // A smoke test that runs only after a publish goes out of date unnoticed: its first failure is in a
-// release. release-smoke.test.mjs therefore runs these same functions in `pnpm quality` against the
-// workspace CLI. Keep every step of the smoke test here, and pass in only how the CLI starts.
+// release. release-smoke.test.mjs therefore runs smokePublishedArtifacts of release-orchestrator.mjs,
+// which calls these functions, in `pnpm quality` against the workspace CLI. A new step must go
+// through smokePublishedArtifacts too, and start commands only with the function it is given.
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";

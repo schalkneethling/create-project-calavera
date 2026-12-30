@@ -60,5 +60,8 @@ export async function serveTarballs(tarballs) {
     }
   });
   await new Promise((listening) => server.listen(0, "127.0.0.1", () => listening(undefined)));
+  // When a name filter skips every test, Node.js runs `after` before an async `before` ends, so no
+  // hook closes the server. It must not keep the process alive then.
+  server.unref();
   return server;
 }

@@ -1,7 +1,8 @@
 // Runs the smoke test of `release:publish` on every pull request, against the workspace CLI and a
 // packed workspace artifact, so a change that breaks it fails before a release does (#1661).
-// Only two things differ from a release: `node` starts the CLI instead of `npx`, and the registry
-// stand-in answers with the packed artifact instead of npm.
+// `node` starts the CLI instead of `npx`, without its version checks and this computer's npm
+// settings, and the registry stand-in answers with the packed artifact instead of npm. So this
+// cannot find a problem in npx, in the npm registry, or in the published CLI package.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
