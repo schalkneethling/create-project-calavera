@@ -1,5 +1,112 @@
 # create-project-calavera
 
+## 8.2.0
+
+### Minor Changes
+
+- be95c26: Offer the `fast-check` integration in projects that Vite+ does not manage (ADR-0037, Decision 1). Apply installs `fast-check` with `vp add -D` where it delegates to Vite+, and with the project's package manager elsewhere. It still stops at a workspace root.
+
+  The property-based testing reference of `skill-frontend-testing` follows fast-check 5: it imports fast-check as a namespace, because there is no default export, awaits every `fc.assert`, because it returns a promise, and shows a starter property for Vitest without Vite+.
+
+- b9f0b25: Offer the experimental `bombadil` integration in projects that Vite+ does not manage (#1660, ADR-0037). The recipe records how to serve the app in `integrationOptions.bombadil`: `serve`, a list of the command and its arguments with `{port}` where the port goes, and optionally `build`, a command in the same form, and `path`, the path to explore. `test:explore` starts the commands without a shell, waits until the server answers, and stops with the server's output when the server exits or does not answer within 60 seconds.
+
+  The dry run shows the recorded commands, and neither the dry run nor apply runs them. In a project that Vite+ does not manage, a recipe that records no `serve` command stops before anything is written, and the message shows an example. A project that Vite+ manages keeps `vp build` and `vp preview` unless its recipe records commands.
+
+## 8.1.0
+
+### Minor Changes
+
+- 0d483cd: Add the optional `typescript-types-rules` integration (#1643, ADR-0036). It adds the script `lint:types`, which reports weak types such as `any`, type assertions, and `JSON.parse` results that nobody checked. `quality` runs it when the recipe requests that script. In a project that Vite+ manages, its linter checks five rules and ast-grep checks the three it has no equivalent for, so each finding is reported once. The linter reads `static-rules/oxlint.json` instead of the project's own lint settings. In any other project, ast-grep checks all nine rules.
+
+  Apply installs `@ast-grep/cli` and writes the rules to `static-rules/` and the script to `scripts/lint-types.mjs`. pnpm 11 refuses a package whose install script nobody approved, so the install command carries `--allow-build=@ast-grep/cli` where pnpm installs the package. The dry run shows it. The command leaves it out for a pnpm older than 10.4.0, when the project has already recorded a decision about the package, when a project with pnpm 10 refused one version of it, and when pnpm 10 settings such as `neverBuiltDependencies` conflict with it. pnpm records the approval in its settings, `pnpm-workspace.yaml` or `package.json`, as the dry run says. In a project that Vite+ manages, apply then formats a `pnpm-workspace.yaml` that this changed, so that `vp check` still passes, if Vite+ manages the folder it is in and the file was formatted that way before.
+
+  `lint:types` also checks the code you already have. When the project has TypeScript files, the dry run warns that `lint:types`, and `quality` with it, may fail until you address the existing findings, and names the command that lists them.
+
+- 09d82bd: Add the `skill-typescript-types` artifact (ADR-0036). The artifact catalog can name integrations that an artifact requires, in `requiresIntegrations`. A recipe that selects such an artifact without them is rejected, and the error names the integration to add. `artifacts install` and `artifacts update` still install the artifact, and warn when the project does not have the integration yet.
+
+### Patch Changes
+
+- 513824a: The Calavera skill tells an agent to select `skill-typescript-types` together with the `typescript-types-rules` integration, to say that existing code may fail the rules, and to run `lint:types` before it finishes TypeScript work (#1645).
+
+  The stop for an integration that needs Vite+ now says that Calavera provides no JavaScript or TypeScript test tooling without it, because the TypeScript type rules apply in any project.
+
+- Updated dependencies [09d82bd]
+  - @schalkneethling/calavera-artifact-core@1.1.0
+
+## 8.0.0
+
+### Major Changes
+
+- 31ae41d: **`--force` replaces the reown options** (#1600, ADR-0031). `--reown-managed-file`, `--reown-managed-files`, `--reown-package-script`, and `--reown-package-scripts` are gone. Run `apply --dry-run --force` to see every file, AI artifact, and script that Calavera would replace, with your version and Calavera's, and then `apply --force`. `--force` covers all of them at once: to keep one, save a copy first. It also replaces files Calavera has no record of, which no option did before.
+
+  When the dry run lists something to replace, apply replaces only that. If a listed item changed since, or another one appeared, it stops and asks for a new dry run. Without a dry run, `apply --force` asks first, and `apply --force --json` needs `--yes`. A script that passes a reown option with `--json` must pass `--force --yes` instead.
+
+  In MCP, `inspect_project`, `dry_run_apply`, and `apply_recipe` take `force: true` in place of `reownManagedFiles` and `reownPackageScripts`, and they refuse an input they do not know. `apply_recipe` replaces nothing without a `dry_run_apply` that listed it. The finding kinds `managed-file-reown` and `package-script-reown` are now `managed-file-overwrite` and `package-script-overwrite`, and `package-script-reown-unknown` is gone. When you update the skill, update the `create-project-calavera` version pinned in your MCP configuration too.
+
+  A plan that an earlier release wrote is refused. Run the dry run again.
+
+- dc8c27f: `eject` no longer adds the `ejected` block to `.gitignore`, and the `ejected` phase is gone (#1601, ADR-0032). After `eject`, `doctor`, `artifacts doctor`, `artifacts status`, and the MCP `artifact_status` tool report the project as `unmanaged`, as they do for any project without a recipe, a state, or a lock entry. Both doctors still exit with status 1 there.
+
+  If a script or an agent reads this output, change it as follows:
+
+  - Compare `phase` with `unmanaged` instead of `ejected`.
+  - Stop reading `phaseNotes` in `artifact_status`, `artifacts status --json`, and `artifacts doctor --json`, the `marker` check in the `issues` of `doctor --json`, and `ejectedBlock` in `eject --json`. They described only the block, and nothing replaces them. The `status` of a finished `eject --json` run is still `ejected`.
+
+  A block that an earlier release wrote stays in `.gitignore` as a comment that ignores no path. No command reads, changes, or reports it, and an edited one no longer stops `apply` or `eject`. You can delete it; keep any lines you added inside it.
+
+  `eject` now keeps its last record, the state, else the lock, else the recipe, whenever any other removal failed, so a second `eject` finds what is left and removes it. Before, three cases could lose that record: a `.gitignore` that already held the `ejected` block, a `.gitignore` that leads outside the project, and a `--yes` run that left items for an approval.
+
+- 1a54bfb: `eject` is final. Approving its list, or passing `--yes`, removes everything the list shows, including files you edited. Run `eject --dry-run` first, and save what you want to keep (#1602, ADR-0033).
+
+  In a workspace, `eject` covers every folder, whichever one you run it in. Submodules and other nested repositories are only reported.
+
+  The `# calavera:<id>` marker lines in `.gitignore` and `.vite-hooks/` go too, and the lines between them stay. The `artifact-cache` block goes whole, so move a line you added there out of the block first. `apply` no longer adds a line that such a file already holds, and its dry run lists that line in `skippedLines`.
+
+  The skills, subagents, and hooks you installed stay, edited or not, with their wiring. The only skill `eject` removes is Calavera's own.
+
+  When `eject` cannot read all of an item, it leaves that item, removes the rest, and exits with status 1. Make the item readable and run `eject` again.
+
+  `eject --config` no longer deletes a folder. In 7.0.0 to 7.2.0, approving the list of `eject --config .` in a terminal deleted the whole project folder, `.git` included. Now `--config` accepts only a Calavera recipe in the current folder. For any other path, `eject` stops before it changes anything, and names the path and the fix (#1612).
+
+  If a script reads `eject --json`, change it as follows:
+
+  - Read `items`, `reported`, `kept`, `packageJson`, and `rolledBackTransaction` from each entry of `folders`, which names its folder in `directory`.
+  - Stop reading `matchesRecords`, `keptRecord`, and the outcome `left`. Every item on the list goes, and `edits` says whether you edited it.
+  - Read the kind `gitignore` instead of `artifact-cache-block`. The kinds `hook-script`, `empty-folder`, `transaction-lock`, and `calavera-link` are new.
+  - `elsewhere` names only folders outside the workspace, each with a `reason`.
+
+- 240fc06: **Calavera no longer stays in your project unless you ask.** `apply` installs the tooling your recipe selects and then removes Calavera's own files: the recipe, `.calavera/`, `CALAVERA.md`, the MCP registration, and the marker comments. The tooling is yours from then on. The dry run lists every removal, and `apply` asks before it removes anything that was there before (#1604, ADR-0035).
+
+  **Projects Calavera already manages stay managed.** This covers every project whose `.calavera/state.json` records a profile or installed tooling, or whose `.calavera/artifacts.lock.json` has an entry. Commit both files: in a clone without them, Calavera cannot know. Run `apply --dry-run` after you upgrade, and check the line that says whether Calavera manages the project. A project you set up with `--init` or `init` and never applied is not managed. If you ran `eject --yes` with 7.x and it left files for an interactive run, run `eject` once more.
+
+  **To start a project that Calavera manages,** run `--managed --new`, in that order. No command brings an existing project under management.
+
+  `update`, `artifacts install`, `artifacts update`, and `artifacts migrate` stop in a project Calavera does not manage. Use `apply` to add tooling there. `apply`, `update`, `clean`, `--init`, and the `artifacts` commands that install or change something stop when Calavera cannot tell whether it manages the project, for example because a state file cannot be read, and name the file.
+
+  In a script, or anywhere else without a terminal, `apply` in such a project needs `--yes`, or a dry run before it, when it would remove something, and `--yes` also approves the removal of the recipe. A second `apply` exits with status 1, because the first one removed the recipe. A recipe outside the project stays, so `apply --config <path>` works again there. When something of Calavera's cannot be removed, the tooling is installed, `apply` names what is left, and it exits with status 1. Do what its message says, which is to run `eject` in most cases. Update the version pinned in your MCP registration together with the CLI, because 7.x drops the new record when it writes the state.
+
+  For MCP clients, `dry_run_apply` and `apply_recipe` return `managed` and `removals`. `apply_recipe` stops when it would remove something that no `dry_run_apply` listed.
+
+- cc8f67e: Calavera writes its agent guidance into `CALAVERA.md` and adds one marked section to `AGENTS.md` that points to it. `--agents-md`, the question it answered, and `AGENTS.calavera.md` are gone; remove `--agents-md` from scripts. Run `--init` again to move unedited guidance from an earlier release. Edited guidance stays where it is.
+
+### Minor Changes
+
+- 57ffb61: The apply plan moves from `.calavera/apply-plan.json` to `.calavera/tmp/apply-plan.json` (#1599, ADR-0030). `.calavera/tmp/` holds its own `.gitignore`, so the `artifact-cache` block in `.gitignore` no longer lists the plan, and the next apply updates an unedited block once. Apply and `clean` remove the folder when nothing else is in it, `eject` removes it (a file Calavera did not write there needs an interactive approval), and `eject` stages the package folders it removes there. Apply, `clean`, and `eject` delete a plan that an earlier release left in `.calavera/` and never read it, and their dry runs list the deletion. Run the dry run again after you upgrade. The Bun recovery advice in the guidance now names `.calavera/bun-tmp` for `TMPDIR`; if your MCP configuration points `TMPDIR` at `.calavera/tmp`, change it, because `eject` removes that folder.
+
+### Patch Changes
+
+- 38ea95d: The apply plan in `.calavera/tmp/apply-plan.json` has `schemaVersion` 4, with two new fields: `managed`, whether Calavera manages the project, and `removals`, the files of its own that `apply` removes from a project it does not manage. `apply` refuses a plan of an earlier version, so run the dry run again.
+
+  `eject` compares each file and folder, except the cache and `.calavera/tmp/`, once more right before it deletes or edits it. When you save a file while `eject` works, `eject` keeps the file and reports that removal as failed, with exit status 1. Before, the line you saved was lost.
+
+- 1244072: Record in `.calavera/state.json` that Calavera manages the project, in a new field `managed`. In a project that Calavera manages, every command that writes the state writes it: `apply`, `artifacts install`, `artifacts update`, `--init`, `clean`, and `artifacts status` and `artifacts doctor` with `--check-updates`. The file is now replaced in one step, so a command that is stopped while it writes no longer leaves half a file. `eject` removes the temporary file that such a command can leave. A `.calavera/` folder without write permission now stops `--init` and `clean`. `--init` has then already written its other files, so make the folder writable and run it again.
+
+  `apply`, `update`, `clean`, `--init`, `artifacts install`, and `artifacts update`, with their dry runs, now stop when `.calavera/state.json` is a symbolic link that leads to no file. The error names the link. Put the file back, or delete the link, and run the command again.
+
+  `eject` no longer stops when the `.git` of another workspace folder is a symbolic link that cannot be followed. It removes the rest, and names each workspace folder that it could not read, with the reason. `--json` lists them in `keptFolders`.
+
+- ac500f9: Keep a file that you save in `.calavera/` while `apply` installs an artifact, also when the install fails. A failed install deleted everything in a `.calavera/` folder that was new, and everything in a new `.calavera/cache/` or `.calavera/.transactions/`. It now removes only what it wrote itself, and the npm cache in `.calavera/cache/npm/` when it created that folder, with anything you saved in it (#1629).
+
 ## 7.2.0
 
 ### Minor Changes

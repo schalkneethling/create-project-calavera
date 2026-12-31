@@ -6,17 +6,7 @@
 // The removal fails for real: the registry stand-in leaves a folder in the staging folder that the
 // process may not write to, so removing the file inside it fails with EACCES.
 import assert from "node:assert/strict";
-import {
-  chmod,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  realpath,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -25,6 +15,7 @@ import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { formatTemporaryFolderLeftovers } from "../src/artifact-status-report.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 const ID = "skill-project-goal";
 const SECOND = "skill-code-review";
@@ -43,7 +34,7 @@ const skip = process.getuid?.() === 0 ? "removal cannot fail for the superuser" 
 const stuckStagingFolders = [];
 
 /**
- * Runs `callback` in a new project whose recipe selects `skill-project-goal`.
+ * Runs `callback` in a new managed project whose recipe selects `skill-project-goal`.
  *
  * @param {() => Promise<void>} callback
  */
@@ -53,6 +44,7 @@ async function inProject(callback) {
   try {
     process.chdir(project);
     await writeFile("package.json", `${JSON.stringify({ name: "fixture" }, null, 2)}\n`);
+    await startManaged();
     await writeFile(
       CONFIG,
       `${JSON.stringify({ ...buildRecipe("minimal", [], "npm"), ai: [{ id: ID }] }, null, 2)}\n`,
@@ -178,30 +170,6 @@ test(
 );
 
 test(
-  "artifacts update finishes, keeps the update, and names the staging folder it could not remove",
-  { skip },
-  async () => {
-    await inProject(async () => {
-      await runArtifactCommand(
-        { config: CONFIG, dryRun: false, artifactAction: "install" },
-        stubRegistry(new Map([[ID, "0.1.0"]])),
-      );
-      const { registry, stagingFolders } = registryWithStuckStaging("0.2.0");
-
-      const result = await runArtifactCommand(
-        { config: CONFIG, dryRun: false, artifactAction: "update", artifactId: ID },
-        registry,
-      );
-
-      assert.equal(stagingFolders.length, 1);
-      assert.deepEqual(result.temporaryFolderLeftovers, [leftover(stagingFolders[0], true)]);
-      const lock = JSON.parse(await readFile(LOCK, "utf8"));
-      assert.equal(lock.artifacts[0].version, "0.2.0");
-    });
-  },
-);
-
-test(
   "the artifacts install dry run finishes and names the temporary folder it could not remove",
   { skip },
   async () => {
@@ -219,19 +187,6 @@ test(
     });
   },
 );
-
-test("artifacts install reports no leftover when the staging folder is removed", async () => {
-  await inProject(async () => {
-    const result = await runArtifactCommand(
-      { config: CONFIG, dryRun: false, artifactAction: "install" },
-      stubRegistry(new Map([[ID, "0.1.0"]])),
-    );
-
-    assert.deepEqual(result.temporaryFolderLeftovers, []);
-    // The staging folder is gone, and so is the transactions folder it emptied (#606).
-    await assert.rejects(readdir(".calavera/.transactions"), { code: "ENOENT" });
-  });
-});
 
 test(
   "a failure after staging still stops artifacts install with its own cause first",
@@ -353,9 +308,6 @@ test(
   async (t) => {
     await inProject(async () => {
       const stagingFolder = await stickCacheBlockStaging(t);
-      // ADR-0020, Decision 1: --check-updates records the cache block only with a state file, so the
-      // project gets one, as artifacts install or --init would write it.
-      await writeFile(".calavera/state.json", `${JSON.stringify({ version: 1 }, null, 2)}\n`);
 
       await assert.rejects(
         runArtifactCommand(

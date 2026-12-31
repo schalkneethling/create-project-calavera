@@ -12,6 +12,7 @@ import test from "node:test";
 
 import { agentBootstrap } from "../src/index.js";
 import {
+  CALAVERA_FILE,
   EXISTING_AGENTS,
   FALLBACK_FILE,
   MCP_FILE,
@@ -31,17 +32,18 @@ function changeFor(result, path) {
   return result.changes.find((change) => change.path === path);
 }
 
-const bootstrapOptions = { mcpHarness: /** @type {const} */ ("skip"), agentsMd: "fallback" };
+const bootstrapOptions = { mcpHarness: /** @type {const} */ ("skip") };
 
-test("Given an AGENTS.md that an earlier release wrote as a whole file, when --init runs, then it is replaced with the current guidance", async () => {
+test("Given an AGENTS.md that an earlier release wrote as a whole file, when --init runs, then it is replaced with the reference and CALAVERA.md holds the guidance", async () => {
   const current = await currentText("pnpm");
-  for (const { id, releases } of olderGuidanceEpochs) {
+  for (const { id, releases } of epochs.guidance) {
     await inTemporaryProject("pnpm", async (directory) => {
       await writeFiles(directory, { "AGENTS.md": await guidanceText(id) });
 
       const result = await agentBootstrap({ ...bootstrapOptions, packageManager: "pnpm" });
 
-      assert.equal(await readFile("AGENTS.md", "utf8"), current.agents, `release ${releases[0]}`);
+      assert.equal(await readFile("AGENTS.md", "utf8"), current.section, `release ${releases[0]}`);
+      assert.equal(await readFile(CALAVERA_FILE, "utf8"), current.guidance);
       const change = changeFor(result, "AGENTS.md");
       assert.equal(change?.type, "update", `release ${releases[0]}`);
       assert.match(change?.reason ?? "", /earlier Calavera release/);
@@ -50,24 +52,16 @@ test("Given an AGENTS.md that an earlier release wrote as a whole file, when --i
   }
 });
 
-test("Given an AGENTS.calavera.md that an earlier release wrote, when --init runs, then it is replaced with the current guidance", async () => {
+test("Given a CALAVERA.md that an earlier release's text fills, when --init runs, then it is replaced with the current guidance", async () => {
   const current = await currentText("pnpm");
   for (const { id, releases } of olderGuidanceEpochs) {
     await inTemporaryProject("pnpm", async (directory) => {
-      await writeFiles(directory, {
-        "AGENTS.md": EXISTING_AGENTS,
-        [FALLBACK_FILE]: await guidanceText(id),
-      });
+      await writeFiles(directory, { [CALAVERA_FILE]: await guidanceText(id) });
 
       const result = await agentBootstrap({ ...bootstrapOptions, packageManager: "pnpm" });
 
-      assert.equal(
-        await readFile(FALLBACK_FILE, "utf8"),
-        current.fallback,
-        `release ${releases[0]}`,
-      );
-      assert.equal(await readFile("AGENTS.md", "utf8"), EXISTING_AGENTS);
-      const change = changeFor(result, FALLBACK_FILE);
+      assert.equal(await readFile(CALAVERA_FILE, "utf8"), current.guidance, `${releases[0]}`);
+      const change = changeFor(result, CALAVERA_FILE);
       assert.equal(change?.type, "update", `release ${releases[0]}`);
       assert.match(change?.reason ?? "", /earlier Calavera release/);
     });
@@ -112,7 +106,8 @@ test("Given an older template with Windows line endings, when --init runs, then 
       "AGENTS.md": (await guidanceText(id)).replaceAll("\n", "\r\n"),
     });
     await agentBootstrap({ ...bootstrapOptions, packageManager: "pnpm" });
-    assert.equal(await readFile("AGENTS.md", "utf8"), current.agents);
+    // The new text keeps the file's line endings.
+    assert.equal(await readFile("AGENTS.md", "utf8"), current.section.replaceAll("\n", "\r\n"));
   });
   await inTemporaryProject("pnpm", async (directory) => {
     await writeFiles(directory, {
@@ -141,8 +136,9 @@ test("Given a dry run, when a guidance file holds an older template, then --init
   });
 });
 
-test("Given an AGENTS.md written by an earlier release and then edited, when --init runs, then it is kept and reported", async () => {
-  for (const { id, releases } of olderGuidanceEpochs) {
+test("Given an AGENTS.md written by an earlier release and then edited, when --init runs, then its text stays, gets the reference, and is reported", async () => {
+  const current = await currentText("pnpm");
+  for (const { id, releases } of epochs.guidance) {
     const older = await guidanceText(id);
     for (const [label, edited] of [
       ["a line appended", `${older}\nOur own rule.\n`],
@@ -155,19 +151,22 @@ test("Given an AGENTS.md written by an earlier release and then edited, when --i
 
         const result = await agentBootstrap({ ...bootstrapOptions, packageManager: "pnpm" });
 
-        assert.equal(await readFile("AGENTS.md", "utf8"), edited, `${label}, ${releases[0]}`);
-        assert.deepEqual(changeFor(result, "AGENTS.md"), {
-          type: "skip",
-          path: "AGENTS.md",
-          reason: "Calavera guidance already present.",
-        });
+        assert.equal(
+          await readFile("AGENTS.md", "utf8"),
+          `${edited}\n${current.section}`,
+          `${label}, ${releases[0]}`,
+        );
+        assert.ok(
+          result.pointers.some((pointer) => pointer.includes("still holds Calavera guidance")),
+          JSON.stringify(result.pointers),
+        );
       });
     }
   }
 });
 
 test("Given an AGENTS.calavera.md written by an earlier release and then edited, when --init runs, then it is kept and reported", async () => {
-  for (const { id, releases } of olderGuidanceEpochs) {
+  for (const { id, releases } of epochs.guidance) {
     const older = await guidanceText(id);
     for (const [label, edited] of [
       ["a line appended", `${older}\nOur own rule.\n`],
@@ -179,11 +178,8 @@ test("Given an AGENTS.calavera.md written by an earlier release and then edited,
         const result = await agentBootstrap({ ...bootstrapOptions, packageManager: "pnpm" });
 
         assert.equal(await readFile(FALLBACK_FILE, "utf8"), edited, `${label}, ${releases[0]}`);
-        assert.deepEqual(changeFor(result, FALLBACK_FILE), {
-          type: "skip",
-          path: FALLBACK_FILE,
-          reason: "Existing fallback Calavera guidance differs and was left unchanged.",
-        });
+        assert.equal(changeFor(result, FALLBACK_FILE)?.type, "skip", `${label}, ${releases[0]}`);
+        assert.match(changeFor(result, FALLBACK_FILE)?.reason ?? "", /edited or is linked/);
       });
     }
   }
@@ -227,15 +223,15 @@ test("Given an .agents/calavera/mcp.md whose pinned version no release used, whe
   }
 });
 
-test("Given a whole-file AGENTS.md with the marker but text no release wrote, when --init runs, then it is kept", async () => {
+test("Given a whole-file AGENTS.md with the marker but text no release wrote, when --init runs, then its text stays and gets the reference", async () => {
+  const current = await currentText("pnpm");
   await inTemporaryProject("pnpm", async (directory) => {
     const ours = "<!-- calavera-agent-bootstrap -->\n\n# Our guidance\n\nWe rewrote this.\n";
     await writeFiles(directory, { "AGENTS.md": ours });
 
-    const result = await agentBootstrap({ ...bootstrapOptions, packageManager: "pnpm" });
+    await agentBootstrap({ ...bootstrapOptions, packageManager: "pnpm" });
 
-    assert.equal(await readFile("AGENTS.md", "utf8"), ours);
-    assert.equal(changeFor(result, "AGENTS.md")?.type, "skip");
+    assert.equal(await readFile("AGENTS.md", "utf8"), `${ours}\n${current.section}`);
   });
 });
 
@@ -300,7 +296,7 @@ test("Given a Vite+ project whose guidance files are earlier templates, when --i
   await using project = await copyReleaseFixture("library");
   await writeFiles(project.root, {
     "AGENTS.md": EXISTING_AGENTS,
-    [FALLBACK_FILE]: await guidanceText(id),
+    [CALAVERA_FILE]: await guidanceText(id),
     [MCP_FILE]: await mcpText(mcp.id, "pnpm", mcp.releases[0]),
   });
 
@@ -308,43 +304,48 @@ test("Given a Vite+ project whose guidance files are earlier templates, when --i
     agentBootstrap({ ...bootstrapOptions, packageManager: "pnpm", assumeYes: true }),
   );
 
-  const check = vpFmt(project.root, ["--check", "AGENTS.md", FALLBACK_FILE, MCP_FILE]);
+  const check = vpFmt(project.root, ["--check", "AGENTS.md", CALAVERA_FILE, MCP_FILE]);
   assert.equal(check.status, 0, `vp fmt --check failed:\n${check.stdout}${check.stderr}`);
   assert.notEqual(
-    await readFile(join(project.root, FALLBACK_FILE), "utf8"),
+    await readFile(join(project.root, CALAVERA_FILE), "utf8"),
     await guidanceText(id),
   );
 });
 
-test("Given a guidance file that already holds the current text, when --init runs, then it is reported as up to date and not written", async () => {
+test("Given guidance files that already hold the current text, when --init runs, then each is reported as up to date and not written", async () => {
   const current = await currentText("pnpm");
   await inTemporaryProject("pnpm", async (directory) => {
     await writeFiles(directory, {
-      "AGENTS.md": EXISTING_AGENTS,
-      [FALLBACK_FILE]: current.fallback,
+      "AGENTS.md": current.section,
+      [CALAVERA_FILE]: current.guidance,
       [MCP_FILE]: current.mcp,
     });
 
     const result = await agentBootstrap({ ...bootstrapOptions, packageManager: "pnpm" });
 
-    for (const path of [FALLBACK_FILE, MCP_FILE]) {
+    for (const path of [CALAVERA_FILE, MCP_FILE]) {
       assert.deepEqual(changeFor(result, path), {
         type: "skip",
         path,
         reason: "Already up to date.",
       });
     }
+    assert.deepEqual(changeFor(result, "AGENTS.md"), {
+      type: "skip",
+      path: "AGENTS.md",
+      reason: "Calavera guidance section already up to date.",
+    });
   });
 });
 
-test("Given a dry run, when the fallback guidance and the setup notes are earlier templates, then --init reports both updates and writes neither", async () => {
+test("Given a dry run, when CALAVERA.md and the setup notes are earlier templates, then --init reports both updates and writes neither", async () => {
   const older = await guidanceText(olderGuidanceEpochs[0].id);
   const mcp = epochs.mcp[0];
   const olderMcp = await mcpText(mcp.id, "pnpm", mcp.releases[0]);
   await inTemporaryProject("pnpm", async (directory) => {
     await writeFiles(directory, {
       "AGENTS.md": EXISTING_AGENTS,
-      [FALLBACK_FILE]: older,
+      [CALAVERA_FILE]: older,
       [MCP_FILE]: olderMcp,
     });
 
@@ -354,9 +355,9 @@ test("Given a dry run, when the fallback guidance and the setup notes are earlie
       dryRun: true,
     });
 
-    assert.equal(changeFor(result, FALLBACK_FILE)?.type, "update");
+    assert.equal(changeFor(result, CALAVERA_FILE)?.type, "update");
     assert.equal(changeFor(result, MCP_FILE)?.type, "update");
-    assert.equal(await readFile(FALLBACK_FILE, "utf8"), older);
+    assert.equal(await readFile(CALAVERA_FILE, "utf8"), older);
     assert.equal(await readFile(MCP_FILE, "utf8"), olderMcp);
   });
 });
@@ -369,7 +370,6 @@ test("Given a project that configures MCP for its harness, when .agents/calavera
 
     const result = await agentBootstrap({
       packageManager: "pnpm",
-      agentsMd: "fallback",
       mcpHarness: "claude-code",
     });
 
@@ -396,7 +396,8 @@ test("Given an .agents/calavera/mcp.md with one pin edited into the placeholder 
   });
 });
 
-test("Given an earlier template changed only in whitespace or encoding, when --init runs, then each file is kept", async () => {
+test("Given an earlier template changed only in whitespace or encoding, when --init runs, then its bytes are kept", async () => {
+  const current = await currentText("pnpm");
   const older = await guidanceText(olderGuidanceEpochs[0].id);
   const variants = {
     "a byte order mark": `\uFEFF${older}`,
@@ -413,24 +414,11 @@ test("Given an earlier template changed only in whitespace or encoding, when --i
 
       const result = await agentBootstrap({ ...bootstrapOptions, packageManager: "pnpm" });
 
-      assert.equal(await readFile("AGENTS.md", "utf8"), edited, label);
-      assert.equal(changeFor(result, "AGENTS.md")?.type, "skip", label);
+      const written = await readFile("AGENTS.md", "utf8");
+      assert.ok(written.startsWith(edited), label);
+      // A file without a final line break gets none after the section either.
+      assert.ok(written.trimEnd().endsWith(current.section.trimEnd()), label);
+      assert.equal(changeFor(result, "AGENTS.md")?.type, "update", label);
     });
   }
-});
-
-test("Given --agents-md=append and a whole-file AGENTS.md from an earlier release, when --init runs, then the file is replaced and no section is appended", async () => {
-  const current = await currentText("pnpm");
-  await inTemporaryProject("pnpm", async (directory) => {
-    await writeFiles(directory, { "AGENTS.md": await guidanceText(olderGuidanceEpochs[0].id) });
-
-    const result = await agentBootstrap({
-      mcpHarness: "skip",
-      packageManager: "pnpm",
-      agentsMd: "append",
-    });
-
-    assert.equal(await readFile("AGENTS.md", "utf8"), current.agents);
-    assert.equal(changeFor(result, "AGENTS.md")?.type, "update");
-  });
 });

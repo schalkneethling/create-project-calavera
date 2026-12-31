@@ -10,7 +10,9 @@ This guide covers the phase-one migration path.
 - Treat `ai` as a user-composed artifact list. Calavera's CLI, Web UI, and
   agent surfaces can build this list dynamically.
 - Calavera writes the canonical project layout under `.agents/`.
-- Calavera tracks managed AI artifacts in `.calavera/state.json`.
+- In a project that Calavera manages, `.calavera/state.json` tracks the AI
+  artifacts. In any other project, `apply` removes that file at its end, and the
+  artifacts are yours.
 
 ## What Stays Familiar
 

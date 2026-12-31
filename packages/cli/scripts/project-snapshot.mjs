@@ -1,7 +1,16 @@
 // Shared by the tests that assert a command left a project directory unchanged.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cp, mkdtempDisposable, readFile, readdir, readlink, stat } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtempDisposable,
+  readFile,
+  readdir,
+  readlink,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,8 +49,26 @@ export async function snapshotDirectory(directory = ".") {
   return entries;
 }
 
+/**
+ * Makes the project in `directory` one that Calavera manages, with the state that `--managed --new`
+ * writes (ADR-0035, Decision 3). A test calls it when it proves something about a managed project,
+ * because apply leaves no record in any other. The state has no `profile`, which only an apply records.
+ *
+ * @param {string} [directory]
+ */
+export async function startManaged(directory = ".") {
+  await mkdir(join(directory, ".calavera"), { recursive: true });
+  await writeFile(
+    join(directory, ".calavera/state.json"),
+    `${JSON.stringify({ version: 1, managed: true }, null, 2)}\n`,
+    { flag: "wx" },
+  );
+}
+
 /** The plan a dry run writes for the apply that follows it (ADR-0024, Decision 1). */
-export const APPLY_PLAN_PATH = ".calavera/apply-plan.json";
+export const APPLY_PLAN_PATH = ".calavera/tmp/apply-plan.json";
+/** The file that keeps the plan's folder out of Git (ADR-0030, Decision 9). */
+export const TRANSIENT_IGNORE_PATH = ".calavera/tmp/.gitignore";
 
 /**
  * `value` as JSON with the keys of every object sorted and no whitespace, written here rather than
@@ -74,15 +101,28 @@ export function sha256Integrity(bytes) {
 /**
  * The plan a dry run of `recipe` writes (ADR-0024, Decision 1): the hash of the filled-in recipe,
  * the digest of the lock's bytes, or null without a lock, each unlocked artifact the dry run
- * would install, and the hash of each package copy it would write (ADR-0029, Decision 6).
+ * would install, the hash of each package copy it would write (ADR-0029, Decision 6), and, for a dry
+ * run with `--force`, each item it would replace (ADR-0031, Decision 5). Every command manages the
+ * project it applies to, so the plan removes nothing (ADR-0035, Decision 6).
  *
- * @param {{ recipe: unknown, lock?: string | Buffer | null, artifacts?: { id: string, version: string, tag: string, integrity: string }[], packageCopies?: { id: string, version: string, hash: string }[] }} plan
+ * @param {{ recipe: unknown, lock?: string | Buffer | null, artifacts?: { id: string, version: string, tag: string, integrity: string }[], packageCopies?: { id: string, version: string, hash: string }[], force?: boolean, overwrites?: { kind: string, path: string, script?: string, digest: string }[] }} plan
  */
-export function expectedApplyPlan({ recipe, lock = null, artifacts = [], packageCopies = [] }) {
+export function expectedApplyPlan({
+  recipe,
+  lock = null,
+  artifacts = [],
+  packageCopies = [],
+  force = false,
+  overwrites = [],
+}) {
   return {
-    schemaVersion: 2,
+    schemaVersion: 4,
     recipeHash: sha256Integrity(canonicalJSON(recipe)),
     lockHash: lock === null ? null : sha256Integrity(lock),
+    managed: true,
+    force,
+    overwrites,
+    removals: [],
     artifacts: artifacts.map(({ id, version, tag, integrity }) => ({
       id,
       version,
@@ -114,12 +154,13 @@ export async function payloadOnlyCopyHash(id) {
 }
 
 /**
- * ADR-0024, Decision 8: asserts that the only difference between `before` and `after`, two
- * snapshots of the project at `root` taken around a dry run, is the plan the dry run wrote at
- * `.calavera/apply-plan.json`, and that the plan holds `expected`. When the project had no
- * `.calavera/`, the folder the dry run created for the plan is allowed too, and the comparison
- * allows it only while it holds nothing but the plan. Every other path must be unchanged, so a
- * second write still fails.
+ * ADR-0024, Decision 8, and ADR-0030, Decision 9: asserts that the only difference between
+ * `before` and `after`, two snapshots of the project at `root` taken around a dry run, is the plan
+ * the dry run wrote at `.calavera/tmp/apply-plan.json` and the `.gitignore` of its folder, that the
+ * plan holds `expected`, and that the `.gitignore` holds the single line `*`. When the project had
+ * no `.calavera/` or `.calavera/tmp/`, the folders the dry run created are allowed too, and the
+ * comparison allows them only while they hold nothing but those two files. A `.gitignore` that was
+ * there before must be unchanged. Every other path must be unchanged, so a third write still fails.
  *
  * A snapshot is either what `snapshotDirectory(root)` returns, which keys each path as `root`
  * joined with the project path and records folders, or a Map of files only, keyed by their path
@@ -142,9 +183,19 @@ export async function assertOnlyApplyPlanWritten(
   const relativeKeys = before instanceof Map;
   const beforeEntries = before instanceof Map ? Object.fromEntries(before) : before;
   const afterEntries = after instanceof Map ? Object.fromEntries(after) : after;
-  const planKey = relativeKeys ? join(project, APPLY_PLAN_PATH) : join(root, APPLY_PLAN_PATH);
-  const folderKey = `${join(root, ".calavera")}/`;
-  const allowsFolder = !relativeKeys && !Object.hasOwn(beforeEntries, folderKey);
+  const key = (/** @type {string} */ path) =>
+    relativeKeys ? join(project, path) : join(root, path);
+  const planKey = key(APPLY_PLAN_PATH);
+  const ignoreKey = key(TRANSIENT_IGNORE_PATH);
+  const created = [
+    ...(relativeKeys
+      ? []
+      : [`${join(root, ".calavera")}/`, `${join(root, ".calavera/tmp")}/`].filter(
+          (folder) => !Object.hasOwn(beforeEntries, folder),
+        )),
+    ...(Object.hasOwn(beforeEntries, ignoreKey) ? [] : [ignoreKey]),
+    planKey,
+  ];
   assert.ok(Object.hasOwn(afterEntries, planKey), `the dry run wrote ${APPLY_PLAN_PATH}`);
   assert.ok(
     !Object.hasOwn(beforeEntries, planKey),
@@ -154,13 +205,11 @@ export async function assertOnlyApplyPlanWritten(
     afterEntries,
     {
       ...beforeEntries,
-      ...(allowsFolder ? { [folderKey]: afterEntries[folderKey] } : {}),
-      [planKey]: afterEntries[planKey],
+      ...Object.fromEntries(created.map((path) => [path, afterEntries[path]])),
     },
     "the dry run wrote something other than the plan",
   );
-  assert.deepEqual(
-    JSON.parse(await readFile(join(root, relativeKeys ? project : ".", APPLY_PLAN_PATH), "utf8")),
-    expected,
-  );
+  const directory = join(root, relativeKeys ? project : ".");
+  assert.equal(await readFile(join(directory, TRANSIENT_IGNORE_PATH), "utf8"), "*\n");
+  assert.deepEqual(JSON.parse(await readFile(join(directory, APPLY_PLAN_PATH), "utf8")), expected);
 }

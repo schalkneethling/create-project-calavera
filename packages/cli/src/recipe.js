@@ -1,5 +1,6 @@
 import { AI_TARGET_LABELS, aiArtifactCatalog, DEFAULT_AI_TARGET } from "./ai/catalog.js";
 import { assertSupportedTarget, normalizeAiItems } from "./ai/recipe-items.js";
+import { BOMBADIL_ID, normalizeBombadilOptions } from "./bombadil-options.js";
 import { integrationCatalog, integrationStatusLabels, platformSentence } from "./catalog.js";
 import { normalizeBaselineTarget } from "@schalkneethling/calavera-baseline-core";
 import {
@@ -71,6 +72,8 @@ export const projectLocalCommandNotes = Object.freeze({
     "Optional. Bootstrap Calavera guidance when you want an agent to inspect, compose, preview, and apply recipes with approval.",
   applyDryRun: "Preview the saved recipe before changing files or installing dependencies.",
   applyRecipe: "Apply the saved recipe after reviewing and approving the dry-run output.",
+  managedNew:
+    "Start a new project that Calavera manages, with the saved recipe. Run it in the folder that holds the recipe; it creates the project in a folder below.",
 });
 
 export const aiArtifactTypes = ["skill", "hook", "agent"];
@@ -104,13 +107,13 @@ export const webMcpToolNames = Object.freeze([...recipeCompositionToolNames, "do
 
 export const recipeToolDescriptions = Object.freeze({
   inspect_project:
-    "Inspect the current project for package-manager signals, existing tooling files, and likely Calavera adoption conflicts before composing or applying a recipe. Also reports whether the project is managed by Vite+ and which signal matched.",
+    "Inspect the current project for package-manager signals, existing tooling files, and likely Calavera adoption conflicts before composing or applying a recipe. Also reports whether the project is managed by Vite+ and which signal matched, and in managed whether Calavera manages the project, or null when it cannot tell, with managedBy when another folder of the workspace decides it.",
   artifact_status:
     "Report the agent artifacts the recipe selects and the artifact lock records, from the same core function as the artifacts status CLI command: each artifact's locked version and channel, whether its files are installed, managed, or locally edited, and, with checkUpdates, whether its channel has a newer release and the CLI command that applies it. Writes nothing into the project, so it never rolls back a pending artifact transaction: it then returns phase pending-transaction and no artifacts, with rollbackFiles, which lists the files the rollback would restore or remove, and remedy. Show rollbackFiles and remedy to the user, who must save any edits to those files before running artifacts status. Installing, updating, and migrating artifacts stay CLI commands.",
   list_profiles:
     "List Calavera profiles, package managers, and default integrations. Use this first when composing a recipe.",
   list_integrations:
-    "List available Calavera integration options. Pass a profile to see only integrations valid for that profile. Each integration has a status and notes, both read from the catalog. When the status is experimental, tell the user before they select it. Show the user every note: the notes say where the integration applies, whether it needs a project that Vite+ manages, the script it adds that quality does not run, and the platforms its tool runs on.",
+    "List available Calavera integration options. Pass a profile to see only integrations valid for that profile. Each integration has a status and notes, both read from the catalog. When the status is experimental, tell the user before they select it. Show the user every note: the notes say where the integration applies, whether it needs a project that Vite+ manages or, without Vite+, a recorded command that serves the app, the script it adds that quality does not run, and the platforms its tool runs on.",
   describe_integration:
     "Describe one Calavera integration, including its profile availability, dependency packages, and included parent integrations.",
   list_ai_artifacts:
@@ -130,9 +133,9 @@ export const recipeToolDescriptions = Object.freeze({
   explain_recipe:
     "Explain the integrations selected by a Calavera recipe, including profile defaults and automatically included parent integrations.",
   dry_run_apply:
-    "Preview applying a Calavera recipe in the current project. It installs no packages. When the recipe selects an artifact, it writes only .calavera/apply-plan.json, which records the artifact versions apply_recipe will install, and returns that file's path in result.planPath; otherwise it writes nothing. Show the preview to the user before apply_recipe. Reports whether the project is managed by Vite+ and, when it is, what Vite+ provides instead of Calavera. Lists in scriptChanges each package.json script apply would add, change, or rename, with the command it will run and, for a changed or renamed script, the command it replaces; show each command to the user. Lists in keptScripts each package.json script apply keeps as the user's own, because its value is not one Calavera wrote, with the user's value and Calavera's; show both to the user with the command that hands the script back, which the project-owned-package-script finding gives. Lists in wiringChanges each hook line and Claude Code hook group apply would write for a selected artifact, and in wiringWarnings why written hooks would not run yet, with the remedy; show both to the user. Lists in ignoreChanges each line apply would add to or remove from .gitignore and .htmlvalidateignore; show each to the user. Lists in packageCopies each artifact package copy under .calavera/packages/ that apply would write, restore, or rewrite, with the payload hash it would record in .calavera/artifacts.lock.json and the hash it replaces, and in uncheckedPackageFiles each file of a copy that Calavera keeps byte-exact because it cannot check what vp fmt prints for its type; show both to the user. Lists in stagingLeftovers each entry of .calavera/.staging/: an old copy of a locked package that apply would remove, or anything else, which apply keeps; show each to the user. Lists in temporaryFolderLeftovers each temporary folder the dry run could not remove, with the reason; show each to the user as a warning. Lists in integrationInputs each integration option Calavera filled in, such as github-repository-controls.defaultBranch, with where the value came from, and in inputWarnings input values that disagree, such as a protected branch that is not that default branch; show both to the user. Returns in result.recipe the recipe with every artifact input and integration input filled in; pass that recipe to apply_recipe after approval. When the current directory has no package.json of its own but a manifest above it was found, returns result.manifestDecision with the ancestor manifest and three choices, and plans nothing; show the choices to the user, never pick one, and pass the user's choice as manifestChoice to dry_run_apply and then apply_recipe.",
+    "Preview applying a Calavera recipe in the current project. It installs no packages. When the recipe selects an artifact, or apply would replace something with force or remove something, it writes only .calavera/tmp/apply-plan.json, which records the artifact versions apply_recipe will install and the items it will replace or remove, and .calavera/tmp/.gitignore, which keeps that folder out of Git, and returns the plan's path in result.planPath; otherwise it writes nothing, and deletes a plan an earlier dry run left, reported in result.removedPlanPath. A dry run without force that stops deletes a plan an earlier one with force wrote, and its error says so. Lists in changes, with type delete, each plan file an earlier release left in .calavera/, which apply removes. Show the preview to the user before apply_recipe. Reports in managed whether Calavera manages the project. When it does not, apply_recipe installs the tooling and then removes Calavera's own files, and removals lists each one that is in the project now; show each to the user. Reports whether the project is managed by Vite+ and, when it is, what Vite+ provides instead of Calavera. Lists in scriptChanges each package.json script apply would add, change, or rename, with the command it will run and, for a changed or renamed script, the command it replaces; show each command to the user. Lists in keptScripts each package.json script apply keeps as the user's own, because its value is not one Calavera wrote, with the user's value and Calavera's; show both to the user with the dry run that shows what replaces it, which the project-owned-package-script finding gives. With force: true, lists in overwrites each managed file, AI artifact, and script of the user's that apply_recipe would replace, with the user's version and Calavera's; show each to the user, and never pass force to apply_recipe before they agree to lose it. Lists in wiringChanges each hook line and Claude Code hook group apply would write for a selected artifact, with skippedLines for a hook line that the script already holds as the user's own, which apply leaves alone, and in wiringWarnings why written hooks would not run yet, with the remedy; show both to the user. Lists in ignoreChanges each line apply would add to or remove from .gitignore and .htmlvalidateignore, and in the skippedLines of an entry each line .gitignore already holds as the user's own, which apply does not add again, with negatedBy when a later line negates it, so Git does not ignore that path; show each to the user. Lists in packageCopies each artifact package copy under .calavera/packages/ that apply would write, restore, or rewrite, with the payload hash it would record in .calavera/artifacts.lock.json and the hash it replaces, and in uncheckedPackageFiles each file of a copy that Calavera keeps byte-exact because it cannot check what vp fmt prints for its type; show both to the user. Lists in stagingLeftovers each entry of .calavera/.staging/: an old copy of a locked package that apply would remove, or anything else, which apply keeps; show each to the user. Lists in temporaryFolderLeftovers each temporary folder the dry run could not remove, with the reason; show each to the user as a warning. Lists in integrationInputs each integration option Calavera filled in, such as github-repository-controls.defaultBranch, with where the value came from, and in inputWarnings input values that disagree, such as a protected branch that is not that default branch; show both to the user. Returns in result.recipe the recipe with every artifact input and integration input filled in; pass that recipe to apply_recipe after approval. When the current directory has no package.json of its own but a manifest above it was found, returns result.manifestDecision with the ancestor manifest and three choices, and plans nothing; show the choices to the user, never pick one, and pass the user's choice as manifestChoice to dry_run_apply and then apply_recipe.",
   apply_recipe:
-    "Apply an approved Calavera recipe in the current project. Call only after presenting dry_run_apply output and receiving explicit user approval. Pass the recipe dry_run_apply returned in result.recipe: apply_recipe refuses an artifact input or an integration input, such as github-repository-controls.defaultBranch, that the recipe does not record. It installs the artifact versions the last dry_run_apply recorded in .calavera/apply-plan.json, and deletes that file, reported in result.consumedPlanPath. It stops, asking for a new dry run, when the recipe or the artifact lock changed since that dry run, or when a package copy it would write under .calavera/packages/ differs from the one the dry run computed; then call dry_run_apply again and ask the user to approve the new result before you retry. Lists in temporaryFolderLeftovers each temporary folder Calavera could not remove after applying, with the reason; apply still finished, so show each to the user as a warning with its remedy.",
+    "Apply an approved Calavera recipe in the current project. Call only after presenting dry_run_apply output and receiving explicit user approval. Pass the recipe dry_run_apply returned in result.recipe: apply_recipe refuses an artifact input or an integration input, such as github-repository-controls.defaultBranch, that the recipe does not record. Pass force: true only when that dry run had it and the user agreed to lose each item in overwrites; it replaces only those items, and nothing without such a dry run. It installs the artifact versions the last dry_run_apply recorded in .calavera/tmp/apply-plan.json, and deletes that file, reported in result.consumedPlanPath. It stops, asking for a new dry run, when the recipe, force, an item to replace or remove, or the artifact lock changed since that dry run, or when a package copy it would write under .calavera/packages/ differs from the one the dry run computed; then call dry_run_apply again and ask the user to approve the new result before you retry. When managed is false, it removes Calavera's own files at its end, and removals says what happened to each; show the user each one that is kept or failed, with its reason. configWritten is null once the recipe is removed. Lists in temporaryFolderLeftovers each temporary folder Calavera could not remove after applying, with the reason; apply still finished, so show each to the user as a warning with its remedy.",
   download_recipe:
     "Download a Calavera recipe as calavera.config.json. Pass a recipe from compose_recipe, or omit recipe to download the current visible composer recipe.",
 });
@@ -158,7 +161,7 @@ export const recipeToolInputDescriptions = Object.freeze({
     'Values for the inputs the artifact declares, keyed by input name, such as { protectedBranch: "main" }. compose_recipe reports each declared input with its default; confirm the value with the user before dry_run_apply.',
   aiArtifacts: "Bundled AI skills, hooks, and agents to include in the recipe.",
   integrationOptions:
-    "Options keyed by selected integration ID. Stylelint Baseline requires available, which is widely, newly, or a Baseline year, and accepts severity, warning by default or error; HTML Validate accepts quality, which is false to leave lint:html out of the generated quality script in a project without static HTML files; GitHub repository controls require repository identity and accept governance policy overrides; defaultBranch has no fixed default: record the repository's default branch, or let the apply dry run fill it in from the repository and report where the value came from; Stryker accepts testRunner, vitest by default or node:test for a project that tests with node:test, and, with node:test, testFiles, the globs the project's test script passes to node --test.",
+    "Options keyed by selected integration ID. Stylelint Baseline requires available, which is widely, newly, or a Baseline year, and accepts severity, warning by default or error; HTML Validate accepts quality, which is false to leave lint:html out of the generated quality script in a project without static HTML files; GitHub repository controls require repository identity and accept governance policy overrides; defaultBranch has no fixed default: record the repository's default branch, or let the apply dry run fill it in from the repository and report where the value came from; Stryker accepts testRunner, vitest by default or node:test for a project that tests with node:test, and, with node:test, testFiles, the globs the project's test script passes to node --test; Bombadil accepts serve, the command that serves the app, as a list of the command and its arguments with {port} where the port goes, which a project that Vite+ does not manage needs, and with it build, the command that builds the app, in the same form, and path, the path to explore, / by default: propose the commands from the project's own scripts and confirm them with the user, because the script Bombadil adds runs them.",
   artifactStatusConfig:
     "The recipe file path, relative to the project, as `artifacts status --config` names it.",
   checkUpdates:
@@ -175,10 +178,8 @@ export const recipeToolInputDescriptions = Object.freeze({
   config: "Recipe file path to write before applying.",
   writeConfig: "Write the approved recipe to the config path before applying.",
   noInstall: "Skip package manager dependency installation.",
-  reownManagedFiles:
-    "Tracked Calavera-managed file paths with local edits that the user has approved replacing: apply_recipe replaces each file's current contents with Calavera's, so the edits are lost unless the user saved a copy first.",
-  reownPackageScripts:
-    "Generated package.json script names, such as knip, that the user has approved handing back to Calavera: apply_recipe replaces each script's current value, which Calavera keeps as the user's own, with Calavera's value, so the user's value is lost unless they saved a copy first. A name the recipe does not write stops the dry run and apply.",
+  force:
+    "Replace what apply otherwise stops on or keeps as the user's own: edited or unrecorded managed files and AI artifacts, and package.json scripts Calavera did not write. The user's version of each is lost unless they save a copy first. Pass it to dry_run_apply to get the whole list in overwrites, with both versions, and to apply_recipe only after the user has seen that list and agreed to lose each item on it. Never use it to keep an edit. inspect_project does not report AI artifacts, with or without it.",
   manifestChoice:
     "Only when the current directory has no package.json of its own but dry_run_apply returned manifestDecision: the choice the user made. create-here creates package.json here and applies with the ancestor's Vite+ verdict; apply-at-ancestor applies in the ancestor manifest's directory instead; abandon changes nothing. Never choose for the user. Omit it otherwise.",
   optionalDownloadRecipe:
@@ -322,23 +323,41 @@ export function projectLocalCommandSteps(packageManager = "npm") {
       command: commands.applyRecipe,
       description: projectLocalCommandNotes.applyRecipe,
     },
+    {
+      id: "managedNew",
+      label: "Create a new project that Calavera manages",
+      command: commands.managedNew,
+      description: projectLocalCommandNotes.managedNew,
+    },
   ];
 }
 
 /**
  * The sentences the catalog description, `explain_recipe`, and the Composer add for an
  * integration, read from its catalog metadata: where it applies, whether it needs a project
- * that Vite+ manages, the script it adds that `quality` does not run, and the platforms its tool
- * runs on (ADR-0027 Decision 5).
+ * that Vite+ manages, or a recorded serve command without one (ADR-0037 Decision 2), the script it
+ * adds that `quality` does not run, and the platforms its tool runs on (ADR-0027 Decision 5).
  *
- * @param {{ appliesAt?: string, requiresVitePlus?: boolean, standaloneScript?: string, platforms?: string[] }} integration
+ * @param {{ id: string, appliesAt?: string, requiresVitePlus?: boolean, requiresVitePlusOrServeCommand?: boolean, standaloneScript?: string, existingCodeScript?: string, platforms?: string[] }} integration
  * @returns {string[]}
  */
-function integrationNotes({ appliesAt, requiresVitePlus, standaloneScript, platforms }) {
+function integrationNotes({
+  id,
+  appliesAt,
+  requiresVitePlus,
+  requiresVitePlusOrServeCommand,
+  standaloneScript,
+  existingCodeScript,
+  platforms,
+}) {
   return [
     appliesAt === "repository-root" && "Applies at the repository root.",
     requiresVitePlus && "Needs a project that Vite+ manages.",
+    requiresVitePlusOrServeCommand &&
+      `Needs a project that Vite+ manages, or the command that serves the app, recorded in integrationOptions.${id}.serve.`,
     standaloneScript && `Adds a ${standaloneScript} script, which quality does not run.`,
+    existingCodeScript &&
+      `Adds a ${existingCodeScript} script, which also checks existing files, so it, and quality with it, may fail until their findings are addressed.`,
     platforms?.length && `Its tool runs only on ${platformSentence(platforms)}.`,
     appliesAt === "package" &&
       "Applies in a single-package project or a workspace member, not at a workspace root.",
@@ -352,33 +371,46 @@ function integrationNoteSuffix(integration) {
     .join("");
 }
 
+/**
+ * A catalog entry with the texts that describe it to a person or an agent. The Composer also calls
+ * it for an entry as an earlier CLI release had it.
+ *
+ * @param {(typeof integrationCatalog)[number]} integration
+ */
+export function describedIntegration(integration) {
+  return {
+    ...integration,
+    statusLabel: integrationStatusLabels[integration.status],
+    profiles: integrationProfiles(integration.id),
+    notes: integrationNotes(integration),
+    description: `${integration.summary} ${integration.label}. Category: ${integration.group}. Status: ${integration.status}.${integrationNoteSuffix(integration)}`,
+  };
+}
+
 export function listIntegrationOptions(profile) {
   return integrationCatalog
-    .map((integration) => ({
-      ...integration,
-      statusLabel: integrationStatusLabels[integration.status],
-      profiles: integrationProfiles(integration.id),
-      notes: integrationNotes(integration),
-      description: `${integration.summary} ${integration.label}. Category: ${integration.group}. Status: ${integration.status}.${integrationNoteSuffix(integration)}`,
-    }))
+    .map(describedIntegration)
     .filter((integration) => !profile || integration.profiles.includes(profile));
 }
 
 /**
  * The sentences the catalog description, `list_ai_artifacts`, and the Composer add for an AI
  * artifact, read from its catalog metadata: for the base Calavera skill, when the CLI's agent
- * bootstrap installs it (ADR-0026). Built the way `integrationNotes` is.
+ * bootstrap installs it (ADR-0026), and each integration an artifact requires (ADR-0036). Built the way `integrationNotes` is.
  *
- * @param {{ bootstrapRule?: { minimumCliVersion: string } }} artifact
+ * @param {{ bootstrapRule?: { minimumCliVersion: string }, requiresIntegrations?: readonly string[] }} artifact
  * @returns {string[]}
  */
-function aiArtifactNotes({ bootstrapRule }) {
-  return bootstrapRule
-    ? [
-        "With --config, --new and --init install this skill only when the recipe selects it.",
-        "Without --config, the agent bootstrap installs it.",
-      ]
-    : [];
+function aiArtifactNotes({ bootstrapRule, requiresIntegrations = [] }) {
+  return [
+    ...(bootstrapRule
+      ? [
+          "With --config, --new and --init install this skill only when the recipe selects it.",
+          "Without --config, the agent bootstrap installs it.",
+        ]
+      : []),
+    ...requiresIntegrations.map((id) => `Needs the ${id} integration in the same recipe.`),
+  ];
 }
 
 export function listAiArtifactOptions() {
@@ -395,8 +427,9 @@ export function listAiArtifactOptions() {
       packageName,
       compatibility,
       bootstrapRule,
+      requiresIntegrations,
     }) => {
-      const notes = aiArtifactNotes({ bootstrapRule });
+      const notes = aiArtifactNotes({ bootstrapRule, requiresIntegrations });
       return {
         id,
         type,
@@ -409,6 +442,7 @@ export function listAiArtifactOptions() {
         packageName,
         compatibility,
         ...(bootstrapRule ? { bootstrapRule } : {}),
+        ...(requiresIntegrations ? { requiresIntegrations } : {}),
         notes,
         description: `${label}. Type: ${type}. Package: ${packageName}, resolved only during explicit artifact installation and explicit artifact updates. Calavera compatibility: ${compatibility.calavera}. Legacy source: ${src}.${notes.map((note) => ` ${note}`).join("")}`,
       };
@@ -563,12 +597,17 @@ export function validateRecipeCompositionInput({
   }
 
   const normalizedOptions = normalizeIntegrationOptions(integrationOptions, integrationIds);
+  const normalizedAiArtifacts = aiArtifacts ? normalizeAiArtifactInputs(aiArtifacts) : undefined;
+  assertRequiredIntegrations(
+    integrationIds,
+    (normalizedAiArtifacts ?? []).map(({ id }) => id),
+  );
 
   return {
     profile,
     packageManager,
     tools: integrationIds,
-    aiArtifacts: aiArtifacts ? normalizeAiArtifactInputs(aiArtifacts) : undefined,
+    aiArtifacts: normalizedAiArtifacts,
     integrationOptions: normalizedOptions,
   };
 }
@@ -625,6 +664,7 @@ export function normalizeIntegrationOptions(integrationOptions, integrationIds) 
     "html-validate",
     GITHUB_REPOSITORY_CONTROLS_ID,
     STRYKER_ID,
+    BOMBADIL_ID,
   ];
   const unknownIds = Object.keys(integrationOptions).filter((id) => !supportedIds.includes(id));
 
@@ -718,7 +758,49 @@ export function normalizeIntegrationOptions(integrationOptions, integrationIds) 
     }
   }
 
+  if (Object.hasOwn(integrationOptions, BOMBADIL_ID)) {
+    if (!resolvedIds.has(BOMBADIL_ID)) {
+      throw new Error(`integrationOptions.${BOMBADIL_ID} requires the ${BOMBADIL_ID} integration.`);
+    }
+    normalized[BOMBADIL_ID] = normalizeBombadilOptions(integrationOptions[BOMBADIL_ID]);
+  }
+
   return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
+/**
+ * The integrations that the selected artifacts require and `integrationIds` does not select, read
+ * from the artifact catalog. An integration that another one includes counts as selected.
+ *
+ * @param {readonly string[]} integrationIds
+ * @param {readonly string[]} artifactIds Catalog artifact IDs.
+ * @returns {{ artifactId: string, integrationId: string }[]}
+ */
+export function missingRequiredIntegrations(integrationIds, artifactIds) {
+  const selected = new Set(
+    resolveRecipeIntegrations({ integrations: integrationIds }).map(({ id }) => id),
+  );
+
+  return artifactIds.flatMap((artifactId) =>
+    (aiArtifactCatalog.find(({ id }) => id === artifactId)?.requiresIntegrations ?? [])
+      .filter((integrationId) => !selected.has(integrationId))
+      .map((integrationId) => ({ artifactId, integrationId })),
+  );
+}
+
+/**
+ * @param {readonly string[]} integrationIds
+ * @param {readonly string[]} artifactIds
+ */
+function assertRequiredIntegrations(integrationIds, artifactIds) {
+  const problems = missingRequiredIntegrations(integrationIds, artifactIds).map(
+    ({ artifactId, integrationId }) =>
+      `${artifactId} needs the ${integrationId} integration, which is not selected. Add ${integrationId} to the integrations, or remove ${artifactId}.`,
+  );
+
+  if (problems.length > 0) {
+    throw new Error(problems.join(" "));
+  }
 }
 
 export function explainRecipeIntegrations(recipe) {
@@ -758,7 +840,13 @@ export function explainRecipeIntegrations(recipe) {
   }));
 }
 
-export function validateRecipe(recipe) {
+/**
+ * @param {any} recipe Unchecked input, which this function is what checks.
+ * @param {{ artifactsOnly?: boolean }} [scope] With `artifactsOnly`, as `artifacts install` and
+ *   `artifacts update` check a recipe, an integration that an artifact requires may be missing,
+ *   because those commands install no integrations and report it instead (ADR-0036, Decision 6).
+ */
+export function validateRecipe(recipe, { artifactsOnly = false } = {}) {
   if (recipe === null || typeof recipe !== "object" || Array.isArray(recipe)) {
     throw new TypeError("Recipe must be an object.");
   }
@@ -814,7 +902,9 @@ export function validateRecipe(recipe) {
 
   if (Object.hasOwn(recipe, "ai")) {
     assertObjectArray("ai", recipe.ai);
-    normalizeAiItems(recipe.ai);
+    const artifactIds = normalizeAiItems(recipe.ai).map(({ catalogId }) => catalogId);
+    // Last, so that an unknown integration or AI item is reported as itself.
+    if (!artifactsOnly) assertRequiredIntegrations(recipe.integrations, artifactIds);
   }
 
   return recipe;

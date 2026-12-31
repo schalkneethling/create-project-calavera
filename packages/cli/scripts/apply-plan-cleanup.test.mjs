@@ -1,10 +1,9 @@
-// ADR-0024, Decisions 4 and 5 (#613): every path that can leave `.calavera/apply-plan.json` behind
-// removes it. `clean` deletes the plan and leftover temporary plan files whatever the plan holds and
-// whether or not `.calavera/state.json` exists, reports it in `removedPlanPath`, not in `changes`,
-// and removes `.calavera/` when that leaves it empty. `eject` removes them as footprint items. The
-// `artifact-cache` block in `.gitignore` lists the plan and the pattern of its temporary files, so
-// neither shows in `git status` while the block is in place, and an apply whose recipe drops its
-// artifacts removes the block and the plan together.
+// ADR-0024, Decisions 4 and 5 (#613), and ADR-0030, Decision 9 (#1599): every path that can leave
+// `.calavera/tmp/apply-plan.json` behind removes it. `clean` deletes the plan and leftover temporary
+// plan files whatever the plan holds and whether or not `.calavera/state.json` exists, reports it in
+// `removedPlanPath`, not in `changes`, and removes `.calavera/tmp/`, and `.calavera/`, when that
+// leaves them empty. `eject` removes them as footprint items. The folder's own `.gitignore` keeps the
+// plan and its temporary files out of `git status`, so the `artifact-cache` block lists neither.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import {
@@ -27,13 +26,13 @@ import { fileURLToPath } from "node:url";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { APPLY_PLAN_PATH, snapshotDirectory } from "./project-snapshot.mjs";
+import { APPLY_PLAN_PATH, snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 
 const execFileAsync = promisify(execFile);
 const binPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const GOAL = "skill-project-goal";
-const LEFTOVER = ".calavera/apply-plan.json.4242-deadbeef.tmp";
-const REMOVED_LINE = "Removed .calavera/apply-plan.json, the plan an earlier dry run wrote.";
+const LEFTOVER = ".calavera/tmp/apply-plan.json.4242-deadbeef.tmp";
+const REMOVED_LINE = "Removed .calavera/tmp/apply-plan.json, the plan an earlier dry run wrote.";
 
 /** @param {string[]} ids */
 function recipeWith(ids) {
@@ -115,9 +114,10 @@ test("clean without state or plan keeps its message", async () => {
 
 test("clean --dry-run lists the plan it would remove and writes nothing, and clean then removes it, keeping .calavera and other files there", async () => {
   await inProject([GOAL], async (project) => {
+    await startManaged();
     await callMcpTool("apply_recipe", { recipe: recipeWith([GOAL]), noInstall: true }, registry());
     await writePlan();
-    await writeFile(".calavera/apply-plan.json.keep", "kept\n");
+    await writeFile(".calavera/tmp/apply-plan.json.keep", "kept\n");
     const before = await snapshotDirectory();
 
     const preview = await cli(["clean", "--dry-run"]);
@@ -125,7 +125,7 @@ test("clean --dry-run lists the plan it would remove and writes nothing, and cle
 
     assert.match(
       preview.stdout,
-      /Would remove \.calavera\/apply-plan\.json, the plan an earlier dry run wrote\./,
+      /Would remove \.calavera\/tmp\/apply-plan\.json, the plan an earlier dry run wrote\./,
     );
     assert.equal(previewJson.removedPlanPath, join(project, APPLY_PLAN_PATH));
     assert.equal(
@@ -140,10 +140,10 @@ test("clean --dry-run lists the plan it would remove and writes nothing, and cle
 
     assert.match(
       applied.stdout,
-      /Removed \.calavera\/apply-plan\.json, the plan an earlier dry run wrote\./,
+      /Removed \.calavera\/tmp\/apply-plan\.json, the plan an earlier dry run wrote\./,
     );
     assert.equal(await exists(APPLY_PLAN_PATH), false);
-    assert.equal(await readFile(".calavera/apply-plan.json.keep", "utf8"), "kept\n");
+    assert.equal(await readFile(".calavera/tmp/apply-plan.json.keep", "utf8"), "kept\n");
     assert.equal(await exists(".calavera/state.json"), true);
   });
 });
@@ -154,9 +154,9 @@ test("clean and eject remove a symbolic link at the plan's path, and leave its t
     ["eject", "--yes"],
   ]) {
     await inProject([GOAL], async () => {
-      await mkdir(".calavera");
+      await mkdir(".calavera/tmp", { recursive: true });
       await writeFile("target.json", "the link's target\n");
-      await symlink("../target.json", APPLY_PLAN_PATH);
+      await symlink("../../target.json", APPLY_PLAN_PATH);
 
       await cli(command);
 
@@ -168,44 +168,22 @@ test("clean and eject remove a symbolic link at the plan's path, and leave its t
 
 test("eject --yes removes the plan and leftover temporary plan files", async () => {
   await inProject([GOAL], async () => {
+    await startManaged();
     await callMcpTool("apply_recipe", { recipe: recipeWith([GOAL]), noInstall: true }, registry());
     await writePlan();
     await writeFile(LEFTOVER, "{");
 
     await cli(["eject", "--yes"]);
 
-    // --yes leaves the package folder and the recipe for an interactive approval, so .calavera
-    // stays, but the plan and the leftover are footprint items it removes without one.
+    // The plan and the leftover are footprint items.
     assert.equal(await exists(APPLY_PLAN_PATH), false, "eject removes the plan");
     assert.equal(await exists(LEFTOVER), false, "eject removes a leftover temporary plan file");
   });
 });
 
-test("apply writes the plan and its temporary files into the artifact-cache block, so git status shows neither", async () => {
+test("apply updates an unedited artifact-cache block from an earlier release", async () => {
   await inProject([GOAL], async () => {
-    const recipe = recipeWith([GOAL]);
-    await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry());
-
-    // The block also holds the cache and the transaction lock's lines (#611); the plan's two lines
-    // close it.
-    assert.match(
-      await readFile(".gitignore", "utf8"),
-      /\n\.calavera\/apply-plan\.json\n\.calavera\/apply-plan\.json\.\*\.tmp\n# calavera:artifact-cache:end\n/,
-    );
-    await writePlan();
-    await writeFile(LEFTOVER, "{");
-
-    const { stdout } = await execFileAsync("git", [
-      "status",
-      "--porcelain",
-      "--untracked-files=all",
-    ]);
-    assert.doesNotMatch(stdout, /apply-plan/);
-  });
-});
-
-test("apply updates an unedited artifact-cache block from an earlier release to list the plan", async () => {
-  await inProject([GOAL], async () => {
+    await startManaged();
     const recipe = recipeWith([GOAL]);
     await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry());
     // As an earlier release wrote and recorded the block.
@@ -229,12 +207,16 @@ test("apply updates an unedited artifact-cache block from an earlier release to 
     );
     await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry());
 
-    assert.match(await readFile(".gitignore", "utf8"), /\.calavera\/apply-plan\.json\.\*\.tmp\n/);
+    assert.match(
+      await readFile(".gitignore", "utf8"),
+      /\.calavera\/artifact-transaction\.lock\.\*\.takeover\n/,
+    );
   });
 });
 
 test("an apply whose recipe drops its artifacts after the cache is gone removes the block and the plan together, so git status lists neither", async () => {
   await inProject([GOAL], async (project) => {
+    await startManaged();
     await callMcpTool("apply_recipe", { recipe: recipeWith([GOAL]), noInstall: true }, registry());
     await writePlan();
     await rm(".calavera/cache", { recursive: true, force: true });
@@ -278,7 +260,7 @@ test("clean --dry-run and clean leave a folder at the plan's path, and say nothi
 
 test("clean removes leftover temporary plan files without a plan, and the .calavera they leave empty", async () => {
   await inProject([GOAL], async () => {
-    await mkdir(".calavera");
+    await mkdir(".calavera/tmp", { recursive: true });
     await writeFile(LEFTOVER, "{");
     await cli(["clean", "--yes"]);
     assert.equal(await exists(".calavera"), false);
@@ -288,7 +270,7 @@ test("clean removes leftover temporary plan files without a plan, and the .calav
 test("clean reports a plan it cannot remove as a leftover and still finishes", async () => {
   await inProject([GOAL], async (project) => {
     await writePlan();
-    await chmod(".calavera", 0o555);
+    await chmod(".calavera/tmp", 0o555);
     try {
       const { stdout } = await cli(["clean", "--yes", "--json"]);
       const result = JSON.parse(stdout);
@@ -303,7 +285,7 @@ test("clean reports a plan it cannot remove as a leftover and still finishes", a
         /Not removed .*apply-plan\.json: Calavera could not remove the plan/,
       );
     } finally {
-      await chmod(".calavera", 0o755);
+      await chmod(".calavera/tmp", 0o755);
     }
   });
 });
@@ -362,8 +344,8 @@ test("eject --dry-run lists the plan, and eject keeps .calavera and lists a file
     await writeFile(".calavera/notes.txt", "mine\n");
 
     const preview = await cli(["eject", "--dry-run"]);
-    assert.match(preview.stdout, /\.calavera\/apply-plan\.json/);
-    assert.match(preview.stdout, /\.calavera\/apply-plan\.json\.4242-deadbeef\.tmp/);
+    assert.match(preview.stdout, /\.calavera\/tmp\/apply-plan\.json/);
+    assert.match(preview.stdout, /\.calavera\/tmp\/apply-plan\.json\.4242-deadbeef\.tmp/);
 
     const ejected = await cli(["eject", "--yes"]);
     assert.equal(await exists(APPLY_PLAN_PATH), false);
@@ -372,7 +354,7 @@ test("eject --dry-run lists the plan, and eject keeps .calavera and lists a file
   });
 });
 
-test("eject --yes leaves a folder at the plan's path for an interactive approval", async () => {
+test("eject --yes leaves a folder at the plan's path", async () => {
   await inProject([GOAL], async () => {
     await mkdir(APPLY_PLAN_PATH, { recursive: true });
     await writeFile(join(APPLY_PLAN_PATH, "inside.txt"), "mine\n");
@@ -381,21 +363,26 @@ test("eject --yes leaves a folder at the plan's path for an interactive approval
   });
 });
 
-// Merge-gate review of PR #1457: the artifact-cache block hides the plan's path, so it stays while
-// eject --yes leaves something there, as it stays for a linked cache (ADR-0017, Amendment 2).
-test("eject --yes keeps the artifact-cache block while it leaves a folder at the plan's path", async () => {
+// Merge-gate review of PR #1457: what eject --yes leaves at the plan's path stays out of Git, which
+// the folder's own .gitignore now does (ADR-0030, Decision 9).
+test("eject --yes keeps the folder's .gitignore while it leaves a folder at the plan's path", async () => {
   await inProject([GOAL], async () => {
+    await startManaged();
     await callMcpTool("apply_recipe", { recipe: recipeWith([GOAL]), noInstall: true }, registry());
-    assert.match(await readFile(".gitignore", "utf8"), /\.calavera\/apply-plan\.json\n/);
+    await writePlan();
+    await rm(APPLY_PLAN_PATH);
     await mkdir(APPLY_PLAN_PATH);
     await writeFile(join(APPLY_PLAN_PATH, "inside.txt"), "mine\n");
 
     await cli(["eject", "--yes"]);
 
     assert.equal(await readFile(join(APPLY_PLAN_PATH, "inside.txt"), "utf8"), "mine\n");
-    assert.match(
-      await readFile(".gitignore", "utf8"),
-      /# calavera:artifact-cache:start\n[^]*\.calavera\/apply-plan\.json\n[^]*# calavera:artifact-cache:end\n/,
-    );
+    assert.equal(await readFile(".calavera/tmp/.gitignore", "utf8"), "*\n");
+    const { stdout } = await execFileAsync("git", [
+      "status",
+      "--porcelain",
+      "--untracked-files=all",
+    ]);
+    assert.doesNotMatch(stdout, /apply-plan/);
   });
 });

@@ -8,6 +8,7 @@ import { integrationCatalog } from "../src/catalog.js";
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe, resolveRecipeIntegrations } from "../src/recipe.js";
 import { resolveStrykerTestRunner } from "../src/stryker-options.js";
+import { startManaged } from "./project-snapshot.mjs";
 import { copyReleaseFixture } from "./vite-plus-fixtures.mjs";
 
 const stryker = integrationCatalog.find(({ id }) => id === "stryker");
@@ -248,6 +249,7 @@ test("a recipe that records testRunner vitest is not asked, because normalizatio
 
 test("a project that already has stryker applied is not asked, and keeps the runner the recipe selects", async () => {
   await using fixture = await copyReleaseFixture("library");
+  await startManaged(fixture.root);
   const recipe = buildRecipe("minimal", ["stryker"], "pnpm");
   await inProject(fixture.root, false, () =>
     applyRecipeObject(structuredClone(recipe), { noInstall: true, assumeYes: true }, {}),

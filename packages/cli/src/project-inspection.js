@@ -1,6 +1,11 @@
 import { REPOSITORY_CONTROLS_SCRIPT_PATH } from "./github-repository-controls-options.js";
 import { HTML_VALIDATE_IGNORE_PATH } from "./ignore-lines.js";
 import { CONFIG_FILE } from "./project-local-commands.js";
+import {
+  LINT_TYPES_WRAPPER_PATH,
+  STATIC_RULE_PATHS,
+  TYPESCRIPT_TYPES_RULES_ID,
+} from "./typescript-types-options.js";
 
 // html-validate exits 1 when no file matches, so lint:html runs it through
 // this managed wrapper, which passes when there is nothing to check (#644).
@@ -53,6 +58,10 @@ export const managedFileDeclarations = Object.freeze([
     ),
   },
   { integration: "bombadil", files: [{ path: EXPLORE_UI_RUNNER_PATH }] },
+  {
+    integration: TYPESCRIPT_TYPES_RULES_ID,
+    files: [...STATIC_RULE_PATHS, LINT_TYPES_WRAPPER_PATH].map((path) => ({ path })),
+  },
   {
     integration: "github-repository-controls",
     files: [

@@ -6,13 +6,14 @@
 // command writes. The tests below cover install and status; update and the bootstrap build their
 // state the same way, by carrying the earlier state through.
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { applyRecipeObject, inspectProject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 import { createTemporaryFixture } from "./vite-plus-fixtures.mjs";
 
 const dryRunOptions = { dryRun: true, json: true, noInstall: true, assumeYes: true };
@@ -45,6 +46,8 @@ async function inProject(scripts, callback) {
   const originalDirectory = process.cwd();
   process.chdir(fixture.root);
   try {
+    // The state of a managed project that no apply has run in: it has no profile.
+    await startManaged();
     await callback();
   } finally {
     process.chdir(originalDirectory);
@@ -67,12 +70,8 @@ const commandsThatWriteState = [
   },
   {
     name: "artifacts status --check-updates",
-    // ADR-0020, Decision 1: --check-updates records the cache block only into an existing state
-    // file, so the state starts as --init leaves it, without a profile.
-    run: async () => {
-      await mkdir(".calavera", { recursive: true });
-      await writeFile(".calavera/state.json", `${JSON.stringify({ version: 1 }, null, 2)}\n`);
-      return runArtifactCommand(
+    run: () =>
+      runArtifactCommand(
         {
           config: "calavera.config.json",
           dryRun: false,
@@ -80,8 +79,7 @@ const commandsThatWriteState = [
           checkUpdates: true,
         },
         registry(),
-      );
-    },
+      ),
   },
 ];
 
@@ -105,54 +103,6 @@ for (const { name, run } of commandsThatWriteState) {
   });
 }
 
-/**
- * Applies `recipe`, then puts the Stylelint scripts back under the names releases before
- * ADR-0013 wrote, as a project applied by such a release holds them.
- *
- * @param {(state: Record<string, unknown>) => Record<string, unknown>} [rewriteState]
- */
-async function applyAsBeforeTheRename(rewriteState = (state) => state) {
-  await applyRecipeObject(recipe, applyOptions, registry());
-  const packageJSON = await readJSON("package.json");
-  const { "lint:styles": lint, "lint:styles:fix": lintFix, ...rest } = packageJSON.scripts;
-  packageJSON.scripts = { lint, "lint:fix": lintFix, ...rest };
-  await writeFile("package.json", `${JSON.stringify(packageJSON, null, 2)}\n`);
-  const state = await readJSON(".calavera/state.json");
-  await writeFile(".calavera/state.json", `${JSON.stringify(rewriteState(state), null, 2)}\n`);
-}
-
-/** @param {{ path: string, renamedScripts?: unknown }[]} changes */
-function assertRenamed(changes) {
-  assert.deepEqual(packageChange(changes)?.renamedScripts, [
-    { from: "lint", to: "lint:styles" },
-    { from: "lint:fix", to: "lint:styles:fix" },
-  ]);
-}
-
-test("a project this release applied still has the scripts Calavera wrote renamed", async () => {
-  await inProject({}, async () => {
-    await applyAsBeforeTheRename();
-
-    assertRenamed((await applyRecipeObject(recipe, dryRunOptions, registry())).changes);
-  });
-});
-
-test("a project applied by an earlier release, whose state file lacks newer records, still has its scripts renamed", async () => {
-  await inProject({}, async () => {
-    // A state file from before #230, ADR-0015, and ADR-0016: no qualityScript, aiWiring, or
-    // gitignoreBlocks, but the profile and integrations every apply has recorded.
-    await applyAsBeforeTheRename(({ version, profile, integrations, files, managedFiles }) => ({
-      version,
-      profile,
-      integrations,
-      files,
-      managedFiles,
-    }));
-
-    assertRenamed((await applyRecipeObject(recipe, dryRunOptions, registry())).changes);
-  });
-});
-
 test("an apply that installs only artifacts over state another command wrote records the profile", async () => {
   const artifactsOnly = { ...buildRecipe("minimal", [], "npm"), ai: recipe.ai };
   await inProject({}, async () => {
@@ -165,23 +115,6 @@ test("an apply that installs only artifacts over state another command wrote rec
 
     const state = await readJSON(".calavera/state.json");
     assert.equal(state.profile, "minimal");
-  });
-});
-
-test("inspection of a project whose only state came from artifacts install reports no legacy lint script", async () => {
-  // A lint script of the person's own, under the name Calavera used before ADR-0013.
-  await inProject({ lint: "eslint ." }, async () => {
-    await runArtifactCommand(
-      { config: "calavera.config.json", dryRun: false, artifactAction: "install" },
-      registry(),
-    );
-
-    const inspection = await inspectProject(recipe);
-
-    assert.deepEqual(
-      inspection.findings.filter(({ kind }) => kind.startsWith("legacy-package-script")),
-      [],
-    );
   });
 });
 

@@ -2,8 +2,11 @@
 
 Calavera installs AI artifacts into a canonical project layout under
 `.agents/`. Vendor tools may need extra configuration before they consume those
-files. Keep that adapter step separate from Calavera's managed output so
-`apply`, `doctor`, `update`, and `clean` can keep tracking the files they own.
+files. Keep that adapter step separate from the files Calavera writes. In a
+project that Calavera manages, `apply`, `doctor`, `update`, and `clean` can then
+keep tracking the files they own. In a project that it does not manage, which is
+the default, the files under `.agents/` are yours once `apply` is done, and
+Calavera tracks none of them (ADR-0035).
 
 ## Canonical Layout
 
@@ -29,10 +32,13 @@ A skill whose manifest declares wiring is the one exception (ADR-0015). For
 `.claude/settings.json` and a marked block to `.vite-hooks/pre-commit`,
 `.vite-hooks/prepare-commit-msg`, and `.vite-hooks/pre-push`. The dry run shows each
 group and each line first. Apply keeps every other key, group, and line, replaces only
-what it recorded writing, and stops with a conflict when you have edited its part. It
-never writes `.claude/settings.local.json`.
+what it recorded writing, and stops with a conflict when you have edited its part. When a
+hook script already holds the guard's line outside a Calavera block, apply adds no block
+there, and the line stays yours. It never writes `.claude/settings.local.json`. In a
+project that Calavera does not manage, apply removes the marker lines at its end,
+and the hook lines and hook groups stay.
 
-When the recipe no longer selects the skill, apply removes the blocks and groups it
+In a managed project, when the recipe no longer selects the skill, apply removes the blocks and groups it
 recorded, and the dry run lists each removal first. An edited block or group is a
 conflict that names the file, and apply writes nothing until you remove or restore
 it. `doctor` reports a recorded block or group that is missing or edited, and a
@@ -129,12 +135,13 @@ runtime.
 
 ## Ownership Rules
 
-Calavera-managed files remain under `.agents/`, except for Codex-adapted agent
-TOML files under `.codex/agents/`. Managed paths are tracked in
-`.calavera/state.json`. Manual copies, symlinks, merged settings files, and
+Calavera writes AI artifacts under `.agents/`, except for Codex-adapted agent
+TOML files under `.codex/agents/`. In a project that Calavera manages, the paths
+are tracked in `.calavera/state.json`. In any other project, no record is left
+after `apply`, and every file is user-owned. Manual copies, symlinks, merged settings files, and
 other vendor runtime directories are user-owned unless a future adapter
 explicitly adds managed support for them.
 
-When in doubt, re-run `create-project-calavera apply --dry-run` or
+When in doubt in a managed project, re-run `create-project-calavera apply --dry-run` or
 `create-project-calavera doctor` to inspect Calavera-owned state before changing
 the vendor-specific wiring.

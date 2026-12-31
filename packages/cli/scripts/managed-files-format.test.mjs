@@ -17,6 +17,7 @@ import {
 } from "../src/utils/editorconfig.js";
 import { formatGeneratedText } from "../src/utils/generated-text.js";
 import { loadProjectFormatter } from "../src/utils/project-formatter.js";
+import { startManaged } from "./project-snapshot.mjs";
 import {
   copyReleaseFixture,
   createTemporaryFixture,
@@ -115,6 +116,7 @@ test("Given a new Vite+ project, when Calavera applies a recipe and sets up agen
     ".mcp.json",
     ".stylelintrc.json",
     "AGENTS.md",
+    "CALAVERA.md",
     "calavera.config.json",
     "docs/repository-controls.md",
   ]) {
@@ -129,9 +131,7 @@ test("Given guidance appended to an existing AGENTS.md in a Vite+ project, then 
   await using project = await copyReleaseFixture("library");
   await writeFile(join(project.root, "AGENTS.md"), "# Project guidance\n\nKeep it small.\n");
 
-  await inDirectory(project.root, () =>
-    agentBootstrap({ ...bootstrapOptions, agentsMd: "append" }),
-  );
+  await inDirectory(project.root, () => agentBootstrap(bootstrapOptions));
 
   assert.match(await readFile(join(project.root, "AGENTS.md"), "utf8"), /^# Project guidance\n/);
   const check = vpFmt(project.root, ["--check", "AGENTS.md"]);
@@ -140,6 +140,7 @@ test("Given guidance appended to an existing AGENTS.md in a Vite+ project, then 
 
 test("Given a Vite+ project, when vp fmt formats it after apply, then nothing changes and a re-apply reports no drift", async () => {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   // A skill is reported as its directory; its files are compared through the check above.
   const written = [];
   for (const path of await applyAndBootstrap(project.root)) {
@@ -172,10 +173,14 @@ test("Given a Vite+ project, when vp fmt formats it after apply, then nothing ch
     );
 
     const bootstrap = await agentBootstrap({ ...bootstrapOptions, dryRun: true });
-    for (const path of ["AGENTS.md", ".mcp.json"]) {
+    for (const [path, reason] of [
+      ["AGENTS.md", "Calavera guidance section already up to date."],
+      ["CALAVERA.md", "Already up to date."],
+      [".mcp.json", "Already up to date."],
+    ]) {
       assert.deepEqual(
         bootstrap.changes.find((change) => change.path === path),
-        { type: "skip", path, reason: "Already up to date." },
+        { type: "skip", path, reason },
         path,
       );
     }
@@ -194,8 +199,9 @@ test("Given a project Vite+ does not manage, when Calavera applies, then it writ
   assert.match(htmlValidate, /"extends": \[\n/);
 });
 
-test("Given a repository-controls doc that vp fmt reshaped under an earlier release, when apply runs, then it stops, and --reown-managed-files replaces the doc", async () => {
+test("Given a repository-controls doc that vp fmt reshaped under an earlier release, when apply runs, then it stops, and --force replaces the doc", async () => {
   await using project = await copyReleaseFixture("library");
+  await startManaged(project.root);
   await applyAndBootstrap(project.root);
   const docs = join(project.root, "docs/repository-controls.md");
   // What Oxfmt made of the old template: the closing paragraph indented into the last list item.
@@ -212,7 +218,7 @@ test("Given a repository-controls doc that vp fmt reshaped under an earlier rele
     );
     await applyRecipeObject(recipe, {
       ...applyOptions,
-      reownManagedFiles: ["docs/repository-controls.md"],
+      force: true,
     });
   });
 

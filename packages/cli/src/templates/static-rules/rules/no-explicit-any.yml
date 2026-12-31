@@ -1,0 +1,8 @@
+id: no-explicit-any
+language: TypeScript
+severity: error
+message: "`any` switches type checking off for this value and everything it touches."
+note: "Use the precise type. For data from outside the program, use `unknown` and narrow or parse it."
+rule:
+  kind: predefined_type
+  regex: ^any$

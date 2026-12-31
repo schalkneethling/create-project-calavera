@@ -127,3 +127,10 @@ Decision 6 took the existence of `.calavera/state.json` as proof that Calavera a
 - Apply keeps an earlier profile when the recipe installs only artifacts. When there is no earlier profile, it now records the recipe's, so an apply of that kind also counts as an earlier apply.
 - `inspect_project` uses the same rule when it plans the rename findings.
 - Earlier releases skipped the profile in one case: an apply that installed only artifacts into a project with no earlier profile. Such an apply wrote no integration, so it wrote no `lint` script with Stylelint in it, which is the only kind this decision renames. Writing that script needs the `stylelint` integration, whose managed `.stylelintrc.json` made apply record the profile. A state file without a profile therefore holds nothing to rename. Its next apply treats the project as new and records the profile.
+
+## Amendment 2: `lint:types` Also Calls `vp`
+
+- **Date:** 2026-12-29
+- **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1642
+
+[ADR-0036](./0036-typescript-types-skill-and-static-rules.md), Decision 3, adds one exception to Decision 1: in a project apply delegates to Vite+, the `lint:types` script runs `vp lint` through `scripts/lint-types.mjs`. It runs rules that `vp check` does not run, so it does not duplicate a `vp` command.

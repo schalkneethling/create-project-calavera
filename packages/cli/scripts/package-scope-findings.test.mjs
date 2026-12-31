@@ -22,8 +22,8 @@ const packageFixture = {
 };
 integrationCatalog.push(/** @type {any} */ (packageFixture));
 
-// #1497: an integration that needs Vite+ but runs no tests and gives no reason of its own, as
-// fast-check does (ADR-0028), stops with the reason ADR-0009 gives.
+// #1497: an integration that needs Vite+ but runs no tests and gives no reason of its own stops
+// with the reason ADR-0009 gives.
 const vitePlusFixture = {
   id: "vite-plus-fixture",
   label: "Vite+ fixture",
@@ -109,7 +109,7 @@ test("an integration that needs Vite+ and runs no tests stops with ADR-0009's re
       (/** @type {unknown} */ error) =>
         error instanceof Error &&
         error.message ===
-          "vite-plus-fixture needs a project that Vite+ manages, because Calavera provides no JavaScript or TypeScript tooling to a project that has not adopted Vite+, and Vite+ does not manage this project. The dry run and apply stop before writing anything. Run vp create or vp migrate to adopt Vite+, then apply again, or remove vite-plus-fixture from this recipe.",
+          "vite-plus-fixture needs a project that Vite+ manages, because Calavera provides no JavaScript or TypeScript test tooling to a project that has not adopted Vite+, and Vite+ does not manage this project. The dry run and apply stop before writing anything. Run vp create or vp migrate to adopt Vite+, then apply again, or remove vite-plus-fixture from this recipe.",
     );
   });
 });

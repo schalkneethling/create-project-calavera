@@ -15,13 +15,12 @@ import {
   runArtifactCommand,
   writtenFingerprint,
 } from "../src/artifact-lifecycle.js";
-import { planEject } from "../src/eject.js";
-import { agentBootstrapTexts } from "../src/index.js";
+import { ejectProject, parseArgs } from "../src/index.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
-import { createMcpServersJsonConfig } from "../src/utils/mcp-config.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
 import { isolateGitConfiguration } from "./git-isolation.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 import { removeTemporaryFolderAfter } from "../../../scripts/temporary-folder.mjs";
 
 isolateGitConfiguration({ "init.defaultBranch": "main" });
@@ -111,6 +110,8 @@ async function assertRolledBack() {
 
 test("apply says what it rolled back in its summary and its JSON result", async () => {
   await inProjectWithPendingTransaction(async () => {
+    // Apply runs again and again here, and only a managed project keeps its recipe.
+    await startManaged();
     await writePendingTransaction();
     const text = runCli(["apply", "--yes", "--no-install"]);
     assert.equal(text.status, 0, `${text.stdout}\n${text.stderr}`);
@@ -132,6 +133,7 @@ test("apply says what it rolled back in its summary and its JSON result", async 
 
 test("apply_recipe returns what it rolled back", async () => {
   await inProjectWithPendingTransaction(async () => {
+    await startManaged();
     await writePendingTransaction();
     const { result } = await callMcpTool("apply_recipe", {
       recipe: buildRecipe("minimal", [], "npm"),
@@ -142,22 +144,20 @@ test("apply_recipe returns what it rolled back", async () => {
   });
 });
 
-for (const action of ["install", "status"]) {
-  test(`artifacts ${action} says what it rolled back in its output and its JSON result`, async () => {
-    await inProjectWithPendingTransaction(async () => {
-      await writePendingTransaction();
-      const text = runCli(["artifacts", action]);
-      assert.equal(text.status, 0, `${text.stdout}\n${text.stderr}`);
-      assert.ok(`${text.stdout}${text.stderr}`.includes(ROLLED_BACK), text.stdout);
-      await assertRolledBack();
+test("artifacts status says what it rolled back in its output and its JSON result", async () => {
+  await inProjectWithPendingTransaction(async () => {
+    await writePendingTransaction();
+    const text = runCli(["artifacts", "status"]);
+    assert.equal(text.status, 0, `${text.stdout}\n${text.stderr}`);
+    assert.ok(`${text.stdout}${text.stderr}`.includes(ROLLED_BACK), text.stdout);
+    await assertRolledBack();
 
-      await writePendingTransaction();
-      const json = runCli(["artifacts", action, "--json"]);
-      assert.equal(json.status, 0, `${json.stdout}\n${json.stderr}`);
-      assert.deepEqual(JSON.parse(json.stdout).rolledBackTransaction, REPORT);
-    });
+    await writePendingTransaction();
+    const json = runCli(["artifacts", "status", "--json"]);
+    assert.equal(json.status, 0, `${json.stdout}\n${json.stderr}`);
+    assert.deepEqual(JSON.parse(json.stdout).rolledBackTransaction, REPORT);
   });
-}
+});
 
 test("an artifacts command that fails after a rollback says what it rolled back", async () => {
   await inProjectWithPendingTransaction(async () => {
@@ -180,6 +180,7 @@ test("a refusal after apply rolled back a transaction says so, not that apply wr
   await inProjectWithPendingTransaction(
     async () => {
       execFileSync("git", ["init", "--quiet", "--initial-branch=main"]);
+      await startManaged();
       const registry = stubRegistry(new Map([[id, "0.1.0"]]));
       await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry);
       await writeFile(
@@ -284,12 +285,20 @@ test("an artifacts command run in this process that fails after a rollback keeps
 
 // #612 review, finding 1: apply rolls back before it reads the state and .gitignore (ADR-0024,
 // Decision 3), so the files it then writes start from what the rollback restored. Here apply
-// rewrites .gitignore to remove the `ejected` block, and the transaction's own line must not come
-// back with it.
+// rewrites .gitignore to remove its recorded `artifact-cache` block, because the recipe selects no
+// artifact, and the transaction's own line must not come back with it.
 test("apply plans from the files the rollback restored, so the restore lasts", async () => {
   await inProjectWithPendingTransaction(async (project) => {
     const block =
-      "# calavera:ejected:start\n# create-project-calavera eject removed Calavera's records from this project.\n# calavera:ejected:end\n";
+      "# calavera:artifact-cache:start\n.calavera/cache/\n# calavera:artifact-cache:end\n";
+    await mkdir(".calavera", { recursive: true });
+    await writeFile(
+      ".calavera/state.json",
+      `${JSON.stringify({
+        version: 1,
+        gitignoreBlocks: [{ integration: "artifact-cache", lines: [".calavera/cache/"] }],
+      })}\n`,
+    );
     const transactionRoot = join(project, ".calavera/.transactions/pending");
     await mkdir(join(transactionRoot, "backups"), { recursive: true });
     await writeFile(".gitignore", `node_modules\n.calavera/cache/\n${block}`);
@@ -345,7 +354,7 @@ test("eject says what it rolled back in its message and its JSON result", async 
     const json = runCli(["eject", "--yes", "--json"]);
     assert.equal(json.status, 0, `${json.stdout}\n${json.stderr}`);
     const result = JSON.parse(json.stdout);
-    assert.deepEqual(result.rolledBackTransaction, REPORT);
+    assert.deepEqual(result.folders[0].rolledBackTransaction, REPORT);
     assert.match(result.message, /^eject first rolled back an interrupted artifact transaction, /);
 
     // Without a pending transaction, the result has no report and the message none.
@@ -354,42 +363,80 @@ test("eject says what it rolled back in its message and its JSON result", async 
       `${JSON.stringify(buildRecipe("minimal", [], "npm"), null, 2)}\n`,
     );
     const again = JSON.parse(runCli(["eject", "--yes", "--json"]).stdout);
-    assert.equal(Object.hasOwn(again, "rolledBackTransaction"), false);
+    assert.equal(Object.hasOwn(again.folders[0], "rolledBackTransaction"), false);
     assert.doesNotMatch(again.message, /rolled back/);
   });
 });
 
 // An eject whose plan fails after it rolled back a transaction says first what the rollback
-// changed, and keeps the failure as the cause. Here the project's formatter fails when eject
-// formats .mcp.json without its calavera entry.
+// changed, and keeps the failure as the cause. Here eject cannot parse .mcp.json.
 test("eject that stops after a rollback says what it rolled back, and keeps the cause", async () => {
-  const formatterFailure = new Error("the formatter failed");
-  /** @type {import("../src/utils/project-formatter.js").ProjectFormatter} */
-  const unformatted = { description: "no formatter", format: async (_path, text) => text };
-  const guidance = await agentBootstrapTexts(async () => unformatted);
-  const [npmLaunch] = guidance.mcpLaunchCommands;
   await inProjectWithPendingTransaction(async () => {
     await writePendingTransaction();
-    await writeFile(".mcp.json", `${JSON.stringify(createMcpServersJsonConfig(npmLaunch))}\n`);
+    await writeFile(".mcp.json", "{ not json");
 
     await assert.rejects(
-      planEject({
-        dryRun: false,
-        guidance,
-        loadFormatter: async () => {
-          throw formatterFailure;
-        },
-      }),
+      ejectProject(parseArgs(["eject", "--yes"]), { interactive: false }),
       (/** @type {unknown} */ error) => {
         assert.ok(error instanceof Error);
+        assert.ok(error.cause instanceof Error);
+        assert.match(error.cause.message, /\.mcp\.json/);
         assert.equal(
           error.message,
-          "eject first rolled back an interrupted artifact transaction, which restored .gitignore, and removed .agents/skills/new. the formatter failed",
+          `eject first rolled back an interrupted artifact transaction, which restored .gitignore, and removed .agents/skills/new. ${error.cause.message}`,
         );
-        assert.equal(error.cause, formatterFailure);
         return true;
       },
     );
     await assertRolledBack();
+  });
+});
+
+test("eject names the folder of each rollback in a workspace", async () => {
+  await inProjectWithPendingTransaction(async (project) => {
+    await writeFile("package.json", '{ "name": "fixture", "workspaces": ["packages/*"] }\n');
+    for (const member of ["app", "lib"]) {
+      const folder = join(project, "packages", member);
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, "package.json"), "{}\n");
+      process.chdir(folder);
+      if (member === "app") await writePendingTransaction();
+    }
+    process.chdir(project);
+    await writePendingTransaction();
+    const result = await ejectProject(parseArgs(["eject", "--yes"]), { interactive: false });
+    /** @param {string} name */
+    const rolledBackIn = (name) =>
+      ROLLED_BACK.replace("Calavera", "eject").replace(/\.$/, ` (in ${name}).`);
+    const inApp = rolledBackIn("packages/app");
+    assert.ok(
+      result.message.startsWith(`${inApp} ${rolledBackIn("the workspace root")} Removed`),
+      result.message,
+    );
+    assert.deepEqual(
+      result.folders.map(({ directory, rolledBackTransaction }) => [
+        directory,
+        rolledBackTransaction,
+      ]),
+      [
+        ["packages/app", REPORT],
+        [".", REPORT],
+      ],
+    );
+
+    // A recovery that fails names its folder too, and what was rolled back before it.
+    for (const member of ["app", "lib"]) {
+      process.chdir(join(project, "packages", member));
+      await writePendingTransaction();
+    }
+    await writeFile(JOURNAL, "{bad");
+    process.chdir(project);
+    await assert.rejects(
+      ejectProject(parseArgs(["eject", "--yes"]), { interactive: false }),
+      (/** @type {Error} */ error) =>
+        error.message.startsWith(
+          `${inApp} In packages/lib: eject stopped before removing anything, because recovering`,
+        ),
+    );
   });
 });

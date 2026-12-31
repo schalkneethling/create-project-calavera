@@ -1,0 +1,9 @@
+# Generated from rules/no-ts-ignore.yml by scripts/generate-tsx.ts. Do not edit.
+id: no-ts-ignore-tsx
+language: Tsx
+severity: error
+message: "`@ts-ignore` and `@ts-nocheck` keep hiding errors after the code changes."
+note: "Fix the error. If it has to stay for now, use `@ts-expect-error` with a reason: the compiler reports it once the error is gone."
+rule:
+  kind: comment
+  regex: ^(//|/\*)[\s*]*@ts-(ignore|nocheck)\b

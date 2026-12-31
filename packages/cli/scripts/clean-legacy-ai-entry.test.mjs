@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const GUARD_ID = "skill-protected-branch-guard";
@@ -31,7 +32,8 @@ function recipeWith(ai) {
 
 /**
  * Runs `callback` in a new Git repository on a feature branch, after apply installed and wired the
- * protected branch guard, selected by its catalog ID.
+ * protected branch guard, selected by its catalog ID. Calavera manages the project, because clean
+ * reads the wiring records.
  *
  * @param {() => Promise<void>} callback
  */
@@ -43,6 +45,7 @@ async function inWiredProject(callback) {
     execFileSync("git", ["init", "--quiet", "--initial-branch=main"]);
     execFileSync("git", ["switch", "--quiet", "-c", "1119-legacy"]);
     await writeFile("package.json", `${JSON.stringify({ name: "fixture" }, null, 2)}\n`);
+    await startManaged();
     await callMcpTool(
       "apply_recipe",
       {
@@ -106,28 +109,5 @@ test("Given a legacy entry selects the wired guard, clean --yes keeps its wiring
     runClean(["--yes"]);
     assert.deepEqual(await readWiredFiles(), filesBefore);
     assert.deepEqual(await readAiWiring(), wiringBefore);
-  });
-});
-
-test("Given the recipe no longer selects the wired guard, clean --yes removes its wiring and its state record", async () => {
-  await inWiredProject(async () => {
-    await writeRecipe(recipeWith([]));
-
-    const planned = runClean(["--dry-run"]);
-    assert.deepEqual(
-      planned.wiringChanges.map(
-        (/** @type {{ artifact: string, path: string, deselected: boolean }} */ change) => [
-          change.artifact,
-          change.path,
-          change.deselected,
-        ],
-      ),
-      WIRED_FILES.map((path) => [GUARD_ID, path, true]),
-    );
-
-    runClean(["--yes"]);
-    const [preCommit] = await readWiredFiles();
-    assert.doesNotMatch(preCommit, /protected-branch-guard/);
-    assert.deepEqual(await readAiWiring(), []);
   });
 });

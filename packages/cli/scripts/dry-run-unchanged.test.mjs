@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 
 import { applyRecipeObject, inspectProject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
+import { startManaged } from "./project-snapshot.mjs";
 
 const execFileAsync = promisify(execFile);
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -33,7 +34,8 @@ const applyOptions = {
 };
 
 /**
- * Runs `callback` in a new temporary project that holds only a package.json.
+ * Runs `callback` in a new temporary project that Calavera manages, with a package.json, because
+ * every test compares a second run with what the first one recorded.
  *
  * @param {(directory: string) => Promise<void>} callback
  */
@@ -43,6 +45,7 @@ async function inProject(callback) {
   process.chdir(project.path);
 
   try {
+    await startManaged();
     await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
     await callback(project.path);
   } finally {
@@ -159,74 +162,24 @@ test("a foreign .editorconfig that Calavera did not record still yields existing
   });
 });
 
-// ADR-0025, Decision 11: this C8 test asserted a replacement with a warning. It now asserts that
-// the edit is preserved, recorded, and named once with the command that hands it back.
-test("a recorded script the user changed is kept, recorded as project-owned, and named once with the command that hands it back (ADR-0025)", async () => {
+test("--force replaces a recorded script the user changed: the dry run warns, and apply writes and records Calavera's value (ADR-0025, ADR-0031)", async () => {
   await inProject(async () => {
     await applyRecipeObject(recipe, applyOptions);
     const packageJSON = JSON.parse(await readFile("package.json", "utf8"));
     const lint = packageJSON.scripts["lint:styles"];
     packageJSON.scripts["lint:styles"] = "stylelint src";
     await writeFile("package.json", `${JSON.stringify(packageJSON, null, 2)}\n`);
+    const forced = { ...applyOptions, force: true };
 
-    const dryRun = await applyRecipeObject(recipe, { ...applyOptions, dryRun: true });
-    const kept = dryRun.projectInspection.findings.filter(
-      ({ kind }) => kind === "project-owned-package-script",
-    );
-
-    assert.deepEqual(
-      kept.map(({ kind, script, message }) => ({ kind, script, message })),
-      [
-        {
-          kind: "project-owned-package-script",
-          script: "lint:styles",
-          message: `package.json script lint:styles is "stylelint src", not Calavera's ${JSON.stringify(lint)}, so Calavera keeps it as your own script. To replace it with Calavera's value, run: npm create project-calavera apply -- --reown-package-script lint:styles`,
-        },
-      ],
-    );
-    assert.deepEqual(existingFindings(dryRun.projectInspection.findings), []);
-    assert.equal(dryRun.changes.find(({ path }) => path === "package.json")?.type, "unchanged");
-    assert.deepEqual(dryRun.keptScripts, [
-      { script: "lint:styles", value: "stylelint src", calaveraValue: lint },
-    ]);
-
-    await applyRecipeObject(recipe, applyOptions);
-    assert.equal(
-      JSON.parse(await readFile("package.json", "utf8")).scripts["lint:styles"],
-      "stylelint src",
-    );
-    assert.deepEqual(
-      JSON.parse(await readFile(".calavera/state.json", "utf8")).packageScripts["lint:styles"],
-      { owner: "project", calaveraValue: lint },
-    );
-
-    const secondDryRun = await applyRecipeObject(recipe, { ...applyOptions, dryRun: true });
-    assert.deepEqual(
-      secondDryRun.projectInspection.findings.filter(({ kind }) => kind.endsWith("package-script")),
-      [],
-    );
-    assert.deepEqual(secondDryRun.keptScripts, []);
-  });
-});
-
-test("a recorded script the user changed is handed back by name: the dry run warns, and apply writes and records Calavera's value (ADR-0025)", async () => {
-  await inProject(async () => {
-    await applyRecipeObject(recipe, applyOptions);
-    const packageJSON = JSON.parse(await readFile("package.json", "utf8"));
-    const lint = packageJSON.scripts["lint:styles"];
-    packageJSON.scripts["lint:styles"] = "stylelint src";
-    await writeFile("package.json", `${JSON.stringify(packageJSON, null, 2)}\n`);
-    const handBack = { ...applyOptions, reownPackageScripts: ["lint:styles"] };
-
-    const dryRun = await applyRecipeObject(recipe, { ...handBack, dryRun: true });
+    const dryRun = await applyRecipeObject(recipe, { ...forced, dryRun: true });
 
     assert.deepEqual(
       dryRun.projectInspection.findings
-        .filter(({ kind }) => kind.endsWith("package-script") || kind.includes("-reown"))
+        .filter(({ kind }) => kind.endsWith("package-script") || kind.endsWith("-overwrite"))
         .map(({ kind, script, message }) => ({ kind, script, message })),
       [
         {
-          kind: "package-script-reown",
+          kind: "package-script-overwrite",
           script: "lint:styles",
           message: `package.json script lint:styles is "stylelint src", not Calavera's ${JSON.stringify(lint)}; apply will replace it with Calavera's value, so your value is lost unless you save a copy first.`,
         },
@@ -237,7 +190,7 @@ test("a recorded script the user changed is handed back by name: the dry run war
       { script: "lint:styles", value: lint, previous: "stylelint src" },
     ]);
 
-    await applyRecipeObject(recipe, handBack);
+    await applyRecipeObject(recipe, forced);
     assert.equal(JSON.parse(await readFile("package.json", "utf8")).scripts["lint:styles"], lint);
     assert.deepEqual(
       JSON.parse(await readFile(".calavera/state.json", "utf8")).packageScripts["lint:styles"],

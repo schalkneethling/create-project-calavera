@@ -1,8 +1,9 @@
 // #1434 (follows from #1239 and #1193): `apply`, `update`, and `clean`, with and without
 // `--dry-run`, refuse a `.calavera/state.json` that is a symbolic link leading outside the project
 // before they write anything, with the check and message that #1239 added for the bootstrap. The
-// MCP tools `dry_run_apply` and `apply_recipe` run apply, so they refuse the same way. A link whose
-// target stays inside the project is followed, so the state is written to that target. A linked
+// MCP tools `dry_run_apply` and `apply_recipe` run apply, so they refuse the same way. A link to a
+// file inside the project is followed, so the state is written to that file. ADR-0035, Decision 1: a
+// link that leads to no file stops every command that writes the state. A linked
 // `.calavera` folder is #1258's, in calavera-linked-state-folder.test.mjs.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -21,9 +22,12 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
+import { isPathBelow } from "../src/utils/fs.js";
 import { textHash } from "../src/utils/hash.js";
+import { stubRegistry } from "./artifact-registry-stub.mjs";
 import { snapshotDirectory } from "./project-snapshot.mjs";
 
 const binPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -171,7 +175,10 @@ test("clean refuses a dangling .calavera/state.json link to outside the project"
   await assertCliRefusesUnchanged(["clean", "--yes"], { withState: false });
 });
 
+// Only apply_recipe declares noInstall, and a tool refuses an input it does not declare.
 for (const tool of ["dry_run_apply", "apply_recipe"]) {
+  const input = tool === "apply_recipe" ? { recipe: RECIPE, noInstall: true } : { recipe: RECIPE };
+
   for (const withState of [true, false]) {
     test(`MCP ${tool} refuses a ${withState ? "" : "dangling "}.calavera/state.json link to outside the project and changes nothing`, async () => {
       await withStateLinkedOutside({ withState }, async ({ project, outside, target }) => {
@@ -180,7 +187,7 @@ for (const tool of ["dry_run_apply", "apply_recipe"]) {
         const originalDirectory = process.cwd();
         process.chdir(project);
         try {
-          await assert.rejects(callMcpTool(tool, { recipe: RECIPE, noInstall: true }), {
+          await assert.rejects(callMcpTool(tool, input), {
             message: refusal(target, { missing: !withState }),
           });
         } finally {
@@ -231,15 +238,106 @@ async function linkedState(project) {
   return JSON.parse(await readFile(join(project, "records", "state.json"), "utf8"));
 }
 
-for (const withState of [true, false]) {
-  test(`apply follows a ${withState ? "" : "dangling "}.calavera/state.json link whose target is inside the project`, async () => {
-    await withStateLinkedInside({ withState }, async (project) => {
-      const result = await runCli(project, ["apply", "--yes", "--no-install"]);
-      assert.equal(result.code, 0, result.stderr);
+test("apply follows a .calavera/state.json link whose target is inside the project", async () => {
+  await withStateLinkedInside({ withState: true }, async (project) => {
+    const result = await runCli(project, ["apply", "--yes", "--no-install"]);
+    assert.equal(result.code, 0, result.stderr);
 
-      assert.equal((await linkedState(project)).profile, "minimal");
+    assert.equal((await linkedState(project)).profile, "minimal");
+  });
+});
+
+const DANGLING =
+  /Calavera does not write through the symbolic link \.calavera\/state\.json, because it leads to .+, and no file is there \(ENOENT\)\. Put that file back, or delete the link/;
+
+for (const args of [
+  ["apply", "--yes", "--no-install"],
+  ["apply", "--dry-run"],
+  ["update", "--yes", "--no-install"],
+  ["clean", "--yes"],
+  ["--init"],
+  ["artifacts", "install"],
+  ["artifacts", "install", "--dry-run"],
+  ["artifacts", "update", "--all"],
+]) {
+  test(`${args.join(" ")} stops at a dangling .calavera/state.json link whose target is inside the project, and changes nothing`, async () => {
+    await withStateLinkedInside({ withState: false }, async (project) => {
+      // A selected artifact, so that `artifacts update --all` has something to update.
+      const recipe = { ...RECIPE, ai: [{ id: "skill-code-review" }] };
+      await writeFile(join(project, "calavera.config.json"), JSON.stringify(recipe));
+      const before = await snapshotDirectory(project);
+      const result = await runCli(project, args);
+      assert.notEqual(result.code, 0, result.stdout);
+      assert.match(result.stderr, DANGLING);
+      assert.deepEqual(await snapshotDirectory(project), before);
     });
   });
+}
+
+test("artifacts status --check-updates sees no state behind a dangling link, and writes nothing", async () => {
+  await withStateLinkedInside({ withState: false }, async (project) => {
+    const recipe = { ...RECIPE, ai: [{ id: "skill-code-review" }] };
+    await writeFile(join(project, "calavera.config.json"), JSON.stringify(recipe));
+    const before = await snapshotDirectory(project);
+    const registry = stubRegistry(new Map([["skill-code-review", "0.1.0"]]));
+    const originalDirectory = process.cwd();
+    process.chdir(project);
+    try {
+      await runArtifactCommand(
+        {
+          config: "calavera.config.json",
+          dryRun: false,
+          artifactAction: "status",
+          checkUpdates: true,
+        },
+        registry,
+      );
+    } finally {
+      process.chdir(originalDirectory);
+    }
+    assert.equal(registry.requests.length, 1);
+    assert.deepEqual(await snapshotDirectory(project), before);
+  });
+});
+
+// Review of pull request 1624: read as text, `../l/../precious.json` is inside the project. The file
+// system follows `l` before it applies the `..` after it, so the same path can lead out of the project,
+// or to another folder in it.
+for (const [name, folder, link, place] of [
+  ["outside the project", ".", "../l/../precious.json", "../precious.json"],
+  ["to another folder of it", "a/b/c", "../l/../precious.json", "a/b/precious.json"],
+]) {
+  for (const exists of [true, false]) {
+    test(`apply never writes the state to the wrong place through a folder link that leads ${name}, when the file ${exists ? "exists" : "is missing"}`, async () => {
+      await withStateLinkedInside({ withState: false }, async (outer) => {
+        const project = join(outer, "project");
+        await mkdir(join(project, folder), { recursive: true });
+        await mkdir(join(project, ".calavera"));
+        await writeFile(join(project, "package.json"), '{ "name": "state-link-probe" }\n');
+        await writeFile(join(project, "calavera.config.json"), JSON.stringify(RECIPE));
+        await symlink(folder, join(project, "l"));
+        await symlink(link, join(project, LINK));
+        // Where the path leads when it is read as text.
+        const asText = join(project, ".calavera", link);
+        assert.ok(isPathBelow(project, asText), "the test would write outside its own project");
+        for (const path of [asText, ...(exists ? [join(project, place)] : [])]) {
+          await writeFile(path, STALE_STATE);
+        }
+        const before = await snapshotDirectory(outer);
+        const result = await runCli(project, ["apply", "--yes", "--no-install"]);
+
+        assert.equal(await readFile(asText, "utf8"), STALE_STATE);
+        const followed = exists && !place.startsWith("..");
+        assert.equal(result.code === 0, followed, result.stderr);
+        if (followed) {
+          const state = JSON.parse(await readFile(join(project, place), "utf8"));
+          assert.equal(state.managed, true);
+        } else {
+          assert.deepEqual(await snapshotDirectory(outer), before);
+        }
+      });
+    });
+  }
 }
 
 test("clean follows a .calavera/state.json link whose target is inside the project", async () => {

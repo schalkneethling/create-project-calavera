@@ -1,0 +1,6 @@
+# Run these rules with the package.json script lint:types, which runs scripts/lint-types.mjs. In a
+# project that Vite+ manages, that script leaves the rules in oxlint.json to its linter.
+ruleDirs:
+  - rules
+  # TSX copies of the files in rules/.
+  - rules-tsx

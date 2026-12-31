@@ -37,6 +37,46 @@ test("the new project command is offered only from CLI 4.0.0", async ({ page }) 
   await expect(page.getByRole("radio", { name: "Default" })).toBeAttached();
 });
 
+// #1604, ADR-0035, Decision 10: a 7.x CLI refuses --managed and keeps the recipe, so the page
+// describes the new default only once the published CLI has it.
+test("the managed command and the words about the new default are offered only from CLI 8.0.0", async ({
+  page,
+}) => {
+  const managedStart = page.getByRole("region", { name: "Or start a project Calavera manages" });
+  const removal = page.locator("#apply-removes");
+  const newProjectMode = page.locator("#new-project-mode");
+
+  await openComposer(page, "7.2.0");
+  await expect(page.locator("#next-commands li")).toHaveCount(2);
+  await expect(managedStart).toBeHidden();
+  await expect(removal).toBeHidden();
+  await expect(newProjectMode).toBeHidden();
+
+  await openComposer(page, "8.0.0");
+  await expect(removal).toBeVisible();
+  await expect(removal).toContainText("removes Calavera's own files, including the recipe");
+  await expect(newProjectMode).toBeVisible();
+  await expect(newProjectMode).toContainText("does not manage");
+  await expect(newProjectMode).toContainText("in a workspace that Calavera already manages");
+  await expect(managedStart).toBeVisible();
+  // The command stops in a folder that has a package.json, so it is not a step in the project folder.
+  await expect(managedStart).toContainText("a folder without a package.json");
+  await expect(
+    page.getByRole("region", { name: "Then, in your project folder" }).locator("#managed-start"),
+  ).toHaveCount(0);
+  await expect(managedStart.locator("#managed-command code")).toHaveText(
+    "npm create project-calavera -- --managed --config calavera.config.json --new",
+  );
+  await expect(
+    managedStart.getByRole("button", { name: "Copy the managed project command" }),
+  ).toBeVisible();
+
+  await page.getByRole("radio", { name: "pnpm" }).check();
+  await expect(managedStart.locator("#managed-command code")).toHaveText(
+    "pnpm dlx create-project-calavera --managed --config calavera.config.json --new",
+  );
+});
+
 test("clicking a row checkbox toggles the selection without toggling its details", async ({
   page,
 }) => {
@@ -134,8 +174,9 @@ test("bombadil is offered from CLI 7.2.0 as experimental, with its script and pl
   const group = page.locator(".group", {
     has: page.getByRole("heading", { name: "Property-based UI testing" }),
   });
-  const notes =
-    "Needs a project that Vite+ manages. Adds a test:explore script, which quality does not run. Its tool runs only on macOS on Apple silicon, Linux on x64, and Linux on arm64. Applies in a single-package project or a workspace member, not at a workspace root.";
+  const otherNotes =
+    "Adds a test:explore script, which quality does not run. Its tool runs only on macOS on Apple silicon, Linux on x64, and Linux on arm64. Applies in a single-package project or a workspace member, not at a workspace root.";
+  const notes = `Needs a project that Vite+ manages. ${otherNotes}`;
 
   await openComposer(page, "7.1.0");
   await expect(bombadilRow).toHaveCount(0);
@@ -148,6 +189,12 @@ test("bombadil is offered from CLI 7.2.0 as experimental, with its script and pl
   await expect(group.locator(".hint")).toBeVisible();
   // The status chip comes first, so a screen reader announces Experimental before the notes.
   await expect(checkbox).toHaveAccessibleDescription(`Experimental ${notes}`);
+
+  // #1660, ADR-0037: the first CLI that accepts a command that serves the app without Vite+.
+  await openComposer(page, "8.2.0");
+  await expect(group.locator(".hint")).toHaveText(
+    `Needs a project that Vite+ manages, or the command that serves the app, recorded in integrationOptions.bombadil.serve. ${otherNotes}`,
+  );
 });
 
 // #1504: fast-check needs only its catalog fields. One package serves every runner (ADR-0028
@@ -162,12 +209,16 @@ test("fast-check is offered from CLI 7.2.0 as optional, with no runner choice", 
     has: page.getByRole("heading", { name: "Property-based testing", exact: true }),
   });
   const notes =
-    "Needs a project that Vite+ manages. Applies in a single-package project or a workspace member, not at a workspace root.";
+    "Applies in a single-package project or a workspace member, not at a workspace root.";
 
   await openComposer(page, "7.1.0");
   await expect(fastCheckRow).toHaveCount(0);
 
-  await openComposer(page, "7.2.0");
+  // #1659: a CLI before 8.2.0 still stops where Vite+ does not manage the project.
+  await openComposer(page, "8.1.0");
+  await expect(group.locator(".hint")).toHaveText(`Needs a project that Vite+ manages. ${notes}`);
+
+  await openComposer(page, "8.2.0");
   const checkbox = fastCheckRow.getByRole("checkbox", { name: "fast-check" });
   await expect(checkbox).toBeAttached();
   await expect(fastCheckRow.locator(".chip")).toHaveText("Optional");
@@ -421,4 +472,132 @@ test("repository controls require CodeQL results by default and accept an empty 
     "href",
     "https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository",
   );
+});
+
+// #1645, ADR-0036, Decision 6: both entries need CLI 8.1.0, and apply refuses a recipe with the
+// skill and without the rules, so the page reports it before the recipe leaves.
+test("the type rules and the typescript-types skill are offered from CLI 8.1.0", async ({
+  page,
+}) => {
+  const rules = page.locator('[name="integration"][value="typescript-types-rules"]');
+  const skill = page.locator('[name="aiArtifact"][value="skill-typescript-types"]');
+
+  await openComposer(page, "8.0.0");
+  await expect(rules).toHaveCount(0);
+  await expect(skill).toHaveCount(0);
+
+  await openComposer(page, "8.1.0");
+  await expect(rules).toBeAttached();
+  await expect(skill).toBeAttached();
+});
+
+test("the skill without its rules is reported, and Download and Save write nothing", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    globalThis.savePickerCalls = 0;
+    globalThis.showSaveFilePicker = async () => {
+      globalThis.savePickerCalls += 1;
+      throw new DOMException("Cancelled by the test.", "AbortError");
+    };
+  });
+  let downloads = 0;
+  page.on("download", () => (downloads += 1));
+  await openComposer(page, "8.1.0");
+
+  const status = page.locator("#recipe-problem");
+  const skill = page.getByRole("checkbox", { name: "TypeScript types", exact: true });
+  const problem = page.locator("#artifact-problem-skill-typescript-types");
+  const download = page.getByRole("button", { name: "Download JSON" });
+  const save = page.getByRole("button", { name: "Save calavera.config.json" });
+  await expect(status).toHaveText("");
+  await expect(problem).toBeHidden();
+
+  await skill.check();
+  await expect(status).toHaveRole("status");
+  await expect(status).toHaveText(
+    "TypeScript types needs the TypeScript type rules integration, so the recipe cannot be saved or downloaded.",
+  );
+  await expect(problem).toBeVisible();
+  await expect(skill).toHaveAccessibleDescription(
+    /Select the TypeScript type rules integration, or clear this artifact\./,
+  );
+  // The checkbox keeps the artifact's notes beside the problem.
+  const notes = "Needs the typescript-types-rules integration in the same recipe.";
+  await expect(skill).toHaveAccessibleDescription(
+    `${notes} Select the TypeScript type rules integration, or clear this artifact.`,
+  );
+  // A change that leaves the problem as it was does not rewrite the status, which would announce
+  // it again.
+  await status.evaluate((node) => {
+    globalThis.statusWrites = 0;
+    new MutationObserver((records) => (globalThis.statusWrites += records.length)).observe(node, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  });
+  await page.getByRole("radio", { name: "pnpm" }).check();
+  await expect(page.locator("#recipe-summary")).toContainText("pnpm");
+  expect(await page.evaluate(() => globalThis.statusWrites)).toBe(0);
+  await expect(download).toHaveAccessibleDescription(/cannot be saved or downloaded/);
+  await expect(save).toHaveAccessibleDescription(/cannot be saved or downloaded/);
+
+  // The refusal leads back to the skill, even from another artifact tab.
+  for (const button of [download, save]) {
+    await page.getByRole("tab", { name: /Hooks/ }).click();
+    await button.click();
+    await expect(skill).toBeFocused();
+  }
+  expect(await skill.evaluate((input) => input.validationMessage)).toBe(
+    "Select the TypeScript type rules integration, or clear this artifact.",
+  );
+  expect(await page.evaluate(() => globalThis.savePickerCalls)).toBe(0);
+  expect(downloads).toBe(0);
+
+  // Clearing the skill is one way out.
+  await skill.uncheck();
+  await expect(status).toHaveText("");
+  await expect(problem).toBeHidden();
+  await expect(skill).toHaveAccessibleDescription(notes);
+  expect(await skill.evaluate((input) => input.validity.valid)).toBe(true);
+});
+
+test("adding the rules lets the recipe be downloaded", async ({ page }) => {
+  await openComposer(page, "8.1.0");
+  const skill = page.getByRole("checkbox", { name: "TypeScript types", exact: true });
+  const rules = page.getByRole("checkbox", { name: "TypeScript type rules" });
+  await skill.check();
+
+  await page.getByRole("button", { name: "Add TypeScript type rules" }).click();
+  await expect(rules).toBeChecked();
+  await expect(skill).toBeFocused();
+  await expect(page.locator("#recipe-problem")).toHaveText("");
+  await expect(page.locator("#artifact-problem-skill-typescript-types")).toBeHidden();
+
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download JSON" }).click();
+  const recipe = JSON.parse(await readFile(await (await downloading).path(), "utf8"));
+  expect(recipe.integrations).toContain("typescript-types-rules");
+  expect(recipe.ai).toEqual([{ id: "skill-typescript-types" }]);
+
+  // A new profile resets the integrations, so the problem returns.
+  await page.getByRole("radio", { name: "Default" }).check();
+  await expect(page.locator("#artifact-problem-skill-typescript-types")).toBeVisible();
+});
+
+test("on a narrow screen the sticky Save button opens the skill's group", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await openComposer(page, "8.1.0");
+  const toggle = page.locator("#artifact-group-toggle-skills");
+  const skill = page.getByRole("checkbox", { name: "TypeScript types", exact: true });
+  await toggle.click();
+  await skill.check();
+  await toggle.click();
+  await expect(skill).toBeHidden();
+
+  await page.getByRole("button", { name: "Save recipe" }).click();
+
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(skill).toBeFocused();
 });

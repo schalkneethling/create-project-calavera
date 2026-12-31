@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtempDisposable, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -175,8 +176,7 @@ test("a default profile dry run plans no tsconfig.json and no typecheck script",
       `Generated scripts still type-check: ${JSON.stringify(typecheckScripts)}`,
     );
 
-    const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-    assert.equal(state.files.includes("tsconfig.json"), false);
+    assert.equal(existsSync("tsconfig.json"), false);
   } finally {
     process.chdir(originalDirectory);
   }

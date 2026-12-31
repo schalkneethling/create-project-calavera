@@ -18,9 +18,11 @@ export async function silentRegistry() {
   const sockets = new Set();
   /** @type {Promise<void>[]} */
   const closings = [];
+  const firstRequest = Promise.withResolvers();
   const server = createServer((request) => {
     // Never answers: the request stays open until the client ends it.
     requests.push(request.url ?? "");
+    firstRequest.resolve(undefined);
   });
   server.on("connection", (socket) => {
     sockets.add(socket);
@@ -40,6 +42,8 @@ export async function silentRegistry() {
     url: `http://127.0.0.1:${port}/`,
     /** How many connections the server has accepted so far. */
     connections: () => closings.length,
+    /** Settles once the first request has arrived. */
+    requested: () => firstRequest.promise,
     closed: () => Promise.all(closings).then(() => undefined),
     [Symbol.asyncDispose]: async () => {
       for (const socket of sockets) socket.destroy();

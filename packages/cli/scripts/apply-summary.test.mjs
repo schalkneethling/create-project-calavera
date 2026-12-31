@@ -10,8 +10,12 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
-import { listingViolations, namedItems } from "../../../scripts/rehearsal-checks.mjs";
-import { applySummaryLines, ignoreChangeLine } from "../src/apply-summary.js";
+import {
+  cleanupViolations,
+  listingViolations,
+  namedItems,
+} from "../../../scripts/rehearsal-checks.mjs";
+import { applySummaryLines, ignoreChangeLines } from "../src/apply-summary.js";
 import { applyRecipeObject } from "../src/index.js";
 import {
   initApplyDryRunLines,
@@ -23,6 +27,7 @@ import { buildRecipe } from "../src/recipe.js";
 import { info } from "../src/summary-lines.js";
 import { VARLOCK_POINTER } from "../src/varlock.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 import { copyReleaseFixture, writeVitePlusStub } from "./vite-plus-fixtures.mjs";
 
 const LOCK_PATH = ".calavera/artifacts.lock.json";
@@ -118,12 +123,12 @@ const dispatcherSummary =
   "The Vite+ hook dispatcher is not installed in this clone, so Git runs none of the scripts in .vite-hooks, and the .vite-hooks blocks listed above will not run. Run vp config to install it.";
 
 /**
- * The artifact cache block's lines, as the summary quotes them. ADR-0024, Decision 5 (#613): the
- * block also lists the apply plan and its temporary files, so while the block is in `.gitignore`, a
- * plan a dry run writes, or one an interrupted dry run leaves, does not show in `git status`.
+ * The artifact cache block's lines, as the summary quotes them: the cache and the transaction
+ * lock's files. The apply plan needs no line, because its folder ignores itself (ADR-0030,
+ * Decision 9).
  */
 const cacheLines =
-  '".calavera/cache/", ".calavera/artifact-transaction.lock", ".calavera/artifact-transaction.lock.*.tmp", ".calavera/artifact-transaction.lock.*.takeover", ".calavera/apply-plan.json", ".calavera/apply-plan.json.*.tmp"';
+  '".calavera/cache/", ".calavera/artifact-transaction.lock", ".calavera/artifact-transaction.lock.*.tmp", ".calavera/artifact-transaction.lock.*.takeover"';
 
 const notes = [
   "Notes:",
@@ -134,6 +139,7 @@ const notes = [
 
 test("apply --dry-run and apply name each fact once, grouped under headings (#617)", async (t) => {
   await inManagedProject(async (root) => {
+    await startManaged();
     const registry = stubRegistry(richReleases);
     const dryRun = await applyRecipeObject(richRecipe, { ...applyOptions, dryRun: true }, registry);
 
@@ -143,6 +149,7 @@ test("apply --dry-run and apply name each fact once, grouped under headings (#61
         "",
         "Project:",
         "  Package manager: pnpm",
+        "  Calavera manages this project.",
         "  Vite+ detection: managed. This project is vp-managed (vite-plus-dependency signal at package.json).",
         "  JavaScript and TypeScript linting, formatting, type-checking, and testing are provided by Vite+, not by Calavera.",
         "",
@@ -378,6 +385,7 @@ test("the install note names the packages the project already lists when only so
 
 test("the output of the recipe the #918 rehearsal applies passes its listing check (#617)", async () => {
   await inManagedProject(async () => {
+    await startManaged();
     // The rehearsal applies the default profile with one artifact (scripts/rehearsal-checks.mjs).
     const recipe = {
       ...buildRecipe(
@@ -522,6 +530,8 @@ test("apply --dry-run, apply, and init --apply name each file, package, and arti
     );
     const appliedText = text(applySummaryLines(applied));
     assert.deepEqual(listingViolations(appliedText, planned), [], appliedText);
+    assert.ok((applied.removals ?? []).length > 0);
+    assert.deepEqual(cleanupViolations(appliedText, applied.removals ?? []), [], appliedText);
 
     // init --apply prints the recipe summary, the defaults it recorded, the apply dry run under
     // its own headline, and the closing lines (src/index.js, runInit), around the same body.
@@ -556,6 +566,7 @@ test("every line the dry run prints for the rich recipe fits in 100 columns, exc
       // The summary prints the cache pointer without the ignore file it names under Files.
       ...dryRun.pointers.map((pointer) => pointer.replace(" in .gitignore,", ",")),
       dispatcherSummary,
+      "Calavera does not manage this project, so apply removes its own files at its end, those it writes in this run included.",
     ]);
     const long = summary(dryRun, root).filter(
       (line) =>
@@ -594,6 +605,7 @@ function emptyResult(overrides) {
     changes: [],
     scriptChanges: [],
     keptScripts: [],
+    overwrites: [],
     pointers: [],
     autoInstalledArtifacts: [],
     artifactRegistries: [],
@@ -692,20 +704,13 @@ test("each kind of file, script, and finding has one line, in both tenses", () =
     { severity: "warning", kind: "vite-plus-detection-unknown", message: "Unknown." },
     { severity: "info", kind: "vite-plus-managed", message: "Managed." },
     { severity: "warning", kind: "existing-config", message: "knip.json exists." },
-    // ADR-0025, Decision 11: the kept script and the hand-back each print one line.
+    // ADR-0025, Decision 11: the kept script prints one line.
     {
       severity: "warning",
       kind: "project-owned-package-script",
       path: "package.json",
       script: "own",
       message: "package.json script own is kept.",
-    },
-    {
-      severity: "warning",
-      kind: "package-script-reown",
-      path: "package.json",
-      script: "handed",
-      message: "package.json script handed is replaced.",
     },
   ];
   const dryRun = emptyResult({
@@ -731,10 +736,10 @@ test("each kind of file, script, and finding has one line, in both tenses", () =
     "info ",
     "info Project:",
     "info   Package manager: npm",
+    "info   Calavera manages this project.",
     "info   Vite+ detection: unmanaged.",
     "info   Inspection warning: knip.json exists.",
     "info   Inspection warning: package.json script own is kept.",
-    "info   Inspection warning: package.json script handed is replaced.",
     "info ",
     "info Files:",
     "info   Would update package.json",
@@ -885,8 +890,8 @@ test("each ignore file is named once, with each owner's lines under it", () => {
 // names the path in each line, and otherwise uses apply's words for the same change.
 test("the artifacts dry run words each ignore change as apply does, with the path named", () => {
   assert.deepEqual(
-    IGNORE_CHANGES.map((change) =>
-      ignoreChangeLine(/** @type {any} */ (change), true, { namePath: true }),
+    IGNORE_CHANGES.flatMap((change) =>
+      ignoreChangeLines(/** @type {any} */ (change), true, { namePath: true }),
     ),
     [
       'Would replace the stryker block in .gitignore: "a/" with "b/"',
@@ -993,6 +998,7 @@ test("integrations name their packages once and say how the install ran", () => 
       "",
       "Project:",
       "  Package manager: npm",
+      "  Calavera manages this project.",
       "",
       "Integrations:",
       "  editorconfig",
@@ -1002,6 +1008,7 @@ test("integrations name their packages once and say how the install ran", () => 
 
 test("apply --dry-run, apply, and init --apply name .claude/settings.json once when two artifacts change it, with every artifact's groups under the one file line (#1145)", async () => {
   await inManagedProject(async () => {
+    await startManaged();
     // Only the guard declares Claude Code groups today, so the second artifact is one the recipe
     // no longer selects: its recorded Stop group is in the settings file, and apply removes it
     // while the guard replaces its own groups for a new protected branch.
@@ -1591,8 +1598,8 @@ test("a legacy artifact entry is named by its catalog ID, with the version apply
       { ...applyOptions, approvedArtifacts: dryRun.autoInstalledArtifacts },
       registry,
     );
-    // As after a bootstrap that installed the files before the project had a lock.
-    await rm(LOCK_PATH);
+    // The installed files stay without a lock, as in a project that Calavera does not manage.
+    await rm(LOCK_PATH, { force: true });
     const relock = await applyRecipeObject(recipe, { ...applyOptions, dryRun: true }, registry);
     assert.ok(
       texts(relock).includes(
@@ -1672,5 +1679,73 @@ test("the summary names what apply rolled back before anything else", () => {
   assert.doesNotMatch(
     levels(applySummaryLines(emptyResult({ dryRun: false }))).join("\n"),
     /rolled back/,
+  );
+});
+
+// ADR-0033, Decision 6: the dry run and the summary list each skipped line as already there.
+test("a skipped ignore line is listed as already there, with the later line that negates it", () => {
+  const change = {
+    path: ".gitignore",
+    integration: "stryker",
+    type: "update",
+    lines: ["a/"],
+    skippedLines: [{ line: "b/" }, { line: "c/", negatedBy: "!/c" }, { line: "d/" }],
+  };
+  const none = { ...change, type: "unchanged", lines: [], skippedLines: [{ line: "b/" }] };
+  const lines = (
+    /** @type {object} */ value,
+    /** @type {boolean} */ dryRun,
+    /** @type {{ namePath?: boolean }} */ options = {},
+  ) => ignoreChangeLines(/** @type {any} */ (value), dryRun, options);
+
+  assert.deepEqual(lines(change, true), [
+    'Would add the stryker block: "a/"',
+    'Already there, so the stryker block leaves it out: "b/", "d/"',
+    'Already there, so the stryker block leaves it out, but the later line "!/c" negates it: "c/"',
+  ]);
+  assert.deepEqual(lines(none, false), ['Already there, so it needs no stryker block: "b/"']);
+  assert.deepEqual(lines(none, true, { namePath: true }), [
+    'Already in .gitignore, so it needs no stryker block: "b/"',
+  ]);
+  // A dropped block names the lines it held, if any.
+  assert.deepEqual(lines({ ...none, type: "update", removedLines: [] }, true), [
+    "Would remove the empty stryker block",
+    'Already there, so it needs no stryker block: "b/"',
+  ]);
+  assert.deepEqual(lines({ ...none, type: "update", removedLines: ["old/"] }, false), [
+    'Removed the stryker block: "old/"',
+    'Already there, so it needs no stryker block: "b/"',
+  ]);
+});
+
+test("a skipped hook line is listed as already there, and a dropped block is named", () => {
+  const change = {
+    artifact: "skill-code-review",
+    path: ".vite-hooks/pre-commit",
+    kind: "vite-hook",
+    type: "unchanged",
+    skippedLines: [{ line: "run a" }],
+  };
+  const texts = (/** @type {object} */ value) =>
+    applySummaryLines(
+      emptyResult({
+        recipe: { version: 1, integrations: [], ai: [{ id: "skill-code-review" }] },
+        wiringChanges: /** @type {any} */ ([value]),
+      }),
+    ).map(({ text }) => text.trim());
+  const skipped =
+    '.vite-hooks/pre-commit already holds its line outside a Calavera block, so it needs no block: "run a"';
+
+  assert.ok(texts(change).includes(skipped), texts(change).join("\n"));
+  const dropped = texts({ ...change, type: "update", removedBlock: "" });
+  assert.ok(
+    dropped.includes("Would remove its empty block from .vite-hooks/pre-commit"),
+    dropped.join("\n"),
+  );
+  assert.ok(dropped.includes(skipped));
+  assert.ok(
+    texts({ ...change, type: "update", removedBlock: "run b" }).includes(
+      'Would remove its block from .vite-hooks/pre-commit: "run b"',
+    ),
   );
 });

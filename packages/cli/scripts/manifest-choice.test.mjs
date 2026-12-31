@@ -8,6 +8,7 @@
 // PATH record what apply ran.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import test from "node:test";
@@ -20,8 +21,12 @@ import { applyRecipeObject, initRecipe, parseArgs } from "../src/index.js";
 import { callMcpTool, createMcpServer } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { createEmptyState, normalizeState } from "../src/state.js";
-import { listingViolations, namedItems } from "../../../scripts/rehearsal-checks.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import {
+  cleanupViolations,
+  listingViolations,
+  namedItems,
+} from "../../../scripts/rehearsal-checks.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 import {
   copyReleaseFixture,
   createTemporaryFixture,
@@ -261,6 +266,7 @@ test("a non-interactive apply without a choice reports the three choices and sto
 
 test("create-here writes the manifest and the recipe's files only in the inspected directory, with the ancestor's verdict", async () => {
   await using workspace = await directoryUnderManagedWorkspace();
+  await startManaged(workspace.project);
   const before = await snapshotDirectory(workspace.root);
   const outsideProject = (/** @type {Record<string, string>} */ snapshot) =>
     Object.fromEntries(
@@ -362,6 +368,7 @@ function checkFromRoot(root, file = "package.json") {
 // longer records that Calavera created the file, so a later apply leaves the person's edits alone.
 test("create-here formats the package.json it creates, so vp fmt --check from the workspace root accepts it", async () => {
   await using workspace = await directoryUnderManagedWorkspace();
+  await startManaged(workspace.project);
 
   const applied = await runCli(workspace, ["apply", "--yes", "--manifest-choice", "create-here"]);
   assert.equal(applied.code, 0, applied.stderr);
@@ -387,18 +394,35 @@ test("create-here formats the package.json it creates, so vp fmt --check from th
   assert.deepEqual(Object.keys(after), Object.keys(edited));
 });
 
+/**
+ * Runs create-here so that it stops after it has created package.json: the recipe selects an
+ * artifact, and no registry answers. A file of the person's stops apply before it creates
+ * package.json (ADR-0031, Decision 6). The recipe is put back afterward.
+ *
+ * @param {Awaited<ReturnType<typeof directoryUnderManagedWorkspace>>} workspace
+ */
+async function stopAfterCreatingManifest(workspace) {
+  const config = join(workspace.project, "calavera.config.json");
+  const saved = await readFile(config, "utf8");
+  await writeFile(config, json({ ...JSON.parse(saved), ai: [{ id: "skill-project-goal" }] }));
+  const stopped = await runCli(workspace, ["apply", "--yes", "--manifest-choice", "create-here"], {
+    npm_config_registry: "http://127.0.0.1:9/",
+    npm_config_fetch_retries: "0",
+  });
+  await writeFile(config, saved);
+  assert.notEqual(stopped.code, 0, "apply did not stop without a registry");
+  await readFile(join(workspace.project, "package.json"), "utf8");
+  return stopped;
+}
+
 // #1085: a check that stops apply after init has written package.json leaves the file formatted,
 // so the run that follows, which finds a package.json and needs no manifest choice, still writes a
 // file the workspace root's vp fmt --check accepts.
 test("create-here formats the package.json it creates even when a later check stops apply", async () => {
   await using workspace = await directoryUnderManagedWorkspace();
-  await writeFile(join(workspace.project, "knip.json"), "{}\n");
+  const stopped = await stopAfterCreatingManifest(workspace);
+  assert.match(stopped.stderr, /skill-project-goal/);
 
-  const stopped = await runCli(workspace, ["apply", "--yes", "--manifest-choice", "create-here"]);
-  assert.notEqual(stopped.code, 0, "apply did not stop at the existing knip.json");
-  assert.match(stopped.stderr, /knip\.json/);
-
-  await rm(join(workspace.project, "knip.json"));
   const applied = await runCli(workspace, ["apply", "--yes"]);
   assert.equal(applied.code, 0, applied.stderr);
 
@@ -426,18 +450,13 @@ test("apply keeps the key order of a package.json that already exists below a Vi
 // Calavera created package.json as soon as init has written it.
 test("create-here with Bun keeps the created package.json formatted across a stop and a retry", async () => {
   await using workspace = await directoryUnderManagedWorkspace({ packageManager: "bun" });
-  await writeFile(join(workspace.project, "knip.json"), "{}\n");
-
-  const stopped = await runCli(workspace, ["apply", "--yes", "--manifest-choice", "create-here"]);
-  assert.notEqual(stopped.code, 0, "apply did not stop at the existing knip.json");
+  await stopAfterCreatingManifest(workspace);
   const state = JSON.parse(await readFile(join(workspace.project, ".calavera/state.json"), "utf8"));
   assert.equal(
     typeof state.createdPackageJSON?.hash,
     "string",
     "the stopped apply did not record the created file",
   );
-
-  await rm(join(workspace.project, "knip.json"));
 
   // C8: the dry run is the approval boundary, so it says that apply reorders the keys of the
   // existing package.json, and why, in the human output and in --json.
@@ -469,6 +488,7 @@ test("create-here with Bun keeps the created package.json formatted across a sto
     [],
     dryRun.stdout,
   );
+  assert.deepEqual(cleanupViolations(dryRun.stdout, planned.removals), []);
 
   const applied = await runCli(workspace, ["apply", "--yes"]);
   assert.equal(applied.code, 0, applied.stderr);
@@ -503,6 +523,7 @@ test("the state keeps the record that Calavera created package.json, and refuses
 // that runs the install formats the file again after vp add -D appends devDependencies.
 test("create-here with --no-install, then apply with the install, leaves a package.json the root accepts", async () => {
   await using workspace = await directoryUnderManagedWorkspace();
+  await startManaged(workspace.project);
 
   const skipped = await runCli(workspace, [
     "apply",
@@ -523,13 +544,11 @@ test("create-here with --no-install, then apply with the install, leaves a packa
 // person puts in its place after a stopped apply keeps their key order.
 test("a package.json the person puts in place after a stopped create-here apply keeps its key order", async () => {
   await using workspace = await directoryUnderManagedWorkspace();
-  await writeFile(join(workspace.project, "knip.json"), "{}\n");
-  const stopped = await runCli(workspace, ["apply", "--yes", "--manifest-choice", "create-here"]);
-  assert.notEqual(stopped.code, 0, "apply did not stop at the existing knip.json");
+  await startManaged(workspace.project);
+  await stopAfterCreatingManifest(workspace);
 
   const theirs = { version: "2.0.0", name: "fresh", type: "module", private: true };
   await writeFile(join(workspace.project, "package.json"), json(theirs));
-  await rm(join(workspace.project, "knip.json"));
   // The dry run names no formatting, because apply leaves the person's file as it is.
   const dryRunJSON = await runCli(workspace, ["apply", "--dry-run", "--json"]);
   assert.equal(dryRunJSON.code, 0, dryRunJSON.stderr);
@@ -591,6 +610,7 @@ test("create-here formats the created package.json on the next apply when the fo
 // a plain write never does.
 test("the dry run reports a created package.json the formatter would leave as it is as unchanged", async () => {
   await using workspace = await directoryUnderManagedWorkspace();
+  await startManaged(workspace.project);
   await writeFile(join(workspace.project, ".oxfmtrc.json"), json({ useTabs: true }));
 
   const applied = await runCli(workspace, [
@@ -630,6 +650,10 @@ test("create-here formats the created package.json on the next apply when the in
     /To finish the install, run apply again, which installs and formats package\.json, or run the install command in /,
   );
   assert.notEqual((await checkFromRoot(workspace.root)).code, 0);
+  // The failed run leaves this state on disk, so it says that Calavera does not manage the project
+  // (#1604), and the next apply finishes the cleanup too.
+  const left = await readFile(join(workspace.project, ".calavera/state.json"), "utf8");
+  assert.equal(JSON.parse(left).managed, false);
 
   const applied = await runCli(workspace, ["apply", "--yes"]);
   assert.equal(applied.code, 0, applied.stderr);
@@ -1069,6 +1093,8 @@ test("an interactive create-here creates package.json without asking again, then
       applyRecipeObject(structuredClone(recipe), {
         noInstall: true,
         askForManifestChoice: async () => "create-here",
+        // The recipe is here, so the run asks before it removes it.
+        confirmOverwrites: async () => true,
       }),
     );
     assert.equal(result.manifestDecision?.choice, "create-here");
@@ -1214,7 +1240,7 @@ test("apply-at-ancestor names the recipe when the ancestor has both a recipe and
   );
 });
 
-test("apply_recipe names the recipe file it wrote: none for abandon, the ancestor's for apply-at-ancestor", async () => {
+test("apply_recipe names the recipe file it wrote: none for abandon, and none after a finished cleanup in the ancestor", async () => {
   await using fixture = await directoryUnderUnmanagedProject();
 
   const abandoned = await inDirectory(fixture.project, false, () =>
@@ -1226,11 +1252,10 @@ test("apply_recipe names the recipe file it wrote: none for abandon, the ancesto
   const applied = await inDirectory(fixture.project, false, () =>
     callMcpTool("apply_recipe", { recipe, noInstall: true, manifestChoice: "apply-at-ancestor" }),
   );
-  assert.equal(applied.configWritten, join(fixture.root, "calavera.config.json"));
-  assert.deepEqual(
-    JSON.parse(await readFile(join(fixture.root, "calavera.config.json"), "utf8")).integrations,
-    recipe.integrations,
-  );
+  // A managed ancestor stops this choice, so the cleanup removes the recipe (ADR-0035, Decision 4).
+  assert.equal(applied.configWritten, null);
+  assert.equal(applied.result.managed, false);
+  assert.equal(existsSync(join(fixture.root, "calavera.config.json")), false);
   assert.deepEqual(await snapshotDirectory(fixture.project), projectBefore);
 });
 

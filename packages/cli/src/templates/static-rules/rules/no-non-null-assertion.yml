@@ -1,0 +1,7 @@
+id: no-non-null-assertion
+language: TypeScript
+severity: error
+message: "`!` claims the value is not null or undefined without checking it."
+note: "Check for `undefined` or `null` and handle that case."
+rule:
+  kind: non_null_expression

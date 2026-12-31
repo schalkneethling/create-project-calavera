@@ -59,6 +59,8 @@ reports/mutation/
 
 Blocks are appended in catalog order. Apply does not remove a line from a block because the person's own lines already list it, because the block must stay exactly what apply recorded for an edit to be detectable. A pattern listed twice in `.gitignore` is harmless.
 
+> **Note (2026-12-26, #1602):** ADR-0033, Decision 6, changes the last paragraph. Apply leaves out of the block, and out of its record, each line that `.gitignore` holds outside Calavera's blocks, and writes no block when no line is missing. A line that is already in Calavera's own block stays there. An edit is still detectable, because the record holds the lines of the block, not the lines the catalog declares. The rule covers the `artifact-cache` block of Amendment 1 too, so a line the person moves from a block to their own lines is not a conflict while the recipe selects the integration. For an integration the recipe no longer selects, the emptied block still stops apply with its remedy, as an edited one does.
+
 ### 3. The state record
 
 `.calavera/state.json` gains `gitignoreBlocks`, a list of `{ "integration": "<id>", "lines": ["<line>", ...] }`, one entry for each block in the file after apply. It is the only way apply can tell its own unchanged block from one the person edited. `.htmlvalidateignore` needs no new record, because the managed-file hash already covers the whole file.
@@ -117,6 +119,8 @@ The cache is not an integration, but the block works exactly as Decisions 2 to 5
 - The owner id is `artifact-cache`, so the markers are `# calavera:artifact-cache:start` and `# calavera:artifact-cache:end`, and the block holds the single line `.calavera/cache/`.
 
   > **Note (2026-12-02, #613):** ADR-0024, Decision 5, adds two lines to the block: `.calavera/apply-plan.json`, the plan a dry run writes for the apply that follows it, and `.calavera/apply-plan.json.*.tmp`, the pattern of the temporary files the dry run writes the plan through. The next apply updates an unedited block that an earlier release wrote. The block lists these two lines after `.calavera/cache/` and the transaction lock lines that #611 added. When and why the block is planned does not change.
+
+  > **Note (2026-12-23, #1599):** ADR-0030, Decision 9, moves the plan to `.calavera/tmp/apply-plan.json`, in a folder that ignores itself, and takes the two plan lines out of the block again. The next apply updates an unedited block that lists them.
 
 - Apply plans the block while the recipe selects an artifact package, because apply then resolves packages through the cache, and while `.calavera/cache` exists, because a recipe that drops its artifacts leaves the cache behind. It is planned after the integrations' blocks, so a new block is appended after theirs.
 - The record goes into `gitignoreBlocks` with `artifact-cache` in the `integration` field. The field keeps its name, because renaming it would change the state file every applied project holds. The Alternatives section noted that an artifact id and an integration id can be equal, so artifacts would need their own record key. That does not apply here, because `artifact-cache` names Calavera's cache, not an artifact, and a test fails if a catalog integration takes that id.

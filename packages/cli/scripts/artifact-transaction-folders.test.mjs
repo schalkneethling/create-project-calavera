@@ -20,6 +20,7 @@ import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { STAGING_ROOT } from "../src/staging-leftovers.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 const WARNING = `Calavera could not remove ${TRANSACTION_ROOT} (EPERM). Remove it once it is empty and ${TRANSACTION_PATH} is gone.`;
 const RECIPE = { ...buildRecipe("minimal", [], "npm"), ai: [{ id: "skill-code-review" }] };
@@ -61,15 +62,16 @@ async function assertNoStagingFolders() {
   assert.equal(await exists(STAGING_ROOT), false, `${STAGING_ROOT} is not created`);
 }
 
-/** @param {"install" | "update"} artifactAction */
-function artifactCommand(artifactAction) {
+/** Makes the project a managed one whose recipe selects an artifact that is not installed yet. */
+async function manageProjectWithRecipe() {
+  await startManaged();
+  await writeFile("calavera.config.json", `${JSON.stringify(RECIPE, null, 2)}\n`);
+}
+
+/** Runs `artifacts install`, which shares its transaction and its cleanup with `artifacts update`. */
+function install() {
   return runArtifactCommand(
-    {
-      config: "calavera.config.json",
-      dryRun: false,
-      artifactAction,
-      ...(artifactAction === "update" ? { artifactId: "skill-code-review" } : {}),
-    },
+    { config: "calavera.config.json", dryRun: false, artifactAction: "install" },
     stubRegistry(new Map([["skill-code-review", "0.3.0"]])),
   );
 }
@@ -87,36 +89,23 @@ test("apply that installs an artifact leaves no empty transaction or staging fol
   });
 });
 
-for (const artifactAction of /** @type {const} */ (["install", "update"])) {
-  test(`artifacts ${artifactAction} leaves no empty transaction or staging folder`, async () => {
-    await inProject(async () => {
-      await applyRecipeObject(
-        buildRecipe("minimal", [], "npm"),
-        APPLY_OPTIONS,
-        stubRegistry(new Map()),
-      );
-      await writeFile("calavera.config.json", `${JSON.stringify(RECIPE, null, 2)}\n`);
-      if (artifactAction === "update") await artifactCommand("install");
+test("artifacts install leaves no empty transaction or staging folder", async () => {
+  await inProject(async () => {
+    await manageProjectWithRecipe();
 
-      await artifactCommand(artifactAction);
+    await install();
 
-      assert.ok(await exists(".agents/skills/code-review"));
-      await assertNoStagingFolders();
-    });
+    assert.ok(await exists(".agents/skills/code-review"));
+    await assertNoStagingFolders();
   });
-}
+});
 
 test("an install keeps a transaction folder that holds something it did not put there", async () => {
   await inProject(async () => {
-    await applyRecipeObject(
-      buildRecipe("minimal", [], "npm"),
-      APPLY_OPTIONS,
-      stubRegistry(new Map()),
-    );
-    await writeFile("calavera.config.json", `${JSON.stringify(RECIPE, null, 2)}\n`);
+    await manageProjectWithRecipe();
     await mkdir(join(TRANSACTION_ROOT, "other"), { recursive: true });
 
-    await artifactCommand("install");
+    await install();
 
     assert.deepEqual(await readdir(TRANSACTION_ROOT), ["other"]);
   });
@@ -124,12 +113,7 @@ test("an install keeps a transaction folder that holds something it did not put 
 
 test("an install that fails before it commits leaves no empty transaction folder", async () => {
   await inProject(async () => {
-    await applyRecipeObject(
-      buildRecipe("minimal", [], "npm"),
-      APPLY_OPTIONS,
-      stubRegistry(new Map()),
-    );
-    await writeFile("calavera.config.json", `${JSON.stringify(RECIPE, null, 2)}\n`);
+    await manageProjectWithRecipe();
     const registry = stubRegistry(new Map([["skill-code-review", "0.3.0"]]), {
       failFor: "skill-code-review",
       error: new Error("The registry is not reachable."),
@@ -152,15 +136,10 @@ test("an install that fails before it commits leaves no empty transaction folder
 // leftover whose remedy is to remove it.
 test("a transactions folder that cannot be removed gets one warning, no leftover, and the install finishes", async (t) => {
   await inProject(async () => {
-    await applyRecipeObject(
-      buildRecipe("minimal", [], "npm"),
-      APPLY_OPTIONS,
-      stubRegistry(new Map()),
-    );
-    await writeFile("calavera.config.json", `${JSON.stringify(RECIPE, null, 2)}\n`);
+    await manageProjectWithRecipe();
     const rmdir = fsPromises.rmdir;
     t.mock.method(fsPromises, "rmdir", (/** @type {string} */ path, ...rest) =>
-      path === TRANSACTION_ROOT
+      resolve(path) === resolve(TRANSACTION_ROOT)
         ? Promise.reject(
             Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }),
           )
@@ -173,7 +152,7 @@ test("a transactions folder that cannot be removed gets one warning, no leftover
     });
     const warn = t.mock.method(console, "warn", () => {});
 
-    const result = await artifactCommand("install");
+    const result = await install();
 
     assert.ok(await exists(".agents/skills/code-review"));
     assert.deepEqual(result.temporaryFolderLeftovers, []);
@@ -210,7 +189,7 @@ test("a rollback that cannot remove the emptied transactions folder warns, and s
     t.mock.restoreAll();
     const rmdir = fsPromises.rmdir;
     t.mock.method(fsPromises, "rmdir", (/** @type {string} */ path, ...rest) =>
-      path === TRANSACTION_ROOT
+      resolve(path) === resolve(TRANSACTION_ROOT)
         ? Promise.reject(
             Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }),
           )
@@ -231,12 +210,7 @@ test("a rollback that cannot remove the emptied transactions folder warns, and s
 // before the install's own cleanup runs, so the cache block removes the empty folder itself.
 test("artifacts install whose cache block fails before it commits leaves no empty transaction folder", async (t) => {
   await inProject(async () => {
-    await applyRecipeObject(
-      buildRecipe("minimal", [], "npm"),
-      APPLY_OPTIONS,
-      stubRegistry(new Map()),
-    );
-    await writeFile("calavera.config.json", `${JSON.stringify(RECIPE, null, 2)}\n`);
+    await manageProjectWithRecipe();
     const writeFileOriginal = fsPromises.writeFile;
     t.mock.method(fsPromises, "writeFile", (/** @type {string} */ path, ...rest) =>
       String(path).endsWith(join("records", "state.json"))
@@ -249,7 +223,7 @@ test("artifacts install whose cache block fails before it commits leaves no empt
       syncBuiltinESMExports();
     });
 
-    await assert.rejects(artifactCommand("install"), /ENOSPC/);
+    await assert.rejects(install(), /ENOSPC/);
 
     await assertNoStagingFolders();
   });

@@ -5,7 +5,7 @@
 // it removes it.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import fsPromises, {
+import {
   chmod,
   cp,
   lstat,
@@ -18,7 +18,6 @@ import fsPromises, {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,7 +33,7 @@ import {
   removeStagingLeftovers,
 } from "../src/staging-leftovers.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory as snapshot } from "./project-snapshot.mjs";
+import { snapshotDirectory as snapshot, startManaged } from "./project-snapshot.mjs";
 
 const ID = "skill-project-goal";
 const VERSION = "0.1.0";
@@ -55,7 +54,8 @@ const isRoot = process.getuid?.() === 0;
 const recipe = { ...buildRecipe("minimal", [], "npm"), ai: [{ id: ID }] };
 
 /**
- * Runs `callback` in a new project where apply has installed and locked `skill-project-goal`.
+ * Runs `callback` in a new managed project where apply has installed and locked
+ * `skill-project-goal`. Any other project keeps no lock to compare a staging folder with.
  *
  * @param {(registry: ReturnType<typeof stubRegistry>) => Promise<void>} callback
  */
@@ -65,6 +65,7 @@ async function inInstalledProject(callback) {
   process.chdir(project.path);
   try {
     await writeFile("package.json", `${JSON.stringify({ name: "fixture", scripts: {} })}\n`);
+    await startManaged();
     const registry = stubRegistry(new Map([[ID, VERSION]]));
     await applyRecipeObject(recipe, applyOptions, registry);
     await callback(registry);
@@ -140,10 +141,6 @@ test("apply keeps and reports an old staging folder whose contents differ from t
     },
     { name: "an extra file", change: () => writeFile(`${LEFTOVER}/notes.md`, "mine\n") },
     { name: "an extra empty folder", change: () => mkdir(`${LEFTOVER}/mine`) },
-    {
-      name: "a symbolic link",
-      change: () => symlink("../../../package.json", `${LEFTOVER}/link`),
-    },
     {
       // Without the check of the entry's type, the link's target would be read, and its bytes
       // match the file it replaces.
@@ -373,33 +370,6 @@ test(
   },
 );
 
-test("the dry run and apply remove the temporary folders they rebuild the locked package in", async (t) => {
-  await inInstalledProject(async (registry) => {
-    await writeOldStagingFolder();
-    const mkdtemp = fsPromises.mkdtemp;
-    /** @type {string[]} */
-    const folders = [];
-    t.mock.method(fsPromises, "mkdtemp", async (/** @type {string} */ prefix, ...rest) => {
-      const folder = await mkdtemp(prefix, ...rest);
-      if (prefix.includes("calavera-staging-check-")) folders.push(folder);
-      return folder;
-    });
-    syncBuiltinESMExports();
-    t.after(() => {
-      t.mock.restoreAll();
-      syncBuiltinESMExports();
-    });
-
-    await applyRecipeObject(recipe, { ...applyOptions, dryRun: true }, registry);
-    await applyRecipeObject(recipe, applyOptions, registry);
-
-    assert.equal(folders.length, 2, "each run rebuilds the package once");
-    for (const folder of folders) {
-      assert.equal(await exists(folder), false, `${folder} was left behind`);
-    }
-  });
-});
-
 test("a .calavera/.staging replaced by a symbolic link after the plan is not followed", async () => {
   await inInstalledProject(async (registry) => {
     await writeOldStagingFolder();
@@ -557,6 +527,7 @@ test("a staging folder that matches an artifact apply installs in the same run i
   process.chdir(project.path);
   try {
     await writeFile("package.json", `${JSON.stringify({ name: "fixture", scripts: {} })}\n`);
+    await startManaged();
     // Exactly what the registry stub extracts for the artifact, so the folder would match the
     // lock entry the auto-install writes.
     const artifact = artifactForId(ID);

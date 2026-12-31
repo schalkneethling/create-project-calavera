@@ -18,7 +18,7 @@ import { isPlainObject } from "./utils/guards.js";
  * @property {boolean} updateAvailable
  * @property {string | null} releaseNotesUrl
  * @property {string | null} updateCommand
- * @property {string | null} installCommand The `artifacts install` command, for a selection without a lock entry, which it installs, and for a lock entry that the phase function classifies as not selected and `missing`, which it drops when it can also install the recipe's selections (#1111). Null otherwise.
+ * @property {string | null} installCommand The `artifacts install` command, for a selection without a lock entry, which it installs, and for a lock entry that the phase function classifies as not selected and `missing`, which it drops when it can also install the recipe's selections (#1111). In a project that Calavera does not manage, the `apply --dry-run` command for a selection without a lock entry, and null while Calavera cannot tell whether it manages the project (ADR-0035, Decision 4). Null otherwise.
  * @property {UpdateCheckFailure | null} updateCheckFailure Why `--check-updates` could not look up this artifact's channel, or null when the lookup succeeded or did not run (#993).
  * @property {{ name: string, reason: string }} condition The artifact's condition and its reason, from the phase function (ADR-0020, Decision 3). It decides the artifact's level in both doctors.
  * @property {{ path: string, comparedVersion: string | null, matches: boolean | null, notCompared: string | null, reason: string }[]} unrecordedFiles Each output of a selection without a lock entry that already exists without a state record, compared offline against the artifact cache, with the note's words (ADR-0020, Decision 3). Always present, and empty for a lock entry.
@@ -36,7 +36,7 @@ import { isPlainObject } from "./utils/guards.js";
  *
  * @typedef {{ level: "info" | "warn" | "error", message: string }} PhaseLine
  * @typedef {{ path: string | null, kind: string | null, reason: string }} FormatterFailureFinding
- * @typedef {{ command: string, artifacts: ArtifactStatusEntry[], offline: boolean, updateAllCommand: string | null, checkUpdatesCommand: string | null, updateAllBlockedBy: string[], ok: boolean, phase: string, phaseLine: PhaseLine, phaseNotes: string[], formatterFailures: FormatterFailureFinding[], managedFilePlanProblem: string | null, cacheBlockProblem: string | null, rollbackFiles?: string[] | null }} ArtifactStatusReport
+ * @typedef {{ command: string, managed: boolean | null, managedBy?: string, artifacts: ArtifactStatusEntry[], offline: boolean, updateAllCommand: string | null, checkUpdatesCommand: string | null, updateAllBlockedBy: string[], ok: boolean, phase: string, phaseLine: PhaseLine, formatterFailures: FormatterFailureFinding[], managedFilePlanProblem: string | null, cacheBlockProblem: string | null, rollbackFiles?: string[] | null }} ArtifactStatusReport
  * @typedef {{ level: "info" | "success" | "warn" | "error", message: string }} ReportLine
  * @typedef {{ id: string, version: string, tag: "latest" | "next" }} RemovedLockEntry
  */
@@ -203,17 +203,16 @@ export function isArtifactHealthy(artifact) {
 
 /**
  * The lines `artifacts status` and `artifacts doctor` print first (ADR-0020, Decision 4): the phase
- * line, the notes about the `ejected` marker, and the managed-file check's formatter failures and
+ * line, and the managed-file check's formatter failures and
  * plan problem, which artifacts doctor reports as errors and status as notes. During a pending
  * transaction, each file the rollback would replace or remove follows the phase line.
  *
- * @param {Pick<ArtifactStatusReport, "command" | "phase" | "phaseLine" | "phaseNotes" | "formatterFailures" | "managedFilePlanProblem" | "cacheBlockProblem" | "rollbackFiles">} result
+ * @param {Pick<ArtifactStatusReport, "command" | "phase" | "phaseLine" | "formatterFailures" | "managedFilePlanProblem" | "cacheBlockProblem" | "rollbackFiles">} result
  * @returns {ReportLine[]}
  */
 export function formatPhaseReport(result) {
   /** @type {ReportLine[]} */
   const lines = [{ level: result.phaseLine.level, message: result.phaseLine.message }];
-  for (const message of result.phaseNotes) lines.push({ level: "info", message });
   /** @type {ReportLine["level"]} */
   const checkLevel = result.command === "artifacts doctor" ? "error" : "info";
   for (const { reason } of result.formatterFailures) {
@@ -254,9 +253,15 @@ export function formatArtifactStatus(result) {
     return lines;
   }
 
-  const notSelected = result.artifacts.some(({ selected }) => selected)
-    ? NOT_SELECTED
-    : NOTHING_SELECTED;
+  // ADR-0035, Decision 4: `artifacts install` and `artifacts update` stop in such a project.
+  const notManaged = result.managed === false;
+  const isModeUnknown = result.managed === null;
+  const notSelected =
+    notManaged || isModeUnknown
+      ? "  Not selected: the recipe no longer selects this artifact."
+      : result.artifacts.some(({ selected }) => selected)
+        ? NOT_SELECTED
+        : NOTHING_SELECTED;
   /**
    * The note under a lock entry the recipe no longer selects. A leftover entry's note is a
    * warning, as its line is, so the two stay together on stderr (#1111).
@@ -326,9 +331,11 @@ export function formatArtifactStatus(result) {
       }
       if (present) {
         info(`  ${artifact.condition.reason}`);
-        info(`  Record it in the lock: ${artifact.installCommand}`);
-      } else {
-        info(`  Install: ${artifact.installCommand}`);
+        if (!notManaged && !isModeUnknown) {
+          info(`  Record it in the lock: ${artifact.installCommand}`);
+        }
+      } else if (artifact.installCommand !== null) {
+        info(`  Install: ${artifact.installCommand}${notManaged ? ", and then apply" : ""}`);
       }
       unrecordedNotes(artifact);
       continue;
@@ -355,7 +362,7 @@ export function formatArtifactStatus(result) {
         `  Release notes: ${artifact.releaseNotesUrl ?? "none, because the package metadata names no GitHub repository and package directory to link to"}`,
       );
       info(
-        `  Update: ${artifact.updateCommand ?? "the recipe does not select this artifact, so artifacts update cannot update it"}`,
+        `  Update: ${artifact.updateCommand ?? (notManaged ? "Calavera does not manage this project, so artifacts update does not work here" : isModeUnknown ? "none until Calavera can tell whether it manages this project" : "the recipe does not select this artifact, so artifacts update cannot update it")}`,
       );
     } else {
       const current = result.offline ? "" : ", up to date";
@@ -420,7 +427,7 @@ export function formatArtifactStatus(result) {
  * names each artifact with a problem and each other check that failed, so a person or an agent
  * can tell a healthy project from a broken one without reading every line.
  *
- * @param {Pick<ArtifactStatusReport, "ok" | "artifacts" | "phase" | "phaseLine" | "formatterFailures" | "managedFilePlanProblem" | "cacheBlockProblem">} result
+ * @param {Pick<ArtifactStatusReport, "ok" | "artifacts" | "phase" | "phaseLine" | "formatterFailures" | "managedFilePlanProblem" | "cacheBlockProblem" | "managed">} result
  * @returns {ReportLine[]}
  */
 export function artifactDoctorVerdict(result) {
@@ -438,7 +445,7 @@ export function artifactDoctorVerdict(result) {
     const several = notInstalled.length > 1;
     lines.push({
       level: "warn",
-      message: `Selected ${several ? "artifacts" : "artifact"} not installed yet: ${ids}. Run ${one.installCommand}, or apply, to install ${several ? "them" : "it"}.`,
+      message: `Selected ${several ? "artifacts" : "artifact"} not installed yet: ${ids}.${one.installCommand === null ? "" : ` Run ${one.installCommand}, ${result.managed === false ? "and then" : "or"} apply, to install ${several ? "them" : "it"}.`}`,
     });
   }
   // #993: a failed update check is not a problem with the installed files, so it leaves `ok` and

@@ -832,6 +832,12 @@ fieldset {
   gap: var(--space-md);
 }
 
+.recipe-commands {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4xl);
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -880,6 +886,26 @@ fieldset {
   max-block-size: 40rem;
   overflow: auto;
   padding: var(--space-xl);
+}
+
+/* Problems that keep the recipe on the page */
+
+.problem {
+  color: var(--coral-deep);
+  font-weight: 700;
+}
+
+/* Out of the flex flow while empty, so it adds no gap. It stays rendered, as a live region must. */
+.problem:empty {
+  position: absolute;
+}
+
+.row-problem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding-block: 0 var(--space-md);
+  padding-inline: 2.875rem var(--space-xl);
 }
 
 /* Footer */

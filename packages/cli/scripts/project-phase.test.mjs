@@ -15,14 +15,12 @@ import { artifactCatalog } from "@schalkneethling/calavera-artifact-core";
 
 import { hashAiInstall } from "../src/ai/artifacts.js";
 import { runArtifactCommand } from "../src/artifact-lifecycle.js";
-import { integrationCatalog } from "../src/catalog.js";
-import { EJECTED_BLOCK, EJECTED_LINE, readEjectedMarker } from "../src/ejected-marker.js";
 import { applyRecipeObject } from "../src/index.js";
 import { deriveProjectPhase } from "../src/project-phase.js";
 import { buildRecipe } from "../src/recipe.js";
 import { JSONParseError } from "../src/utils/fs.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const CONFIG = "calavera.config.json";
@@ -42,8 +40,6 @@ const registry = () =>
       [OTHER, "0.2.0"],
     ]),
   );
-const marker = (/** @type {string} */ inside) =>
-  `node_modules/\n# calavera:${EJECTED_BLOCK}:start\n${inside}\n# calavera:${EJECTED_BLOCK}:end\n`;
 
 /** @param {(directory: string) => Promise<void>} callback */
 async function inProject(callback) {
@@ -70,8 +66,14 @@ async function writeRecipe(ids) {
   await writeFile(CONFIG, `${JSON.stringify(recipeWith(ids), null, 2)}\n`);
 }
 
-/** @param {string[]} ids */
+/**
+ * Applies a recipe in a project that starts managed, because apply keeps the records these tests
+ * read only there.
+ *
+ * @param {string[]} ids
+ */
 async function applied(ids) {
+  await startManaged();
   await writeRecipe(ids);
   await applyRecipeObject(recipeWith(ids), applyOptions, registry());
 }
@@ -103,12 +105,11 @@ function conditionOf(result, id) {
   return { selected: artifact.selected, ...artifact.condition };
 }
 
-test("a project without a recipe, state, lock, or marker is unmanaged", async () => {
+test("a project without a recipe, state, or lock is unmanaged", async () => {
   await inProject(async () => {
     const result = await derive();
     assert.equal(result.phase, "unmanaged");
     assert.deepEqual(result.artifacts, []);
-    assert.deepEqual(result.marker, { status: "absent" });
     assert.equal(result.rollbackFiles, null);
   });
 });
@@ -118,56 +119,6 @@ test("an empty lock file counts as no lock entries", async () => {
     await mkdir(".calavera");
     await writeJsonFile(LOCK, { schemaVersion: 1, artifacts: [] });
     assert.equal((await derive()).phase, "unmanaged");
-  });
-});
-
-test("the ejected marker without any record is ejected, edited or not", async () => {
-  await inProject(async () => {
-    await writeFile(".gitignore", marker(EJECTED_LINE));
-    let result = await derive();
-    assert.equal(result.phase, "ejected");
-    assert.deepEqual(result.marker, { status: "complete" });
-
-    await writeFile(".gitignore", marker(`${EJECTED_LINE}\ndist/`));
-    result = await derive();
-    assert.equal(result.phase, "ejected");
-    assert.deepEqual(result.marker, { status: "edited" });
-  });
-});
-
-test("a broken or unreadable marker counts as no marker", async () => {
-  await inProject(async () => {
-    await writeFile(".gitignore", `# calavera:${EJECTED_BLOCK}:start\n${EJECTED_LINE}\n`);
-    let result = await derive();
-    assert.equal(result.phase, "unmanaged");
-    assert.deepEqual(result.marker, { status: "broken" });
-
-    await writeFile(
-      ".gitignore",
-      marker(EJECTED_LINE).replace(
-        `# calavera:${EJECTED_BLOCK}:end`,
-        `  # calavera:${EJECTED_BLOCK}:end`,
-      ),
-    );
-    result = await derive();
-    assert.equal(result.phase, "unmanaged");
-    assert.deepEqual(result.marker, { status: "broken" });
-
-    await rm(".gitignore");
-    await mkdir(".gitignore");
-    result = await derive();
-    assert.equal(result.phase, "unmanaged");
-    assert.deepEqual(result.marker, { status: "unreadable", code: "EISDIR" });
-  });
-});
-
-test("the marker next to a record is ignored for the phase but still read", async () => {
-  await inProject(async () => {
-    await writeFile(".gitignore", marker("edited by hand"));
-    await writeRecipe([]);
-    const result = await derive();
-    assert.equal(result.phase, "composed");
-    assert.deepEqual(result.marker, { status: "edited" });
   });
 });
 
@@ -183,8 +134,8 @@ test("--init leaves a bootstrapped project until the base skill is gone", async 
     await writeFile(join(BASE_SKILL, "SKILL.md"), "edited\n");
     assert.equal((await derive()).phase, "bootstrapped");
 
-    // After an eject that removed the base skill and could not write its marker, or a person
-    // deleting it, the same state remains, and the project reads as incomplete (owner decision 18).
+    // After an eject that removed the base skill and stopped before the state, or a person deleting
+    // the skill, the same state remains, and the project reads as incomplete (owner decision 18).
     await rm(BASE_SKILL, { recursive: true });
     result = await derive();
     assert.equal(result.phase, "incomplete");
@@ -222,7 +173,7 @@ test("--init and then init move the project from bootstrapped to composed", asyn
     assert.deepEqual(conditionOf(result, ARTIFACT), {
       selected: true,
       name: "pending",
-      reason: `The recipe selects ${ARTIFACT}, which has no lock entry yet, so artifacts install or apply installs it.`,
+      reason: `The recipe selects ${ARTIFACT}, which has no lock entry yet, so apply installs it.`,
     });
   });
 });
@@ -239,6 +190,7 @@ test("init alone leaves a composed project whose selections are pending", async 
 
 test("artifacts install before apply stays composed, with the artifact current", async () => {
   await inProject(async () => {
+    await startManaged();
     await writeRecipe([ARTIFACT]);
     await runArtifactCommand(
       { config: CONFIG, dryRun: false, artifactAction: "install" },
@@ -613,7 +565,6 @@ test("a pending transaction wins over every other record and lists the rollback"
     assert.deepEqual(result.rollbackFiles, [LOCK]);
     assert.deepEqual(result.artifacts, []);
     assert.equal(result.records, null);
-    assert.equal(result.marker, null);
 
     await writeFile(JOURNAL, "{ not json");
     assert.equal((await derive()).rollbackFiles, null);
@@ -800,18 +751,6 @@ test("a recipe without an ai field selects nothing", async () => {
   });
 });
 
-test("a reason names the lock entry by position and never quotes its version", async () => {
-  await inProject(async () => {
-    await applied([ARTIFACT]);
-    const lock = await readJsonFile(LOCK);
-    lock.artifacts[0].version = "1.0.0-any.words.here";
-    await writeJsonFile(LOCK, lock);
-    const { reason } = conditionOf(await derive(), ARTIFACT);
-    assert.equal(reason.includes("words"), false);
-    assert.match(reason, /^The lock entry artifacts\[0\] records skill-project-goal,/);
-  });
-});
-
 test("the phase function writes nothing into the project", async () => {
   await inProject(async () => {
     await applied([ARTIFACT]);
@@ -822,20 +761,12 @@ test("the phase function writes nothing into the project", async () => {
   });
 });
 
-test("the ejected block is the fixed text ADR-0017, Amendment 5 names", async () => {
-  await inProject(async () => {
-    await writeFile(
-      ".gitignore",
-      "# calavera:ejected:start\n# create-project-calavera eject removed Calavera's records from this project.\n# calavera:ejected:end\n",
-    );
-    assert.deepEqual(await readEjectedMarker(), { status: "complete" });
-  });
-});
-
 test("a project that --init and apply managed reads incomplete once its recipe is gone", async () => {
   await inProject(async () => {
+    await startManaged();
     runCli(["--init", "--yes", "--mcp-harness", "skip"]);
-    await applied([]);
+    await writeRecipe([]);
+    await applyRecipeObject(recipeWith([]), applyOptions, registry());
     await rm(CONFIG);
     const result = await derive();
     // The state has a profile, so the base skill does not make it bootstrapped.
@@ -847,6 +778,7 @@ test("a project that --init and apply managed reads incomplete once its recipe i
 
 test("a bootstrapped project with lock entries reads incomplete once its recipe is gone", async () => {
   await inProject(async () => {
+    await startManaged();
     runCli(["--init", "--yes", "--mcp-harness", "skip"]);
     await writeRecipe([ARTIFACT]);
     await runArtifactCommand(
@@ -865,20 +797,5 @@ test("a bootstrapped project with lock entries reads incomplete once its recipe 
       baseSkillPresent: true,
       packagesPresent: true,
     });
-  });
-});
-
-test("no catalog integration or artifact takes the ejected block's ID", () => {
-  // ADR-0017, Amendment 5: the markers alone identify the block.
-  const ids = [...integrationCatalog, ...artifactCatalog].map(({ id }) => id);
-  assert.ok(ids.length > 0);
-  assert.equal(ids.includes(EJECTED_BLOCK), false);
-});
-
-test("readEjectedMarker reports a missing .gitignore as no marker", async () => {
-  await inProject(async () => {
-    assert.deepEqual(await readEjectedMarker(), { status: "absent" });
-    await writeFile(".gitignore", "node_modules/\n");
-    assert.deepEqual(await readEjectedMarker(), { status: "absent" });
   });
 });

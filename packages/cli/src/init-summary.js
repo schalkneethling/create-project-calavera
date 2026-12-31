@@ -7,8 +7,12 @@
 import {
   APPLY_DRY_RUN_HEADLINE,
   applySummaryBody,
+  cleanupLines,
   completedApplyFindingLines,
+  completedHeadline,
+  laterInstallLines,
 } from "./apply-summary.js";
+import { overwriteLines } from "./overwrites.js";
 import { ITEM, info, pushGroup, warn } from "./summary-lines.js";
 import { temporaryFolderLeftoverLine } from "./utils/cleanup.js";
 import { pluralizeCount, style } from "./utils/text.js";
@@ -177,16 +181,19 @@ export function initSummaryLines(result) {
     // two share.
     const printed = new Set(applyDryRun.pointers);
     lines.push(
-      { level: "success", text: "Calavera apply complete." },
+      completedHeadline(applyResult),
       // ADR-0025, Decision 6: the apply records a kept script only when it writes, so its summary
       // names it once more, as the apply summary does.
       ...completedApplyFindingLines(applyResult),
+      ...overwriteLines(applyResult.overwrites, true),
       ...applyResult.pointers.filter((pointer) => !printed.has(pointer)).map(info),
       // #1033: apply finished, but a temporary folder it could not remove is still named.
       ...applyResult.temporaryFolderLeftovers.map((leftover) =>
         warn(temporaryFolderLeftoverLine(leftover)),
       ),
     );
+    pushGroup(lines, "Cleanup", cleanupLines(applyResult));
+    pushGroup(lines, "Next", laterInstallLines(applyResult));
   }
 
   return lines;

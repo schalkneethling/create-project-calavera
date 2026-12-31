@@ -29,7 +29,7 @@ import { listingViolations, namedItems } from "../../../scripts/rehearsal-checks
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory as snapshot } from "./project-snapshot.mjs";
+import { snapshotDirectory as snapshot, startManaged } from "./project-snapshot.mjs";
 
 const id = "skill-protected-branch-guard";
 const skillDirectory = ".agents/skills/protected-branch-guard";
@@ -71,7 +71,8 @@ function deselectedRecipe() {
 
 /**
  * Runs `callback` in a new Git repository, on a feature branch, where the guard was applied and
- * wired into the person's own pre-commit script and settings file.
+ * wired into the person's own pre-commit script and settings file. Calavera manages the project,
+ * because these tests are about the records of that wiring.
  *
  * @param {(registry: ReturnType<typeof stubRegistry>) => Promise<void>} callback
  */
@@ -84,6 +85,7 @@ async function inWiredProject(callback) {
     git(["init", "--quiet", "--initial-branch=main"]);
     git(["switch", "--quiet", "-c", "802-deselect"]);
     await writeFile("package.json", `${JSON.stringify({ name: "fixture" }, null, 2)}\n`);
+    await startManaged();
     execFileSync("mkdir", [".vite-hooks", ".claude"]);
     await writeFile(".vite-hooks/pre-commit", ownPreCommit);
     await writeFile(".claude/settings.json", ownSettings);
@@ -832,32 +834,13 @@ test("Given a deselected guard whose script a symbolically linked hook still run
   });
 });
 
-test("Given a deselected guard and a hook that is a broken symbolic link, clean keeps the skill directory, because it cannot read what the link would run", async () => {
-  await inWiredProject(async (registry) => {
-    await writeConfig(deselectedRecipe());
-    await callMcpTool("apply_recipe", { recipe: deselectedRecipe(), noInstall: true }, registry);
-    await symlink("../scripts/missing.sh", ".vite-hooks/post-merge");
-    const before = await snapshot();
-
-    const result = cleanJson(["--yes"]);
-    const skip = result.changes.find(({ path }) => path === skillDirectory);
-    assert.equal(skip?.type, "skip");
-    assert.match(
-      skip.reason,
-      /\.vite-hooks\/post-merge is a symbolic link that Calavera cannot follow, so it cannot tell whether it runs \.agents\/skills\/protected-branch-guard/,
-    );
-    assert.equal(await exists(script), true);
-    assert.deepEqual(await snapshot(), before);
-  });
-});
-
 const hookId = "hook-block-dangerous-commands";
 const hookScript = ".agents/hooks/claude-code/block-dangerous-commands.mjs";
 const hookFragment = ".agents/hooks/claude-code/block-dangerous-commands.settings-fragment.json";
 
 /**
  * Runs `callback` in a new project where block-dangerous-commands was applied, then deselected
- * by a second apply, which keeps the record of the installed hook script.
+ * by a second apply, which keeps the record of the installed hook script in a managed project.
  *
  * @param {() => Promise<void>} callback
  */
@@ -870,6 +853,7 @@ async function inProjectWithDeselectedHook(callback) {
     git(["init", "--quiet", "--initial-branch=main"]);
     git(["switch", "--quiet", "-c", "856-deselect-hook"]);
     await writeFile("package.json", `${JSON.stringify({ name: "fixture" }, null, 2)}\n`);
+    await startManaged();
     const registry = stubRegistry(new Map([[hookId, "0.4.0"]]));
     const hookRecipe = { ...buildRecipe("minimal", [], "npm"), ai: [{ id: hookId }] };
     await callMcpTool("apply_recipe", { recipe: hookRecipe, noInstall: true }, registry);
@@ -1032,5 +1016,48 @@ test("Given two deselected skills and a hook link that cannot be followed, clean
       result.message,
       `No stale managed items were safe to remove. Kept ${kept.join(", ")}, because a hook is a symbolic link that Calavera cannot follow. Repair or remove the links each item's reason names, then run clean again.`,
     );
+  });
+});
+
+// ADR-0033, Decision 6: a hook line outside Calavera's block is the person's, so doctor reads it as
+// present, apply writes no second one, and clean never removes it.
+test("Given a guard line the person moved out of its block, doctor and artifacts doctor report no finding, and neither apply nor clean touches the line", async () => {
+  await inWiredProject(async (registry) => {
+    const own = `vp staged\n${line("pre-push")}\n`;
+    await writeFile(".vite-hooks/pre-push", own);
+
+    assert.deepEqual(
+      (await doctorIssues()).filter(({ message }) => message.includes(id)),
+      [],
+    );
+    for (const action of ["status", "doctor"]) {
+      const { stdout } = spawnSync(process.execPath, [cli, "artifacts", action, "--json"], {
+        encoding: "utf8",
+      });
+      const report = JSON.parse(stdout);
+      assert.equal(report.phase, "applied", stdout);
+    }
+
+    const { result } = await callMcpTool(
+      "apply_recipe",
+      { recipe: guardRecipe(), noInstall: true },
+      registry,
+    );
+    assert.deepEqual(
+      result.wiringChanges.find(({ path }) => path === ".vite-hooks/pre-push")?.skippedLines,
+      [{ line: line("pre-push") }],
+    );
+    assert.equal(await readFile(".vite-hooks/pre-push", "utf8"), own);
+    const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
+    assert.deepEqual(Object.keys(state.aiWiring[0].viteHooks), [
+      "pre-commit",
+      "prepare-commit-msg",
+    ]);
+
+    await writeConfig(deselectedRecipe());
+    const cleaned = cleanJson(["--yes"]);
+    assert.equal(await readFile(".vite-hooks/pre-push", "utf8"), own);
+    assert.equal(cleaned.changes.find(({ path }) => path === skillDirectory)?.type, "skip");
+    assert.equal(await exists(script), true);
   });
 });

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtempDisposable, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -153,8 +154,7 @@ test("a default profile dry run plans no eslint.config.js and a lint:styles scri
     assert.doesNotMatch(packageFile.scripts["lint:styles:fix"], /eslint/);
     assert.doesNotMatch(JSON.stringify(packageFile), /eslint/);
 
-    const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-    assert.equal(state.files.includes("eslint.config.js"), false);
+    assert.equal(existsSync("eslint.config.js"), false);
   } finally {
     process.chdir(originalDirectory);
   }

@@ -17,6 +17,7 @@ import semver from "semver";
 
 import {
   APPLY_PLAN_PATH,
+  TRANSIENT_IGNORE_PATH,
   expectedApplyPlan,
   snapshotDirectory,
 } from "../packages/cli/scripts/project-snapshot.mjs";
@@ -512,8 +513,10 @@ export function listingViolations(output, items, statements = []) {
   // such as the knip script that runs the knip package (#1128), so it does not count either.
   // The mask applies only to a line in the Scripts group that has one of the exact shapes
   // scriptLines in apply-summary.js prints, so other prose that mentions a script still counts
-  // (#1144), and to the two Project group lines that name a kept or handed-back script
-  // (ADR-0025, Decision 9). A hook group line under the settings file names the artifact whose group it is,
+  // (#1144), and to the Project group line that names a kept script (ADR-0025, Decision 9). The
+  // Overwrites group shows both versions of each item `--force` replaces, which its own group lists
+  // as well, so nothing in it counts (ADR-0031, Decision 4). The Cleanup group names what apply
+  // removes after it wrote it, so nothing in it counts either (ADR-0035, Decision 5). A hook group line under the settings file names the artifact whose group it is,
   // because every artifact's groups sit under the file's one line (owner decision on #1145), so
   // the artifact named there does not count either. That mask applies only to a line in the
   // Artifacts group with one of the exact shapes hookGroupChangeLine in hook-group-lines.js, or
@@ -524,7 +527,9 @@ export function listingViolations(output, items, statements = []) {
     .split("\n")
     .filter((line) => !isCommandLine(line) && !fixed.has(line.trim()))
     .map((line) => {
-      if (isHeading(line)) group = plainLine(line);
+      group = groupOf(line, group);
+      if (group === "Overwrites:" && /^\s/.test(line)) return "";
+      if (group === "Cleanup:") return "";
       const masked = line.replace(QUOTED_VALUE, '""');
       if (group === "Scripts:") return withoutNamedSpans(masked, SCRIPT_LINES);
       if (group === "Project:") return withoutNamedSpans(masked, OWNERSHIP_LINES);
@@ -556,6 +561,52 @@ export function listingViolations(output, items, statements = []) {
     );
 }
 
+/**
+ * The heading of the group `line` belongs to. In the Overwrites and Cleanup groups, an indented line
+ * that introduces the text of a file, such as "Your knip.json:" or "Afterward:", is no heading.
+ *
+ * @param {string} line
+ * @param {string} group The group of the line before.
+ */
+function groupOf(line, group) {
+  const showsText = ["Overwrites:", "Cleanup:"].includes(group) && /^\s/.test(line);
+  return isHeading(line) && !showsText ? plainLine(line) : group;
+}
+
+/**
+ * The paths that an item of the Cleanup group names: "AGENTS.md (unedited)" in a dry run, and
+ * "Removed AGENTS.md, CALAVERA.md" or "Kept AGENTS.md: it changed." after the run.
+ *
+ * @param {string} item
+ */
+function removalPaths(item) {
+  const removed = /^Removed (?:only Calavera's text from )?(.+)$/.exec(item);
+  if (removed) return removed[1].split(", ");
+  const [, path] =
+    /^(?:Kept|Could not remove) (.+?): /.exec(item) ?? /^(.+) \([^()]+\)$/.exec(item) ?? [];
+  return path === undefined ? [] : [path];
+}
+
+/**
+ * The removals of a run that the Cleanup group of its output does not name (ADR-0035, Decision 7).
+ *
+ * @param {string} output
+ * @param {{ path: string }[]} removals
+ */
+export function cleanupViolations(output, removals) {
+  let group = "";
+  const named = new Set(
+    output.split("\n").flatMap((line) => {
+      group = groupOf(line, group);
+      // An item has an indent of two spaces, and what the output says about it, or quotes from it, more.
+      return group === "Cleanup:" && /^ {2}\S/.test(line) ? removalPaths(line.trim()) : [];
+    }),
+  );
+  return [...new Set(removals.map(({ path }) => path))]
+    .filter((path) => !named.has(path))
+    .map((path) => `${path} is not under Cleanup`);
+}
+
 // A JSON string literal, as Calavera quotes a script value or an ignore line.
 const QUOTED_VALUE = /"(?:[^"\\]|\\.)*"/g;
 
@@ -574,18 +625,15 @@ const SCRIPT_LINES = [
   /^Scripts already set: (?<name>.+)/d,
 ];
 
-// The lines the Project group prints for a script apply keeps as the person's, and for one the
-// person hands back (ADR-0025, Decision 9), once a quoted value is reduced to "", with the script's
-// name in the named group "name", and in "again" where the hand-back command names it a second
-// time: "Inspection warning: package.json script knip is \"\", not Calavera's \"\", so Calavera
-// keeps it as your own script. To replace it with Calavera's value, run: npm create
-// project-calavera apply -- --reown-package-script knip", or "Inspection warning: package.json
-// script knip is \"\", not Calavera's \"\"; apply will replace it with Calavera's value, so your
-// value is lost unless you save a copy first." A value that is not a string, such as 42, is not
+// The line the Project group prints for a script apply keeps as the person's (ADR-0025, Decision 9,
+// and ADR-0031, Decision 8), once a quoted value is reduced to "", with the script's name in the
+// named group "name": "Inspection warning: package.json script knip is \"\", not Calavera's \"\", so
+// Calavera keeps it as your own script. To replace it with Calavera's value, run: `npm create
+// project-calavera apply -- --dry-run --force`. It lists everything `--force` would replace, not
+// only this script." A value that is not a string, such as 42, is not
 // quoted, so the value is matched up to the next fixed phrase.
 const OWNERSHIP_LINES = [
-  /^Inspection warning: package\.json script (?<name>\S+?) is .+?, not Calavera's .+?, so Calavera keeps it as your own script\..*? --reown-package-script (?<again>\k<name>)(?= |$)/d,
-  /^Inspection warning: package\.json script (?<name>\S+?) is .+?, not Calavera's .+?; apply will replace it with Calavera's value, so your value is lost unless you save a copy first\.$/d,
+  /^Inspection warning: package\.json script (?<name>\S+?) is .+?, not Calavera's .+?, so Calavera keeps it as your own script\..*? --dry-run --force.*?\. It lists everything `--force` would replace, not only this script\.$/d,
 ];
 
 // The lines the apply summary prints under the settings file for each artifact's hook groups,
@@ -746,7 +794,9 @@ function assertListing(result, items, statements = []) {
  * `path`, `destination`, and `file` value, the names in a dependency list or the keys of a
  * dependency map, and artifact IDs. An `integrationInputs` entry's `path` is the input's place in
  * the recipe, such as `integrationOptions.github-repository-controls.defaultBranch`, not a file,
- * and the summary prints the input by its name and value, so the entries name no item (#1143).
+ * and the summary prints the input by its name and value, so the entries name no item (#1143). The
+ * `removals` of a run in a project that Calavera does not manage are left out too, because the
+ * Cleanup group can name a file that another group lists as written; see `cleanupViolations`.
  *
  * @param {unknown} value
  * @returns {string[]}
@@ -766,7 +816,7 @@ export function namedItems(value) {
       return;
     }
     for (const [name, child] of Object.entries(node)) {
-      if (name === "integrationInputs") continue;
+      if (name === "integrationInputs" || name === "removals") continue;
       if (/dependencies$/i.test(name) && Array.isArray(child)) {
         // ApplyResult.dependencies is a list of package names.
         for (const entry of child) {
@@ -955,16 +1005,18 @@ async function readFileIfPresent(path) {
 }
 
 /**
- * ADR-0024: a dry run of `apply` whose recipe selects an artifact writes one file,
- * `.calavera/apply-plan.json`, and nothing else, and the plan holds what the dry run's JSON report
+ * ADR-0024 and ADR-0030, Decision 9: a dry run of `apply` whose recipe selects an artifact writes
+ * `.calavera/tmp/apply-plan.json` and the `.gitignore` of its folder, holding the single line `*`,
+ * and nothing else, and the plan holds what the dry run's JSON report
  * and the artifact lock describe: the hash of `report.recipe`, the digest of the lock, or null
  * without one, `report.autoInstalledArtifacts`, and `report.packageCopies`, the hash of each
  * package copy the dry run computed (ADR-0029, Decision 6). The report must list a copy for every
  * artifact it installs, so a dry run that dropped a copy from both its report and its plan still
  * fails. Every flow recipe selects artifacts, so a dry run that writes no plan fails too, and so does a plan that was already there, because the check
- * could not tell whether this dry run wrote it. The `.calavera/` folder may be new, because the
- * dry run creates it for the plan when it is missing; anything else in it still counts as a
- * change (#1470).
+ * could not tell whether this dry run wrote it. The `.calavera/` and `.calavera/tmp/` folders and
+ * the `.gitignore` may be new, because the dry run creates them for the plan when they are missing;
+ * a `.gitignore` that was there must not change, and anything else still counts as a change
+ * (#1470).
  *
  * @param {string} directory
  * @param {Record<string, string>} before The project's snapshot from before the dry run.
@@ -975,12 +1027,17 @@ async function readFileIfPresent(path) {
 export async function assertDryRunWroteOnlyPlan(directory, before, report, command) {
   const after = await snapshotProject(directory);
   const planKey = join(directory, APPLY_PLAN_PATH);
-  const folderKey = `${join(directory, ".calavera")}/`;
+  const ignoreKey = join(directory, TRANSIENT_IGNORE_PATH);
+  const newKeys = [
+    `${join(directory, ".calavera")}/`,
+    `${join(directory, ".calavera", "tmp")}/`,
+    ignoreKey,
+  ].filter((key) => !Object.hasOwn(before, key));
   const changed = changedPaths(before, after);
   const changedList = changed.length > 0 ? listPaths(directory, changed) : "nothing";
   const fail = (/** @type {string} */ actual) =>
     new CheckFailure({
-      expected: `a dry run to change only ${APPLY_PLAN_PATH}, holding what the --json run's report lists (ADR-0024)`,
+      expected: `a dry run to change only ${APPLY_PLAN_PATH} and ${TRANSIENT_IGNORE_PATH}, the plan holding what the --json run's report lists (ADR-0024)`,
       actual,
       command,
     });
@@ -989,12 +1046,15 @@ export async function assertDryRunWroteOnlyPlan(directory, before, report, comma
       `${APPLY_PLAN_PATH} existed before the dry run, so the check cannot tell whether the dry run wrote it\nchanged: ${changedList}`,
     );
   }
-  const allowed = (/** @type {string} */ path) =>
-    path === planKey || (path === folderKey && !Object.hasOwn(before, folderKey));
+  const allowed = (/** @type {string} */ path) => path === planKey || newKeys.includes(path);
   if (!changed.every(allowed)) throw fail(`changed: ${changedList}`);
   if (!Object.hasOwn(after, planKey)) throw fail(`no ${APPLY_PLAN_PATH}\nchanged: ${changedList}`);
   if (after[planKey].startsWith("link to ")) {
     throw fail(`${APPLY_PLAN_PATH} is a symbolic link, ${after[planKey]}`);
+  }
+  const ignore = await readFileIfPresent(join(directory, TRANSIENT_IGNORE_PATH));
+  if (ignore?.toString("utf8") !== "*\n") {
+    throw fail(`${TRANSIENT_IGNORE_PATH} does not hold the single line *`);
   }
   if (report.recipe === undefined) {
     throw new CheckFailure({
@@ -1144,45 +1204,94 @@ async function takeJsonPlan(directory) {
 }
 
 /**
- * The project the item 2 and item 3 checks share: a Vite+ library scaffolded by Vite+ itself at the
- * run's Vite+ version, so these checks do not depend on the --new checks above.
+ * Scaffolds a Vite+ library into `<name>/app` with `command`, and checks its Vite+ version.
+ *
+ * @param {RehearsalContext} context
+ * @param {{ name: string, label: string, command: string, args: string[] }} scaffold
+ */
+async function scaffoldProject(context, { name, label, command, args }) {
+  const cwd = join(context.dirs.projects, name);
+  await mkdir(cwd, { recursive: true });
+  await context.runOrThrow(command, args, { cwd });
+  const project = join(cwd, "app");
+  await assertVitePlusVersion(
+    context,
+    project,
+    label,
+    `(cd ${cwd} && ${command} ${args.join(" ")})`,
+    `Vite+ installed in ${label}`,
+  );
+  // The scripts Vite+ scaffolded, so later checks can tell them from the ones Calavera adds.
+  const scaffoldScripts = Object.keys(
+    JSON.parse(await readFile(join(project, "package.json"), "utf8")).scripts ?? {},
+  );
+  return { project, scaffoldScripts };
+}
+
+/** What a bootstrap in the rehearsal answers, because no agent harness is there to connect. */
+const SKIP_MCP = ["--mcp-harness", "skip"];
+
+/**
+ * The project that most checks share. `--managed --new` creates it, because the checks after `apply`
+ * need the recipe and the records, which `apply` removes from any other project (ADR-0035).
  *
  * @param {RehearsalContext} context
  */
-function flowProject(context) {
-  return shared(context, "flow-project", async () => {
-    const cwd = join(context.dirs.projects, "flow");
-    await mkdir(cwd, { recursive: true });
-    await context.runOrThrow("pnpm", ["create", "vite-plus", ...SCAFFOLD_ARGS], { cwd });
-    const project = join(cwd, "app");
-    await assertVitePlusVersion(
-      context,
-      project,
-      "the flow project",
-      `(cd ${cwd} && pnpm create vite-plus ${SCAFFOLD_ARGS.join(" ")})`,
-      "Vite+ installed in the flow project",
-    );
-    return project;
+function flowInit(context) {
+  return shared(context, "flow-init", async () => {
+    const { bin } = context.calavera;
+    const args = [
+      "--yes",
+      ...SKIP_MCP,
+      "--package-manager",
+      "pnpm",
+      "--managed",
+      "--new",
+      ...SCAFFOLD_ARGS,
+    ];
+    const scaffold = { name: "flow", label: "the flow project", command: bin, args };
+    const created = await scaffoldProject(context, scaffold);
+    const state = await readFileIfPresent(join(created.project, ".calavera", "state.json"));
+    if (state === null || JSON.parse(state.toString("utf8")).managed !== true) {
+      throw new CheckFailure({
+        expected:
+          "--managed --new to record in .calavera/state.json that Calavera manages the project",
+        actual: state === null ? "no .calavera/state.json" : state.toString("utf8"),
+        command: `${bin} ${args.join(" ")}`,
+      });
+    }
+    return created;
+  });
+}
+
+/**
+ * The project that Calavera does not manage: a library that Vite+ itself scaffolded, so its checks do
+ * not depend on the --new checks above, and then the `--init` bootstrap.
+ *
+ * @param {RehearsalContext} context
+ */
+function plainInit(context) {
+  return shared(context, "plain-init", async () => {
+    const { project, scaffoldScripts } = await scaffoldProject(context, {
+      name: "plain",
+      label: "the project that is not managed",
+      command: "pnpm",
+      args: ["create", "vite-plus", ...SCAFFOLD_ARGS],
+    });
+    const before = await snapshotProject(project);
+    const result = await context.run(context.calavera.bin, ["--init", "--yes", ...SKIP_MCP], {
+      cwd: project,
+    });
+    return { project, before, after: await snapshotProject(project), result, scaffoldScripts };
   });
 }
 
 /** @param {RehearsalContext} context */
-function flowInit(context) {
-  return shared(context, "flow-init", async () => {
-    const project = await flowProject(context);
-    const before = await snapshotProject(project);
-    // The scripts Vite+ scaffolded, so the eject checks can tell them from the ones Calavera adds.
-    const scaffoldScripts = Object.keys(
-      JSON.parse(await readFile(join(project, "package.json"), "utf8")).scripts ?? {},
-    );
-    const result = await context.run(
-      context.calavera.bin,
-      ["--init", "--yes", "--mcp-harness", "skip"],
-      {
-        cwd: project,
-      },
-    );
-    return { project, before, after: await snapshotProject(project), result, scaffoldScripts };
+function plainRecipe(context) {
+  return shared(context, "plain-recipe", async () => {
+    const { project } = await plainInit(context);
+    await initRecipe(context, project, "default", FLOW_TOOLS, FLOW_AI_ARTIFACTS);
+    return project;
   });
 }
 
@@ -1376,7 +1485,7 @@ const flowChecks = [
     issues: ["#601", "#602"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
-      const { project, before, after, result } = await flowInit(context);
+      const { project, before, after, result } = await plainInit(context);
       assertExitZero(result);
       const written = Object.keys({ ...before, ...after })
         .filter((path) => before[path] !== after[path] && !path.endsWith("/"))
@@ -1384,13 +1493,13 @@ const flowChecks = [
       assertListing(result, written);
       // #602: apply --dry-run and apply wait for a recipe, so the pasted commands run once the
       // project has one. Without a recipe, they run in the project as --init left it.
-      const pasteFrom = await flowRecipe(context).catch(() => project);
+      const pasteFrom = await plainRecipe(context).catch(() => project);
       await assertNextStepsRun(context, pasteFrom, result.output, "init");
     },
   },
   {
     id: "apply-dry-run-output",
-    name: "apply --dry-run changes only its apply plan and prints every file, dependency, and artifact once, under headings",
+    name: "apply --dry-run changes only its plan folder and prints every file, dependency, and artifact once, under headings",
     issues: ["#617", "#331", "#613"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
@@ -1419,7 +1528,7 @@ const flowChecks = [
   },
   {
     id: "second-dry-run-no-change",
-    name: "A second apply --dry-run reports no change, changes only its apply plan, prints it under headings, and its next-step commands work",
+    name: "A second apply --dry-run reports no change, changes only its plan folder, prints it under headings, and its next-step commands work",
     issues: ["#617", "#331", "#613"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
@@ -1714,30 +1823,32 @@ const driftChecks = [
 // Section 0 item 6: eject on the --init project (#678, #1074, ADR-0017).
 
 /**
- * The kinds of item that `--yes` leaves for an interactive approval in a project nobody edited:
- * the recipe and the extracted package folders, which have no check (ADR-0017, Consequences).
+ * The one folder an eject of the rehearsal project reports, which is no workspace (ADR-0033,
+ * Decision 9), or an empty one when there was nothing to report.
+ *
+ * @param {{ folders?: Array<EjectFolder> }} report
+ * @returns {EjectFolder}
+ *
+ * @typedef {{ directory: string, items: Array<{ kind: string, path: string, action?: string, outcome?: string, contents?: string }>, reported: Array<{ path: string }>, kept: string[] }} EjectFolder
  */
-const KINDS_YES_LEAVES = new Set(["recipe", "package-folder"]);
+function ejectFolder({ folders = [] }) {
+  const [folder = { directory: ".", items: [], reported: [], kept: [] }, ...others] = folders;
+  if (others.length > 0) {
+    throw new CheckFailure({
+      expected: "eject to report one folder, because the project is no workspace",
+      actual: `it reports ${folders.map(({ directory }) => directory).join(", ")}`,
+    });
+  }
+  return folder;
+}
 
 /**
- * The paths that may remain after `eject --yes`, read from the dry run's JSON: what ADR-0017's
- * Consequences keep, which is the recipe, the package folders, the records `--yes` keeps while one
- * of those needs it (`keptRecord`), and the footprint text eject keeps and reports. The rehearsal
- * project has no MCP harness (`--mcp-harness skip`) and nobody edits it, so any other item `--yes`
- * leaves, such as an MCP entry whose rewrite carries a note (Decision 5), fails the check.
+ * The paths that may remain after `eject --yes`: only the footprint text that eject keeps and
+ * reports, because `--yes` removes everything the dry run lists (ADR-0033, Decision 1).
  *
- * @param {{ items?: Array<{ kind: string, path: string, matchesRecords: boolean, keptRecord?: true }>, reported?: Array<{ path: string }> }} report
+ * @param {EjectFolder} folder
  */
-function pathsYesMayLeave(report) {
-  return [
-    ...(report.items ?? [])
-      .filter(
-        (item) => item.keptRecord || (!item.matchesRecords && KINDS_YES_LEAVES.has(item.kind)),
-      )
-      .map(({ path }) => path),
-    ...(report.reported ?? []).map(({ path }) => path),
-  ];
-}
+const pathsYesMayLeave = ({ reported }) => reported.map(({ path }) => path);
 
 /**
  * The candidate's own footprint list (ADR-0017 Decision 2), from the `eject.js` it ships, so the
@@ -1801,26 +1912,22 @@ function flowEject(context) {
  * item's `path` or lie under one. A removed folder counts as planned when it held at least one
  * file and every file it held was planned, because eject removes a Calavera folder that its last
  * item leaves empty. An empty removed folder counts only inside Calavera's own folders. Each edit
- * `--yes` makes must leave exactly the `contents` the dry run showed. Every item `--yes` leaves
- * for an interactive run (`keptRecord`, or not `matchesRecords`), such as the recipe, the lock,
- * and the package folders, must stay as it was, down to each file below it. An MCP entry's
- * `contents` stay out of the JSON (ADR-0017, Amendment 3), so only the path rule covers it.
+ * `--yes` makes must leave exactly the `contents` the dry run showed. The `contents` of an MCP entry
+ * and of a hook script stay out of the JSON (ADR-0017, Amendment 3), so only the path rule covers
+ * them.
  *
  * @param {string} project
- * @param {{ items?: Array<{ kind: string, path: string, action?: string, matchesRecords: boolean, keptRecord?: true, contents?: string }>, ejectedBlock?: { path: string } }} report
+ * @param {EjectFolder} folder
  * @param {Record<string, string>} before The snapshot after the dry run.
  * @param {Record<string, string>} after The snapshot after `--yes`.
  */
-async function unplannedEjectChanges(project, report, before, after) {
-  const items = report.items ?? [];
+async function unplannedEjectChanges(project, { items }, before, after) {
   /** @param {string} key A snapshot key: an absolute path, with a trailing `/` for a folder. */
   const pathOf = (key) => relative(project, key);
   /** @param {string} path @param {string} itemPath */
   const atOrUnder = (path, itemPath) => path === itemPath || path.startsWith(`${itemPath}/`);
   /** @param {string} path */
-  // ADR-0017, Amendment 5: the `ejected` block is no item, but it changes the file it names.
-  const blockPath = report.ejectedBlock?.path;
-  const planned = (path) => items.some((item) => atOrUnder(path, item.path)) || path === blockPath;
+  const planned = (path) => items.some((item) => atOrUnder(path, item.path));
   /** @param {string} key */
   const removedFolderAllowed = (key) => {
     const files = Object.keys(before).filter(
@@ -1845,13 +1952,7 @@ async function unplannedEjectChanges(project, report, before, after) {
       return `${path} (${change})`;
     });
   for (const item of items) {
-    if (item.keptRecord || !item.matchesRecords) {
-      for (const key of changed.filter((entry) => atOrUnder(pathOf(entry), item.path))) {
-        const { path, change } = describe(key);
-        const left = pathOf(key) === item.path ? "it" : item.path;
-        problems.push(`${path} (${change}, although --yes leaves ${left})`);
-      }
-    } else if (item.action === "edit" && item.kind !== "mcp-entry") {
+    if (item.action === "edit" && item.contents !== undefined) {
       const text = await readFile(join(project, item.path), "utf8").catch(() => undefined);
       if (text !== item.contents) problems.push(`${item.path} (not the text the dry run planned)`);
     }
@@ -1865,6 +1966,104 @@ async function ejectPlan(context) {
   assertExitZero(json);
   return parseJson(json);
 }
+
+/**
+ * Asserts that `vp check` and every script Calavera added exit with code 0.
+ *
+ * @param {RehearsalContext} context
+ * @param {string} project
+ * @param {string[]} scaffoldScripts The scripts that Vite+ wrote.
+ * @param {string} when What ran before, as the failure names it.
+ * @param {string[]} [planned] The scripts that the dry run listed, which must still be there.
+ */
+export async function assertToolchainRuns(context, project, scaffoldScripts, when, planned = []) {
+  const present = Object.keys(
+    JSON.parse(await readFile(join(project, "package.json"), "utf8")).scripts ?? {},
+  );
+  const scripts = new Set([...planned, ...present]);
+  for (const name of scaffoldScripts) scripts.delete(name);
+  for (const args of [["exec", "vp", "check"], ...[...scripts].map((name) => ["run", name])]) {
+    const result = await context.run("pnpm", args, { cwd: project, timeout: 5 * 60_000 });
+    if (result.exitCode !== 0) {
+      throw new CheckFailure({
+        expected: `pnpm ${args.join(" ")} to exit 0 ${when}`,
+        actual: `${describeExit(result)}\n${tail(result.output)}`,
+        command: result.display,
+      });
+    }
+  }
+}
+
+/**
+ * Asserts that the Cleanup group of `result` names each removal.
+ *
+ * @param {CommandResult} result
+ * @param {{ path: string }[]} removals
+ */
+function assertCleanup(result, removals) {
+  const violations = cleanupViolations(result.output, removals);
+  if (violations.length > 0) {
+    throw new CheckFailure({
+      expected: "the Cleanup group to name each of Calavera's own files that apply removes",
+      actual: `${violations.join("\n")}\n\nOutput:\n${tail(result.output)}`,
+      command: result.display,
+    });
+  }
+}
+
+/**
+ * ADR-0035: in a project that Calavera does not manage, `apply` installs the tooling and removes
+ * everything of Calavera's own. No `--yes`, because the dry run listed what goes.
+ */
+const plainChecks = [
+  {
+    id: "not-managed-apply",
+    name: "In a project Calavera does not manage, apply removes what its dry run listed, leaves nothing of Calavera's own, and vp check and every script it added exit 0",
+    issues: ["#1604"],
+    /** @param {RehearsalContext} context */
+    run: async (context) => {
+      const project = await plainRecipe(context);
+      const { scaffoldScripts } = await plainInit(context);
+      const { bin } = context.calavera;
+      const json = await context.run(bin, ["apply", "--dry-run", "--json"], { cwd: project });
+      assertExitZero(json);
+      const report = parseJson(json);
+      const removals = report.removals ?? [];
+      if (report.managed !== false || removals.length === 0) {
+        throw new CheckFailure({
+          expected: "the dry run to report managed: false and what apply removes",
+          actual: `managed is ${report.managed}, with ${removals.length} removals`,
+          command: json.display,
+        });
+      }
+      const dryRun = await context.run(bin, ["apply", "--dry-run"], { cwd: project });
+      assertExitZero(dryRun);
+      assertListing(dryRun, namedItems(report), report.vitePlus?.lines);
+      assertCleanup(dryRun, removals);
+
+      const apply = await context.run(bin, ["apply"], { cwd: project });
+      assertExitZero(apply);
+      assertListing(apply, namedItems(report));
+      assertCleanup(apply, removals);
+      const left = await remainingFootprint(context, project);
+      if (left.length > 0) {
+        throw new CheckFailure({
+          expected: "nothing of Calavera's own after apply",
+          actual: `still in the project:\n${left.join("\n")}`,
+          command: apply.display,
+        });
+      }
+      await assertNextStepsRun(context, project, apply.output, "not-managed-apply");
+      await assertToolchainRuns(
+        context,
+        project,
+        scaffoldScripts,
+        "after a not-managed apply",
+        report.scriptChanges.map((/** @type {{ script: string }} */ { script }) => script),
+      );
+    },
+  },
+];
 
 const ejectChecks = [
   {
@@ -1882,7 +2081,7 @@ const ejectChecks = [
   },
   {
     id: "eject-yes-footprint",
-    name: "eject --yes prints every item once, under headings, and leaves only the footprint ADR-0017 keeps and reports",
+    name: "eject --yes prints every item once, under headings, and leaves only the footprint it keeps and reports",
     issues: ["#678", "#1074"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
@@ -1890,19 +2089,20 @@ const ejectChecks = [
       const report = await ejectPlan(context);
       assertExitZero(yes);
       assertListing(yes, namedItems(report));
-      const allowed = pathsYesMayLeave(report);
+      const folder = ejectFolder(report);
+      const allowed = pathsYesMayLeave(folder);
       const left = (await remainingFootprint(context, project)).filter(
         (path) => !allowed.some((keep) => path === keep || path.startsWith(`${keep}/`)),
       );
       if (left.length > 0) {
         throw new CheckFailure({
-          expected: `only the footprint ADR-0017 keeps after --yes: ${allowed.join(", ") || "nothing"}`,
+          expected: `only the footprint eject keeps and reports after --yes: ${allowed.join(", ") || "nothing"}`,
           actual: `still in the project:\n${left.join("\n")}`,
           command: yes.display,
         });
       }
       const { afterDryRun, afterYes } = await flowEject(context);
-      const unplanned = await unplannedEjectChanges(project, report, afterDryRun, afterYes);
+      const unplanned = await unplannedEjectChanges(project, folder, afterDryRun, afterYes);
       if (unplanned.length > 0) {
         const outside = unplanned.filter((line) => /\((removed|added|changed)\)$/.test(line));
         const edits = unplanned.filter((line) => !outside.includes(line));
@@ -1918,10 +2118,10 @@ const ejectChecks = [
       }
       // A file eject does not name in .calavera/ or .agents/calavera/ is one Calavera wrote but
       // eject does not know, so the footprint list in ADR-0017 Decision 2 is behind.
-      if ((report.kept ?? []).length > 0) {
+      if (folder.kept.length > 0) {
         throw new CheckFailure({
           expected: "eject to name every file in Calavera's folders that a fresh project holds",
-          actual: `eject keeps files it does not name: ${report.kept.join(", ")}`,
+          actual: `eject keeps files it does not name: ${folder.kept.join(", ")}`,
           command: (await flowEject(context)).json.display,
         });
       }
@@ -1936,62 +2136,31 @@ const ejectChecks = [
       const { project, yes } = await flowEject(context);
       assertExitZero(yes);
       const { scaffoldScripts } = await flowInit(context);
-      const scripts = Object.keys(
-        JSON.parse(await readFile(join(project, "package.json"), "utf8")).scripts ?? {},
-      ).filter((name) => !scaffoldScripts.includes(name));
-      for (const args of [["exec", "vp", "check"], ...scripts.map((name) => ["run", name])]) {
-        const result = await context.run("pnpm", args, { cwd: project, timeout: 5 * 60_000 });
-        if (result.exitCode !== 0) {
-          throw new CheckFailure({
-            expected: `pnpm ${args.join(" ")} to exit 0 after eject --yes`,
-            actual: `${describeExit(result)}\n${tail(result.output)}`,
-            command: result.display,
-          });
-        }
-      }
+      await assertToolchainRuns(context, project, scaffoldScripts, "after eject --yes");
     },
   },
   {
-    // ADR-0017's Consequences: a second run reports nothing to do once only reported items
-    // remain. `--yes` leaves the recipe and the package folders for an interactive approval,
-    // which the rehearsal cannot give, so a second `--yes` may still list those, and only those.
+    // ADR-0033: `eject --yes` removes everything it lists, so a second run has nothing to do.
     id: "eject-second-run",
-    name: "A second eject --yes removes nothing and lists only what the first run left for an interactive approval",
+    name: "A second eject --yes finds nothing to remove",
     issues: ["#678", "#1074"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
       const { project, yes } = await flowEject(context);
       assertExitZero(yes);
-      const report = await ejectPlan(context);
       const second = await context.run(context.calavera.bin, ["eject", "--yes", "--json"], {
         cwd: project,
       });
       assertExitZero(second);
       const result = parseJson(second);
-      const expected = new Set(
-        (report.items ?? [])
-          .filter(
-            (/** @type {{ matchesRecords: boolean, keptRecord?: true }} */ item) =>
-              item.keptRecord || !item.matchesRecords,
-          )
-          .map((/** @type {{ path: string }} */ { path }) => path),
-      );
-      // nothing-to-do counts only when the first run left nothing: otherwise --yes removed items
-      // ADR-0017 Decision 5 says it must leave, and each one shows below as "not listed".
-      /** @type {Array<{ path: string, outcome: string }>} */
-      const items = result.items ?? [];
-      const problems = [
-        ...items
-          .filter(({ path, outcome }) => outcome !== "left" || !expected.has(path))
-          .map(({ path, outcome }) => `${path} (${outcome})`),
-        ...[...expected]
-          .filter((path) => !items.some((item) => item.path === path))
-          .map((path) => `${path} (not listed)`),
-      ];
-      if (problems.length > 0) {
+      const { items } = ejectFolder(result);
+      if (result.status !== "nothing-to-do" || items.length > 0) {
         throw new CheckFailure({
-          expected: `a second eject to have nothing to remove, and to list only what the first left: ${[...expected].join(", ") || "nothing"}`,
-          actual: `status ${result.status}:\n${problems.join("\n")}`,
+          expected: "a second eject to have nothing to do",
+          actual: [
+            `status ${result.status}`,
+            ...items.map(({ path, outcome }) => `${path} (${outcome})`),
+          ].join("\n"),
           command: second.display,
         });
       }
@@ -2016,8 +2185,12 @@ export const APP_FIXTURE = "packages/cli/fixtures/vite-plus/1.11.0/application";
  * What the app recipe selects. The skill ships JavaScript, so `vp check` lints vendored code, and
  * its pre-commit block means Calavera also writes `.vite-hooks/pre-commit`, which the hook runs.
  */
-const APP_TOOLS = ["bombadil", "fast-check"];
-const APP_AI_ARTIFACTS = ["skill-protected-branch-guard", "agent-technical-devils-advocate"];
+const APP_TOOLS = ["bombadil", "fast-check", "typescript-types-rules"];
+const APP_AI_ARTIFACTS = [
+  "skill-protected-branch-guard",
+  "agent-technical-devils-advocate",
+  "skill-typescript-types",
+];
 
 /**
  * Where init and apply must have written, as paths relative to the project: the recipe that init
@@ -2083,6 +2256,14 @@ function appApply(context) {
       const installed = await installedVitePlus(context, project);
       context.versions[label] = installed.version ?? "not installed";
     }
+    // The commit check covers the recipe and the package copies, which stay only in a project that
+    // Calavera manages. `--managed --new` cannot create a copy of the fixture, so the check records the
+    // mode as that command does.
+    await mkdir(join(project, ".calavera"));
+    await writeFile(
+      join(project, ".calavera", "state.json"),
+      `${JSON.stringify({ version: 1, managed: true }, null, 2)}\n`,
+    );
     // The commit `vp create` suggests, so apply starts from a clean tree.
     await commitThroughHook(context, project, "chore: initial commit", "app-initial-trace2.json");
     const before = await snapshotProject(project);
@@ -2123,10 +2304,92 @@ const HOOK_PROBES = [".agents/calavera-hook-probe.json", ".calavera/calavera-hoo
 /** JSON that `vp check --fix` rewrites: Oxfmt prints it on one line. */
 const UNFORMATTED_PROBE = '{"probe":1,\n   "folder":2}\n';
 
+/** One finding for each of the nine type rules, then code that only the lint settings below report. */
+const TYPE_RULES_PROBE = `const data: unknown = {};
+export const a: any = 1;
+export const b = [1][0]!;
+export const c: string = "x";
+// @ts-ignore
+export const d = 1;
+// @ts-expect-error
+export const e = 1;
+export const f = data as string;
+export const g: { a: 1 } = JSON.parse("{}");
+export function h(x: "a" | "b") {
+  switch (x) {
+    case "a":
+      return 1;
+    default:
+      return 2;
+  }
+}
+// ast-grep-ignore
+export const ok = ["a"] as const;
+debugger;
+// oxlint-disable-next-line no-alert
+export const typeError: number = data;
+`;
+
+/** Lint settings of a project that would each add a finding to lint:types or silence one. */
+const HOSTILE_VITE_CONFIG = `import { defineConfig } from "vite-plus";
+
+export default defineConfig({
+  lint: {
+    plugins: ["react"],
+    ignorePatterns: ["src/**"],
+    rules: { "no-debugger": "error", "typescript/no-explicit-any": "off" },
+    overrides: [{ files: ["**/*.ts"], rules: { "typescript/ban-ts-comment": "off" } }],
+    options: { typeAware: true, typeCheck: true, reportUnusedDisableDirectives: "error" },
+  },
+});
+`;
+
+/** What lint:types reports for the probe: the linter's rules, then those of ast-grep (ADR-0036). */
+const TYPE_RULES_FINDINGS = [
+  "ban-ts-comment",
+  "ban-ts-comment",
+  "consistent-type-assertions",
+  "no-explicit-any",
+  "no-inferrable-types",
+  "no-non-null-assertion",
+  "no-unvalidated-json-parse",
+  "suppression-needs-reason",
+  "switch-default-hides-new-cases",
+];
+
+/**
+ * The rule of every finding in the output of lint:types: `typescript(<rule>)` from the linter, whose
+ * other plugins print theirs the same way, and `error[<rule>]` from ast-grep.
+ *
+ * @param {string} output
+ */
+function reportedRules(output) {
+  return [...output.matchAll(/\b[a-z][\w-]*\(([\w-]+)\):|^(?:error|warning)\[([\w-]+)\]/gm)].map(
+    ([, linterRule, astGrepRule]) => linterRule ?? astGrepRule,
+  );
+}
+
+/**
+ * Throws unless lint:types failed and reported exactly `findings`.
+ *
+ * @param {CommandResult} result
+ * @param {string[]} findings The sorted rule names, once for each finding.
+ */
+function assertReportedRules(result, findings) {
+  const reported = reportedRules(result.output).toSorted();
+  if (result.exitCode !== 1 || reported.join() !== findings.join()) {
+    throw new CheckFailure({
+      expected: `lint:types to exit with 1 and report ${findings.join(", ")}`,
+      actual: `${describeExit(result)}, reported ${reported.join(", ") || "nothing"}\n${tail(result.output)}`,
+      command: result.display,
+    });
+  }
+}
+
 const appChecks = [
   {
     id: "app-vp-check",
-    name: "In a committed vp create app, a recipe with bombadil, fast-check, a skill, and an agent applies, and vp check passes",
+    name: "In a committed vp create app, a recipe with bombadil, fast-check, the TypeScript type rules, two skills, and an agent applies, and vp check passes",
     issues: ["#1581"],
     /** @param {RehearsalContext} context */
     run: async (context) => {
@@ -2204,13 +2467,98 @@ const appChecks = [
       }
     },
   },
+  {
+    id: "app-lint-types",
+    name: "lint:types reports each type rule once in the app, which has the typescript-types skill, whatever its own lint settings say",
+    issues: ["#1643", "#1645"],
+    /** @param {RehearsalContext} context */
+    run: async (context) => {
+      const { project } = await appApply(context);
+      const config = join(project, "vite.config.ts");
+      const probe = join(project, "src", "calavera-types-probe.ts");
+      const original = await readFile(config, "utf8");
+      const lintTypes = () =>
+        context.run("pnpm", ["run", "lint:types", "src/calavera-types-probe.ts"], {
+          cwd: project,
+          timeout: 5 * 60_000,
+        });
+      try {
+        await writeFile(config, HOSTILE_VITE_CONFIG);
+        await writeFile(probe, "export {};\n");
+        assertExitZero(await lintTypes());
+
+        await writeFile(probe, TYPE_RULES_PROBE);
+        assertReportedRules(await lintTypes(), TYPE_RULES_FINDINGS);
+      } finally {
+        // The other app checks use the same project.
+        await rm(probe, { force: true });
+        await writeFile(config, original);
+      }
+    },
+  },
+];
+
+/** What the project without Vite+ selects: the skill, and the rules it requires (ADR-0036). */
+const NO_VITE_PLUS_TOOLS = ["typescript-types-rules"];
+const NO_VITE_PLUS_AI_ARTIFACTS = ["skill-typescript-types"];
+
+/** Without Vite+, ast-grep checks all nine rules, one finding each in the probe. */
+const AST_GREP_FINDINGS = [
+  "no-explicit-any",
+  "no-inferrable-annotation",
+  "no-non-null-assertion",
+  "no-ts-ignore",
+  "no-type-assertion",
+  "no-unvalidated-json-parse",
+  "suppression-needs-reason",
+  "switch-default-hides-new-cases",
+  "ts-expect-error-needs-reason",
+];
+
+const noVitePlusChecks = [
+  {
+    id: "no-vite-plus-lint-types",
+    name: "In a project without Vite+, a recipe with the typescript-types skill and its rules applies, lint:types reports each rule once, and a frozen install passes",
+    issues: ["#1645"],
+    /** @param {RehearsalContext} context */
+    run: async (context) => {
+      const project = join(context.dirs.projects, "no-vite-plus");
+      await mkdir(join(project, "src"), { recursive: true });
+      await writeFile(
+        join(project, "package.json"),
+        `${JSON.stringify({ name: "no-vite-plus", private: true, type: "module" }, null, 2)}\n`,
+      );
+      await context.runOrThrow("git", ["init", "--quiet"], { cwd: project });
+      await initRecipe(context, project, "minimal", NO_VITE_PLUS_TOOLS, NO_VITE_PLUS_AI_ARTIFACTS);
+      assertExitZero(await context.run(context.calavera.bin, ["apply", "--yes"], { cwd: project }));
+      const skill = join(project, ".agents", "skills", "typescript-types", "SKILL.md");
+      if (!existsSync(skill)) {
+        throw new CheckFailure({
+          expected: "apply to install the typescript-types skill",
+          actual: `${skill} is missing`,
+          command: `(cd ${project} && ${context.calavera.bin} apply --yes)`,
+        });
+      }
+      await context.runOrThrow("pnpm", ["install", "--frozen-lockfile"], { cwd: project });
+
+      const probe = join(project, "src", "calavera-types-probe.ts");
+      const lintTypes = () =>
+        context.run("pnpm", ["run", "lint:types"], { cwd: project, timeout: 5 * 60_000 });
+      await writeFile(probe, "export {};\n");
+      assertExitZero(await lintTypes());
+      await writeFile(probe, TYPE_RULES_PROBE);
+      assertReportedRules(await lintTypes(), AST_GREP_FINDINGS);
+    },
+  },
 ];
 
 export const cliExperienceChecks = [
   ...launchers.map(newProjectCheck),
   ...flowChecks,
+  ...plainChecks,
   ...commitChecks,
   ...appChecks,
+  ...noVitePlusChecks,
   versionNoticeCheck,
   ...driftChecks,
   ...ejectChecks,

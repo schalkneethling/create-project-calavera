@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 
@@ -57,6 +58,7 @@ test("Given apply installed a legacy skill entry, doctor reports no issue and ex
   await inProject(async () => {
     const recipe = recipeWith([{ type: "skill", src: "skills/project-goal" }]);
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
+    await startManaged();
     await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry);
     await writeRecipe(recipe);
 
@@ -90,7 +92,7 @@ test("Given a legacy skill entry apply has not installed, doctor reports it as p
           check: "artifact",
           artifact: "skill-project-goal",
           message:
-            "The recipe selects skill-project-goal, which has no lock entry yet, so artifacts install or apply installs it.",
+            "The recipe selects skill-project-goal, which has no lock entry yet, so apply installs it.",
         },
       ],
     );
@@ -101,6 +103,7 @@ test("Given a legacy entry selects a wired artifact apply installed, doctor trea
   await inProject(async () => {
     const id = "skill-protected-branch-guard";
     const registry = stubRegistry(new Map([[id, "0.1.0"]]));
+    await startManaged();
     await callMcpTool(
       "apply_recipe",
       { recipe: recipeWith([{ id, inputs: { protectedBranch: "main" } }]), noInstall: true },
@@ -139,12 +142,15 @@ test("Given a legacy entry that names a source no catalog provides, doctor repor
 });
 
 // Issue #1140: since #1125, apply refuses a legacy entry that selects an artifact with wiring or
-// inputs and points to `artifacts migrate`. doctor reports that refusal as an error, with the
+// inputs and names what to put in its place, which is `artifacts migrate` in a managed project
+// (ADR-0035, Decision 4). doctor reports that refusal as an error, with the
 // entries and the remedy apply names, as it reports apply's other refusals (#997, #1031).
 const GUARD_LEGACY_REFUSAL = [
   "apply stops before writing anything, because these legacy AI entries select artifacts that need wiring or inputs:",
   '- ai[1] {"type":"skill","src":"skills/protected-branch-guard"} selects skill-protected-branch-guard by its legacy type and src, and skill-protected-branch-guard needs wiring and inputs, which a legacy entry cannot record.',
-  "Run create-project-calavera artifacts migrate, which rewrites each legacy entry as an ID entry, then apply the recipe again. Apply in a terminal asks for each input value the recipe does not record; any other run names where the recipe must record it.",
+  "In the recipe, replace each one with this entry, then apply the recipe again:",
+  '- ai[1]: {"id":"skill-protected-branch-guard"}',
+  "Apply in a terminal asks for each input value the recipe does not record; any other run names where the recipe must record it.",
 ].join("\n");
 
 test("Given a legacy entry selects the protected branch guard, doctor reports apply's refusal as an error and exits 1", async () => {
@@ -170,7 +176,7 @@ test("Given a legacy entry selects the protected branch guard, doctor reports ap
       [{ level: "error", message: GUARD_LEGACY_REFUSAL }],
     );
     // The refusal comes before the findings whose remedy is to run apply, which apply refuses
-    // until artifacts migrate rewrites the entry.
+    // until the entry is replaced.
     const messages = issues.map((/** @type {{ message: string }} */ { message }) => message);
     // The guard is not installed yet, so doctor reports it as pending (ADR-0020, Decision 4).
     const missingGuard = messages.findIndex((message) =>
@@ -197,7 +203,7 @@ test("Given a legacy entry selects the guard, doctor names the same entries and 
     });
     assert.notEqual(apply.status, 0, apply.stdout);
     const [, applyDetails] =
-      /because these legacy AI entries[^\n]*\n([\s\S]*?apply the recipe again\.)/.exec(
+      /because these legacy AI entries[^\n]*\n([\s\S]*?apply the recipe again:\n.*)/.exec(
         apply.stderr,
       ) ?? [undefined, apply.stderr];
     const [doctorError] = JSON.parse(runDoctor().stdout).issues.filter(

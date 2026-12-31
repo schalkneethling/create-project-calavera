@@ -20,6 +20,7 @@ import { parseArgs, stripVTControlCharacters } from "node:util";
 import semver from "semver";
 
 import { isolatedGitEnv } from "../packages/cli/scripts/git-isolation.mjs";
+import { nextReleaseVersion } from "../packages/cli/scripts/next-release-version.mjs";
 import { cliExperienceChecks } from "./rehearsal-checks.mjs";
 import { CheckFailure, describeExit, tail } from "./rehearsal-failure.mjs";
 import { VITE_PLUS_PACKAGES, startRegistry } from "./rehearsal-registry.mjs";
@@ -879,6 +880,34 @@ async function which(command) {
 }
 
 /**
+ * Rewrites the version in a packed tarball, so the run can pack the CLI as the release that the
+ * pending changesets produce. An artifact may require that release, and package.json names it only
+ * once the version pull request has run.
+ *
+ * @param {string} tarball
+ * @param {string} version
+ * @param {string} workDirectory An empty or missing folder to unpack into.
+ * @param {(command: string, args: string[]) => Promise<unknown>} runOrThrow
+ */
+export async function stampPackedVersion(tarball, version, workDirectory, runOrThrow) {
+  await mkdir(workDirectory, { recursive: true });
+  await runOrThrow("tar", ["-xzf", tarball, "-C", workDirectory]);
+  const manifestPath = join(workDirectory, "package", "package.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  await writeFile(manifestPath, `${JSON.stringify({ ...manifest, version }, null, 2)}\n`);
+  // Without COPYFILE_DISABLE, macOS tar adds a `._` file for each extended attribute.
+  await runOrThrow("env", [
+    "COPYFILE_DISABLE=1",
+    "tar",
+    "-czf",
+    tarball,
+    "-C",
+    workDirectory,
+    "package",
+  ]);
+}
+
+/**
  * Packs the CLI, the packages it depends on from this workspace, and every artifact with the
  * pinned pnpm, which turns workspace: ranges into the versions that will be published.
  *
@@ -887,8 +916,9 @@ async function which(command) {
  */
 async function packReleaseCandidate(dirs, runOrThrow) {
   const artifactsRoot = join(repositoryRoot, "packages", "artifacts");
+  const cliRoot = join(repositoryRoot, "packages", "cli");
   const packageRoots = [
-    join(repositoryRoot, "packages", "cli"),
+    cliRoot,
     join(repositoryRoot, "packages", "artifact-core"),
     join(repositoryRoot, "packages", "baseline-core"),
     ...(await readdir(artifactsRoot, { withFileTypes: true }))
@@ -904,6 +934,14 @@ async function packReleaseCandidate(dirs, runOrThrow) {
     const file = (await readdir(destination)).find((entry) => entry.endsWith(".tgz"));
     if (!file) throw new Error(`pnpm pack wrote no tarball for ${packageRoot}.`);
     const path = join(destination, file);
+    if (packageRoot === cliRoot) {
+      await stampPackedVersion(
+        path,
+        await nextReleaseVersion(),
+        join(destination, "stamp"),
+        (c, a) => runOrThrow(c, a),
+      );
+    }
     const manifestResult = await runOrThrow("tar", ["-xOzf", path, "package/package.json"]);
     const manifest = JSON.parse(manifestResult.stdout);
     const bytes = await readFile(path);

@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { executeEject, planEject, selectEjectItems } from "../src/eject.js";
+import { executeEject, planEject } from "./eject-one-folder.mjs";
 import { agentBootstrap, agentBootstrapTexts } from "../src/index.js";
 import { snapshotDirectory } from "./project-snapshot.mjs";
 
@@ -100,7 +100,7 @@ const exists = (path) =>
 /** Plans, approves every item, and removes them. */
 async function ejectApproved() {
   const found = await plan();
-  const outcome = await executeEject(selectEjectItems(found, { assumeYes: false }).remove);
+  const outcome = await executeEject(found.items);
   assert.deepEqual(outcome.failed, []);
   return { found, outcome };
 }
@@ -121,13 +121,10 @@ test("a .coderabbit.yaml the bootstrap created is unedited, and --yes removes it
     assert.equal(item.kind, "coderabbit-config");
     assert.equal(item.action, "delete");
     assert.equal(item.edits, "unedited");
-    assert.equal(item.matchesRecords, true);
     assert.equal(item.reason, undefined);
     assert.deepEqual(found.reported, []);
 
-    const { remove } = selectEjectItems(found, { assumeYes: true });
-    assert.ok(remove.includes(item));
-    const outcome = await executeEject(remove);
+    const outcome = await executeEject(found.items);
     assert.deepEqual(outcome.failed, []);
     assert.equal(await exists(PATH), false);
     assert.equal(named(await plan()), false);
@@ -142,13 +139,12 @@ test("every text a release wrote, with either line ending, is unedited", async (
         await write(PATH, contents);
         const item = codeRabbit(await plan());
         assert.equal(item.edits, "unedited", id);
-        assert.equal(item.matchesRecords, true, id);
       });
     }
   }
 });
 
-test("a .coderabbit.yaml Calavera created and the person edited is listed as edited, which --yes leaves and approval removes", async () => {
+test("a .coderabbit.yaml Calavera created and the person edited is listed as edited, and removed", async () => {
   for (const contents of [
     `${CREATED}    - "!dist/**"\n`,
     CREATED.replace('    - "!pnpm-lock.yaml"\n', ""),
@@ -161,18 +157,11 @@ test("a .coderabbit.yaml Calavera created and the person edited is listed as edi
       const item = codeRabbit(found);
       assert.equal(item.action, "delete");
       assert.equal(item.edits, "edited");
-      assert.equal(item.matchesRecords, false);
       assert.equal(
         item.reason,
         `${PATH} starts with the line Calavera writes when it creates the file, but its text differs from every text a Calavera release wrote, so it holds edits.`,
       );
       assert.deepEqual(found.reported, []);
-
-      const yes = selectEjectItems(found, { assumeYes: true });
-      assert.ok(yes.leave.includes(item));
-      assert.ok(!yes.remove.includes(item));
-      await executeEject(yes.remove);
-      assert.equal(await readFile(PATH, "utf8"), contents);
 
       await ejectApproved();
       assert.equal(await exists(PATH), false);
@@ -193,8 +182,8 @@ test("a .coderabbit.yaml that existed before Calavera keeps its packages filter,
       },
     ]);
     // Reported text is not work for eject (ADR-0017, Decision 8).
-    assert.equal(found.nothingToDo, true);
-    await executeEject(selectEjectItems(found, { assumeYes: false }).remove);
+    assert.deepEqual(found.items, []);
+    await executeEject(found.items);
     assert.deepEqual(await snapshotDirectory("."), before);
   });
 });
@@ -275,7 +264,7 @@ test("a folder or a broken link at .coderabbit.yaml is reported and left", async
   }
 });
 
-test("a link to Calavera's text needs approval, which removes only the link, inside or outside the project", async () => {
+test("a link to Calavera's text is removed as a link, inside or outside the project", async () => {
   for (const target of ["shared/coderabbit.yaml", "../outside.yaml"]) {
     await inProject(async () => {
       await write(target, CREATED);
@@ -283,12 +272,10 @@ test("a link to Calavera's text needs approval, which removes only the link, ins
       const found = await plan();
       const item = codeRabbit(found);
       assert.equal(item.edits, "cannot-detect");
-      assert.equal(item.matchesRecords, false);
       assert.equal(
         item.reason,
         `${PATH} is a symbolic link, which no record covers; edits cannot be detected. eject removes only the link, not what it leads to.`,
       );
-      assert.ok(selectEjectItems(found, { assumeYes: true }).leave.includes(item));
       await ejectApproved();
       assert.equal(await exists(PATH), false);
       assert.equal(await readFile(target, "utf8"), CREATED);
@@ -302,7 +289,6 @@ test("a link to an edited Calavera text is listed as edited", async () => {
     await symlink("shared/coderabbit.yaml", PATH);
     const item = codeRabbit(await plan());
     assert.equal(item.edits, "edited");
-    assert.equal(item.matchesRecords, false);
     assert.match(
       item.reason ?? "",
       /symbolic link.* so it holds edits\. eject removes only the link/,
@@ -325,7 +311,7 @@ async function assertChangeStops(before, change) {
     await change();
     const snapshot = await snapshotDirectory("..");
     await assert.rejects(
-      executeEject(selectEjectItems(found, { assumeYes: false }).remove),
+      executeEject(found.items),
       /eject stopped before removing anything, because \.coderabbit\.yaml changed since eject listed what it would remove/,
     );
     assert.deepEqual(await snapshotDirectory(".."), snapshot);
@@ -394,7 +380,7 @@ test("a .coderabbit.yaml deleted after the plan counts as removed", async () => 
     const found = await plan();
     const item = codeRabbit(found);
     await rm(PATH);
-    const outcome = await executeEject(selectEjectItems(found, { assumeYes: true }).remove);
+    const outcome = await executeEject(found.items);
     assert.ok(outcome.removed.includes(item));
     assert.deepEqual(outcome.failed, []);
   });
@@ -441,32 +427,29 @@ test("a link at .coderabbit.yaml to a file eject edits is removed as a link, so 
 test("eject removes the .coderabbit.yaml between the cache block and the package folders", async () => {
   const { ejectSteps } = await import("../src/eject.js");
   const steps = ejectSteps([
-    { kind: "state", path: "s", action: "delete", edits: "not-checked", matchesRecords: true },
+    { kind: "state", path: "s", action: "delete", edits: "not-checked" },
     {
       kind: "package-folder",
       path: "p",
       action: "delete",
       edits: "cannot-detect",
-      matchesRecords: false,
     },
     {
       kind: "coderabbit-config",
       path: PATH,
       action: "delete",
       edits: "unedited",
-      matchesRecords: true,
     },
     {
-      kind: "artifact-cache-block",
+      kind: "gitignore",
       path: ".gitignore",
       action: "edit",
       edits: "unedited",
-      matchesRecords: true,
     },
-    { kind: "cache", path: "c", action: "delete", edits: "not-checked", matchesRecords: true },
+    { kind: "cache", path: "c", action: "delete", edits: "not-checked" },
   ]);
   assert.deepEqual(
     steps.map(({ kind }) => kind),
-    ["cache", "artifact-cache-block", "coderabbit-config", "package-folder", "state"],
+    ["cache", "gitignore", "coderabbit-config", "package-folder", "state"],
   );
 });

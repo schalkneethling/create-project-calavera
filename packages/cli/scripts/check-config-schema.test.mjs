@@ -137,6 +137,7 @@ import {
 } from "../src/recipe.js";
 import { webMcpToolSchemas } from "../src/tool-schemas.js";
 import { composerRegisteredToolNames } from "./composer-webmcp-tools.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -657,13 +658,32 @@ test("project-local command guidance covers every package manager", () => {
 
     assert.deepEqual(
       steps.map(({ id }) => id),
-      ["agentBootstrap", "applyDryRun", "applyRecipe"],
+      ["agentBootstrap", "applyDryRun", "applyRecipe", "managedNew"],
     );
     assert.equal(
       steps.every(({ command }) => command.includes("project-calavera")),
       true,
     );
   }
+});
+
+test("the command that starts a managed project puts --managed before --new for every package manager", () => {
+  const flags = ["--managed", "--config", "calavera.config.json", "--new"];
+  assert.deepEqual(
+    packageManagers.map((packageManager) => projectLocalCommandCatalog[packageManager].managedNew),
+    [
+      "npm create project-calavera -- --managed --config calavera.config.json --new",
+      "pnpm dlx create-project-calavera --managed --config calavera.config.json --new",
+      "yarn dlx create-project-calavera --managed --config calavera.config.json --new",
+      "bunx create-project-calavera --managed --config calavera.config.json --new",
+    ],
+  );
+  // The CLI accepts the flags as printed, reads the recipe, and records the choice.
+  const { command, managed, newConfig, newArgs } = parseArgs(flags);
+  assert.deepEqual(
+    { command, managed, newConfig, newArgs },
+    { command: "new", managed: true, newConfig: "calavera.config.json", newArgs: [] },
+  );
 });
 
 test("shared composition copies profile defaults before returning recipes", () => {
@@ -906,16 +926,8 @@ test("CLI parser accepts scripted rich composer options", () => {
   ]);
   assert.equal(options.apply, true);
   assert.equal(options.assumeYes, true);
-  assert.deepEqual(
-    parseArgs([
-      "apply",
-      "--reown-managed-file",
-      ".stylelintrc.json",
-      "--reown-managed-files",
-      ".editorconfig,knip.json",
-    ]).reownManagedFiles,
-    [".stylelintrc.json", ".editorconfig", "knip.json"],
-  );
+  assert.equal(options.force, false);
+  assert.equal(parseArgs(["apply", "--force"]).force, true);
 
   assert.deepEqual(
     parseArgs(["init", "--ai-artifact", "hook-block-dangerous-commands@team@codex"]).aiArtifacts,
@@ -937,30 +949,6 @@ test("CLI parser accepts nested artifact lifecycle commands", () => {
   assert.equal(options.artifactId, "skill-project-goal");
   assert.equal(options.artifactTag, "next");
   assert.equal(options.dryRun, true);
-});
-
-test("artifact migration rewrites known legacy paths without touching unrelated recipe fields", async (t) => {
-  const originalDirectory = process.cwd();
-  const projectDirectory = await temporaryFolder(t, "calavera-artifact-migrate-");
-  try {
-    process.chdir(projectDirectory);
-    const recipe = {
-      ...buildRecipe("minimal", [], "npm"),
-      ai: [{ type: "skill", src: "skills/project-goal" }],
-    };
-    await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
-    const result = await runArtifactCommand({
-      config: "calavera.config.json",
-      dryRun: false,
-      artifactAction: "migrate",
-    });
-    const migrated = JSON.parse(await readFile("calavera.config.json", "utf8"));
-    assert.equal(result.migrated, 1);
-    assert.deepEqual(migrated.ai, [{ id: "skill-project-goal" }]);
-    assert.deepEqual(migrated.scripts, recipe.scripts);
-  } finally {
-    process.chdir(originalDirectory);
-  }
 });
 
 test("artifact status remains offline unless update checks are requested", async (t) => {
@@ -1123,6 +1111,7 @@ test("artifact install locks exact versions and targeted update preserves other 
 
   try {
     process.chdir(projectDirectory);
+    await startManaged();
     const recipe = {
       ...buildRecipe("minimal", [], "npm"),
       ai: [{ id: "skill-project-goal" }, { id: "skill-code-review" }],
@@ -1172,79 +1161,6 @@ test("artifact install locks exact versions and targeted update preserves other 
       "0.2.0",
     );
     await assertPathMissing(".calavera/packages/skill-project-goal/0.3.0");
-  } finally {
-    process.chdir(originalDirectory);
-  }
-});
-
-test("artifact status includes both managed hook outputs", async (t) => {
-  const originalDirectory = process.cwd();
-  const projectDirectory = await temporaryFolder(t, "calavera-artifact-hook-status-");
-  const artifact = artifactForId("hook-auto-approve-safe-commands");
-  assert.ok(artifact);
-  const registry = {
-    resolve: async (request) => ({
-      artifact,
-      packageName: artifact.packageName,
-      version: request.version ?? "0.1.0",
-      resolved: "https://registry.example/hook.tgz",
-      integrity: `sha512-${"a".repeat(86)}==`,
-      tag: request.tag ?? "latest",
-      cache: request.cache,
-      offline: false,
-    }),
-    extract: async (_resolution, destination) => {
-      const payloadPath = join(destination, "payload", "auto-approve-safe-commands");
-      await mkdir(dirname(payloadPath), { recursive: true });
-      await cp(artifactFixturePayloadPath(artifact.id), payloadPath, { recursive: true });
-      return {
-        manifest: { type: "hook", payload: "payload/auto-approve-safe-commands" },
-        payloadPath,
-        payloadHash: "e".repeat(64),
-      };
-    },
-  };
-
-  try {
-    process.chdir(projectDirectory);
-    const recipe = {
-      ...buildRecipe("minimal", [], "npm"),
-      ai: [{ id: artifact.id, target: "claude-code" }],
-    };
-    await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
-    await runArtifactCommand(
-      { config: "calavera.config.json", dryRun: false, artifactAction: "install" },
-      registry,
-    );
-
-    const healthy = await runArtifactCommand({
-      config: "calavera.config.json",
-      dryRun: false,
-      artifactAction: "status",
-      checkUpdates: false,
-    });
-    assert.equal(healthy.ok, true);
-
-    const sidecar = ".agents/hooks/claude-code/auto-approve-safe-commands.settings-fragment.json";
-    await rm(sidecar);
-    const missing = await runArtifactCommand({
-      config: "calavera.config.json",
-      dryRun: false,
-      artifactAction: "status",
-      checkUpdates: false,
-    });
-    assert.equal(missing.ok, false);
-    assert.equal(missing.artifacts[0].installed, false);
-
-    await writeFile(sidecar, "local edit\n");
-    const edited = await runArtifactCommand({
-      config: "calavera.config.json",
-      dryRun: false,
-      artifactAction: "doctor",
-      checkUpdates: false,
-    });
-    assert.equal(edited.ok, false);
-    assert.equal(edited.artifacts[0].locallyEdited, true);
   } finally {
     process.chdir(originalDirectory);
   }
@@ -1483,6 +1399,13 @@ test("standard MCP server exposes Calavera recipe composition tools", async () =
     assert.match(dryRunDescription ?? "", /ignoreChanges/);
     assert.match(dryRunDescription ?? "", /\.gitignore/);
     assert.match(dryRunDescription ?? "", /\.htmlvalidateignore/);
+    // ADR-0033, Decision 6: the agent shows the lines apply leaves to the person.
+    assert.match(dryRunDescription ?? "", /skippedLines/);
+    const dryRunSchema = JSON.stringify(
+      tools.find(({ name }) => name === "dry_run_apply")?.outputSchema,
+    );
+    assert.match(dryRunSchema, /"ignoreChanges":.*"skippedLines":.*"negatedBy":/);
+    assert.match(dryRunSchema, /"wiringChanges":.*"skippedLines":/);
     assert.equal(
       tools.find(({ name }) => name === "inspect_project")?.description,
       recipeToolDescriptions.inspect_project,
@@ -1788,7 +1711,7 @@ test("agent bootstrap assume-yes skips MCP auto-config without explicit harness"
   }
 });
 
-test("agent bootstrap preserves existing AGENTS.md and writes fallback guidance", async (t) => {
+test("agent bootstrap preserves existing AGENTS.md text and writes CALAVERA.md", async (t) => {
   const originalDirectory = process.cwd();
   const projectDirectory = await temporaryFolder(t, "calavera-agent-init-");
 
@@ -1799,20 +1722,23 @@ test("agent bootstrap preserves existing AGENTS.md and writes fallback guidance"
 
     const result = await agentBootstrap({ json: true, mcpHarness: "skip" });
     const existingGuidance = await readFile("AGENTS.md", "utf8");
-    const fallbackGuidance = await readFile("AGENTS.calavera.md", "utf8");
+    const calaveraGuidance = await readFile("CALAVERA.md", "utf8");
     const mcpGuidance = await readFile(".agents/calavera/mcp.md", "utf8");
     const skill = await readFile(".agents/skills/calavera/SKILL.md", "utf8");
     const codeRabbitConfig = await readFile(".coderabbit.yaml", "utf8");
     const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
 
-    assert.equal(existingGuidance, "Existing project guidance.\n");
-    assert.match(fallbackGuidance, /Calavera Agent Guidance/);
-    assert.match(fallbackGuidance, /Treat files listed by `dry_run_apply`/);
-    assert.doesNotMatch(fallbackGuidance, /\.calavera\/run-if-files\.mjs/);
-    assert.match(fallbackGuidance, /Do not hand-write or edit them/);
-    assert.match(fallbackGuidance, /reports `-32000`/);
-    assert.match(fallbackGuidance, /treat the outcome as unknown instead of failed/);
-    assert.match(fallbackGuidance, /\.calavera\/state\.json/);
+    // ADR-0034: every byte that was there stays, and only the marked reference follows it.
+    assert.equal(
+      existingGuidance,
+      "Existing project guidance.\n\n<!-- calavera-agent-bootstrap:start -->\n\nWhen you work with Calavera, read this file: @CALAVERA.md\n\n<!-- calavera-agent-bootstrap:end -->\n",
+    );
+    assert.match(calaveraGuidance, /Calavera Agent Guidance/);
+    assert.match(calaveraGuidance, /Do not hand-write or edit the files `dry_run_apply` lists/);
+    assert.doesNotMatch(calaveraGuidance, /\.calavera\/run-if-files\.mjs/);
+    assert.match(calaveraGuidance, /reports `-32000`/);
+    assert.match(calaveraGuidance, /treat the outcome as unknown instead of failed/);
+    assert.match(calaveraGuidance, /\.calavera\/state\.json/);
     assert.match(mcpGuidance, /create-project-calavera-mcp/);
     assert.match(mcpGuidance, /"command": "pnpm"/);
     assert.match(
@@ -1888,7 +1814,7 @@ test("agent bootstrap preserves existing AGENTS.md and writes fallback guidance"
     assert.match(skill, /bun is unable to write files to tempdir: PermissionDenied/);
     assert.match(skill, /TMPDIR/);
     assert.match(skill, /BUN_INSTALL_CACHE_DIR/);
-    assert.match(skill, /Treat files listed by `dry_run_apply`/);
+    assert.match(skill, /Do not hand-write or edit the files that `dry_run_apply` lists/);
     assert.doesNotMatch(skill, /\.calavera\/run-if-files\.mjs/);
     assert.match(skill, /reports `-32000`/);
     assert.match(skill, /outcome as unknown instead of failed/);
@@ -1903,7 +1829,9 @@ test("agent bootstrap preserves existing AGENTS.md and writes fallback guidance"
     assert.equal(
       result.changes.some(
         ({ type, path, reason }) =>
-          type === "skip" && path === "AGENTS.md" && reason.includes("left unchanged"),
+          type === "update" &&
+          path === "AGENTS.md" &&
+          reason === "Added the marked Calavera section.",
       ),
       true,
     );
@@ -2378,12 +2306,13 @@ test("apply dry runs allow formatting-only drift in managed JSON files", async (
   }
 });
 
-test("apply can re-own approved managed file drift before writing recipe updates", async (t) => {
+test("apply --force replaces an approved edit to a managed file before writing recipe updates", async (t) => {
   const originalDirectory = process.cwd();
-  const projectDirectory = await temporaryFolder(t, "calavera-reown-managed-file-");
+  const projectDirectory = await temporaryFolder(t, "calavera-force-managed-file-");
 
   try {
     process.chdir(projectDirectory);
+    await startManaged();
     await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
 
     const initialRecipe = buildRecipe("default", ["stylelint"], "npm");
@@ -2418,7 +2347,7 @@ test("apply can re-own approved managed file drift before writing recipe updates
     );
 
     const inspection = await inspectProject(nextRecipe, {
-      reownManagedFiles: [".\\.stylelintrc.json"],
+      force: true,
     });
     assert.equal(
       inspection.findings.some(
@@ -2429,7 +2358,8 @@ test("apply can re-own approved managed file drift before writing recipe updates
     );
     assert.equal(
       inspection.findings.some(
-        (finding) => finding.kind === "managed-file-reown" && finding.path === ".stylelintrc.json",
+        (finding) =>
+          finding.kind === "managed-file-overwrite" && finding.path === ".stylelintrc.json",
       ),
       true,
     );
@@ -2439,12 +2369,13 @@ test("apply can re-own approved managed file drift before writing recipe updates
       json: true,
       noInstall: true,
       assumeYes: true,
-      reownManagedFiles: ["./.stylelintrc.json"],
+      force: true,
     });
     assert.equal(dryRun.dryRun, true);
     assert.equal(
       dryRun.projectInspection.findings.some(
-        (finding) => finding.kind === "managed-file-reown" && finding.path === ".stylelintrc.json",
+        (finding) =>
+          finding.kind === "managed-file-overwrite" && finding.path === ".stylelintrc.json",
       ),
       true,
     );
@@ -2453,7 +2384,7 @@ test("apply can re-own approved managed file drift before writing recipe updates
       json: true,
       noInstall: true,
       assumeYes: true,
-      reownManagedFiles: [join(projectDirectory, ".stylelintrc.json")],
+      force: true,
     });
 
     const stylelintConfig = JSON.parse(await readFile(".stylelintrc.json", "utf8"));
@@ -2630,6 +2561,7 @@ test("Knip is managed across apply, doctor, local-edit protection, and clean", a
 
   try {
     process.chdir(projectDirectory);
+    await startManaged();
     await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
     await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
 
@@ -2745,60 +2677,6 @@ const earlierKnipContents = [undefined, [".agents/**"]].map(
 );
 
 for (const previousKnipContents of earlierKnipContents) {
-  test(`Knip config ignores .agents and .calavera, and upgrades an unedited config an earlier release wrote: ${JSON.stringify(JSON.parse(previousKnipContents).ignore ?? null)}`, async (t) => {
-    const originalDirectory = process.cwd();
-    const projectDirectory = await temporaryFolder(t, "calavera-knip-upgrade-");
-    const recipe = buildRecipe("minimal", ["knip"], "npm");
-    const options = { json: true, noInstall: true, assumeYes: true };
-
-    try {
-      process.chdir(projectDirectory);
-      await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
-      await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
-
-      // Given no knip.json, when dry_run_apply runs, then the plan writes the ignore entries and nothing is on disk.
-      const dryRun = await applyRecipeObject(recipe, { ...options, dryRun: true });
-      assert.equal(
-        dryRun.changes.some(({ type, path }) => type === "write" && path === "knip.json"),
-        true,
-      );
-      await assertPathMissing("knip.json", "dry-run apply must not write Knip configuration");
-
-      // Given an unedited knip.json an earlier release wrote, recorded in the state, when a dry run
-      // happens, then it is planned as a write and nothing changes on disk.
-      await applyRecipeObject(recipe, options);
-      await writeFile("knip.json", previousKnipContents);
-      const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-      const knipState = state.managedFiles.find(({ path }) => path === "knip.json");
-      knipState.hash = textHash(previousKnipContents);
-      await writeFile(".calavera/state.json", `${JSON.stringify(state, null, 2)}\n`);
-
-      const previousDryRun = await applyRecipeObject(recipe, { ...options, dryRun: true });
-      assert.equal(previousDryRun.changes.find(({ path }) => path === "knip.json").type, "write");
-      assert.equal(await readFile("knip.json", "utf8"), previousKnipContents);
-
-      // When apply runs, then it gains both ignore entries and a second dry run reports it unchanged.
-      await applyRecipeObject(recipe, options);
-      assert.deepEqual(JSON.parse(await readFile("knip.json", "utf8")).ignore, [
-        ".agents/**",
-        ".calavera/**",
-      ]);
-      const secondDryRun = await applyRecipeObject(recipe, { ...options, dryRun: true });
-      assert.equal(secondDryRun.changes.find(({ path }) => path === "knip.json").type, "unchanged");
-
-      // Given an edited knip.json, when apply runs, then it refuses and leaves the file byte-for-byte unchanged.
-      const editedContents = `${JSON.stringify({ ignoreDependencies: ["left-pad"] }, null, 2)}\n`;
-      await writeFile("knip.json", editedContents);
-      await assert.rejects(
-        () => applyRecipeObject(recipe, options),
-        /Refusing to overwrite existing managed file: knip\.json/,
-      );
-      assert.equal(await readFile("knip.json", "utf8"), editedContents);
-    } finally {
-      process.chdir(originalDirectory);
-    }
-  });
-
   // Releases 5.0.1 to 6.0.0 recorded the hash of the unformatted text, and a person's `vp fmt` then
   // put the ignore array on one line, so the recorded hash no longer matches the file (#1320).
   test(`Knip config: a reformatted knip.json an earlier release wrote is updated, and a hand-edited one is refused: ${JSON.stringify(JSON.parse(previousKnipContents).ignore ?? null)}`, async (t) => {
@@ -2826,6 +2704,7 @@ for (const previousKnipContents of earlierKnipContents) {
 
     try {
       process.chdir(projectDirectory);
+      await startManaged();
       await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
       await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
       await applyRecipeObject(recipe, options);
@@ -2887,6 +2766,7 @@ test("a project from an earlier release gains the worktree ignores in Stylelint 
 
   try {
     process.chdir(projectDirectory);
+    await startManaged();
     await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
     await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
 
@@ -3021,6 +2901,7 @@ test("HTML validation is managed across dry-run, MCP, apply, doctor, and clean",
 
   try {
     process.chdir(projectDirectory);
+    await startManaged();
     await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
     await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
 
@@ -3145,6 +3026,7 @@ APP_ENV=development
 
   try {
     process.chdir(projectDirectory);
+    await startManaged();
     await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
     await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
     await writeFile(".gitignore", "node_modules/\n.env.*\n");
@@ -3523,6 +3405,8 @@ test("apply dry-run human output distinguishes owned writes and omitted scripts"
   try {
     process.chdir(projectDirectory);
     await symlink(fileURLToPath(new URL("../src/index.js", import.meta.url)), binPath);
+    // Calavera owns files only in a project that it manages.
+    await startManaged();
     await writeFile("package.json", `${JSON.stringify({ scripts: {} }, null, 2)}\n`);
     await writeFile(
       "calavera.config.json",

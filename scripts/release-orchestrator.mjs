@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import semver from "semver";
+
+import { smokeArtifactInstall, smokeCliHelp } from "./release-smoke.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const repository = "schalkneethling/create-project-calavera";
@@ -48,7 +50,7 @@ function runQuiet(command, args, options = {}) {
   const result = run(command, args, { ...options, capture: true, allowFailure: true });
   if (result.status !== 0) {
     throw new ReleaseError(
-      `${commandText(command, args)} failed with exit code ${result.status}.\n${result.stderr || result.stdout}`,
+      `${commandText(command, args)} failed with exit code ${result.status}.\n${[result.stderr, result.stdout].filter(Boolean).join("\n")}`,
     );
   }
   return result;
@@ -79,14 +81,69 @@ export function releaseTag(packages, sha) {
   return cli ? `v${cli.version}` : `packages-${sha.slice(0, 12)}`;
 }
 
-export function hasPendingVersionBumps(output) {
-  return output
-    .split("\n")
-    .some(
-      (line) =>
-        /Packages to be bumped at (patch|minor|major):/i.test(line) &&
-        !/NO packages to be bumped/i.test(line),
+/**
+ * The packages that a Changesets release plan would version. A plan without the expected fields
+ * throws, so that a new Changesets version cannot make the check pass by changing its output.
+ */
+export function pendingReleases(plan) {
+  const releases = plan?.releases;
+  if (
+    !Array.isArray(releases) ||
+    !releases.every(
+      (release) =>
+        typeof release?.name === "string" &&
+        typeof release.type === "string" &&
+        typeof release.oldVersion === "string" &&
+        typeof release.newVersion === "string",
+    )
+  ) {
+    throw new ReleaseError(
+      "The release plan that changeset status wrote does not have the expected fields, so it does not show whether a changeset is pending. Compare pendingReleases in scripts/release-orchestrator.mjs with the installed @changesets/cli.",
     );
+  }
+  // Changesets lists an ignored package, such as a private application, with the type "none".
+  return releases.filter(({ type }) => type !== "none");
+}
+
+async function readReleasePlan(planPath) {
+  try {
+    return JSON.parse(await readFile(planPath, "utf8"));
+  } catch (error) {
+    throw new ReleaseError(
+      `changeset status did not write a readable release plan: ${error.message}`,
+      { cause: error },
+    );
+  }
+}
+
+/**
+ * Throws when a changeset has not been turned into a version yet. It reads the plan that Changesets
+ * writes as JSON, not the messages it prints, because their wording is not an interface (#1617).
+ */
+export async function assertNothingToVersion({
+  rootDir = root,
+  changesetBin = join(root, "node_modules", ".bin", "changeset"),
+} = {}) {
+  const directory = await mkdtemp(join(tmpdir(), "calavera-release-plan-"));
+  try {
+    const planPath = join(directory, "plan.json");
+    runQuiet(changesetBin, ["status", "--output", planPath], { cwd: rootDir });
+    const pending = pendingReleases(await readReleasePlan(planPath));
+    if (pending.length > 0) {
+      throw new ReleaseError(
+        [
+          "Changesets still has packages to version:",
+          ...pending.map(
+            ({ name, type, oldVersion, newVersion }) =>
+              `- ${name} ${oldVersion} -> ${newVersion} (${type})`,
+          ),
+          "Merge the generated version PR first.",
+        ].join("\n"),
+      );
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
 export function validateReleaseMetadata(metadata, expected) {
@@ -265,20 +322,16 @@ export function runGate([command, args, remedy], runner = run) {
   }
 }
 
-function runGates(sha) {
+export async function runGates(sha, options = {}) {
+  const assertUnchanged = options.assertCandidateUnchanged ?? assertCandidateUnchanged;
   for (const gate of releaseGates) {
-    runGate(gate);
-    assertCandidateUnchanged(sha);
+    runGate(gate, options.run);
+    assertUnchanged(sha);
   }
 
-  const status = run("pnpm", ["release:status"], { capture: true });
-  process.stdout.write(status.stdout);
-  if (hasPendingVersionBumps(status.stdout)) {
-    throw new ReleaseError(
-      "Changesets still has packages to version; merge the generated version PR first.",
-    );
-  }
-  assertCandidateUnchanged(sha);
+  await assertNothingToVersion({ rootDir: options.rootDir });
+  console.info("Changesets has no packages left to version.");
+  assertUnchanged(sha);
 }
 
 function printPlan(plan) {
@@ -365,7 +418,7 @@ export async function prepareRelease(options = {}) {
   const packages = await (options.planPackages ?? planPublicPackages)();
   assertPackagesMinted(packages);
   assertStableAfterPlaceholder(packages);
-  (options.runGates ?? runGates)(sha);
+  await (options.runGates ?? runGates)(sha);
   const plan = { sha, packages };
   printPlan(plan);
   if (!options.allowPublished && packages.every(({ published }) => published)) {
@@ -612,67 +665,30 @@ export function npxSmokeArgs(cli, args) {
   return ["--yes", "--prefer-online", "--package", `${cli.name}@${cli.version}`, ...args];
 }
 
-async function smokePublishedArtifacts(plan) {
+/**
+ * Smoke-tests the published CLI, and the first changed artifact when the release has one.
+ * @param {(command: string, args: string[], options?: { cwd?: string }) => unknown} [runCommand]
+ *   Runs `npx`. release-smoke.test.mjs passes one that starts the workspace CLI instead.
+ */
+export async function smokePublishedArtifacts(plan, runCommand = runQuiet) {
   const cli = plan.packages.find(({ name }) => name === "create-project-calavera");
   if (!cli) throw new ReleaseError("The workspace does not expose create-project-calavera.");
-  runQuiet("npx", npxSmokeArgs(cli, ["create-project-calavera", "--help"]));
+  /** @type {import("./release-smoke.mjs").RunCli} */
+  const runCli = (args, options) =>
+    runCommand("npx", npxSmokeArgs(cli, ["create-project-calavera", ...args]), options);
+  await smokeCliHelp(runCli);
   console.info(`Smoke-tested npx create-project-calavera@${cli.version} --help.`);
 
   const candidateArtifact = plan.packages.find(
     ({ published, path }) => !published && path.startsWith("packages/artifacts/"),
   );
   if (!candidateArtifact) return;
-  const manifest = JSON.parse(
+  const { id } = JSON.parse(
     await readFile(join(root, candidateArtifact.path, "calavera-artifact.json"), "utf8"),
   );
-  const directory = await mkdtemp(join(tmpdir(), "calavera-release-smoke-"));
-  try {
-    await writeFile(
-      join(directory, "package.json"),
-      `${JSON.stringify({ name: basename(directory), private: true }, null, 2)}\n`,
-    );
-    await writeFile(
-      join(directory, "calavera.config.json"),
-      `${JSON.stringify(
-        {
-          version: 1,
-          profile: "minimal",
-          packageManager: "npm",
-          integrations: [],
-          ai: [{ id: manifest.id }],
-          scripts: {},
-        },
-        null,
-        2,
-      )}\n`,
-    );
-    runQuiet(
-      "npx",
-      npxSmokeArgs(cli, [
-        "create-project-calavera",
-        "artifacts",
-        "install",
-        "--tag",
-        candidateArtifact.channel,
-        "--yes",
-      ]),
-      { cwd: directory },
-    );
-    console.info(
-      `Smoke-tested artifacts install for ${manifest.id}@${candidateArtifact.version} into a disposable fixture.`,
-    );
-    const lock = JSON.parse(
-      await readFile(join(directory, ".calavera", "artifacts.lock.json"), "utf8"),
-    );
-    const installed = lock.artifacts.find(({ id }) => id === manifest.id);
-    if (installed?.version !== candidateArtifact.version) {
-      throw new ReleaseError(
-        `Consumer smoke installed ${installed?.version ?? "nothing"} instead of ${candidateArtifact.version}.`,
-      );
-    }
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  const { version, channel } = candidateArtifact;
+  await smokeArtifactInstall({ id, version, channel }, runCli);
+  console.info(`Smoke-tested artifacts install for ${id}@${version} into a disposable fixture.`);
 }
 
 // The publish job fails after publishing when a next tag did not move, so a failed run does not

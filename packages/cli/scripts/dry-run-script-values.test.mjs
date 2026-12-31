@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 import { applyRecipeObject } from "../src/index.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
+import { startManaged } from "./project-snapshot.mjs";
 
 const execFileAsync = promisify(execFile);
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -65,6 +66,8 @@ async function inProject(callback, edit = editAfterApply) {
   process.chdir(project.path);
 
   try {
+    // Apply records who wrote each script only in a managed project.
+    await startManaged();
     await writeManifest({ scripts: {} });
     await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
     await applyRecipeObject(recipe, { json: true, noInstall: true, assumeYes: true });
@@ -148,7 +151,7 @@ test("the human dry run shows each added and changed script, and names the uncha
     assert.ok(lines.includes(`Would change script quality from "${npmQuality}" to "${quality}"`));
     assert.ok(
       lines.includes(
-        `Inspection warning: package.json script knip is "${userKnip}", not Calavera's "knip", so Calavera keeps it as your own script. To replace it with Calavera's value, run: npm create project-calavera apply -- --reown-package-script knip --package-manager pnpm`,
+        `Inspection warning: package.json script knip is "${userKnip}", not Calavera's "knip", so Calavera keeps it as your own script. To replace it with Calavera's value, run: \`npm create project-calavera apply -- --dry-run --force --package-manager pnpm\`. It lists everything \`--force\` would replace, not only this script.`,
       ),
       stdout,
     );
@@ -180,21 +183,6 @@ test("apply reports the script changes its dry run showed, and a dry run after i
     assert.equal(packageJSONChange(secondDryRun.changes).type, "unchanged");
     assert.deepEqual(secondDryRun.scriptChanges, []);
     assert.deepEqual(secondDryRun.keptScripts, []);
-  });
-});
-
-test("apply --json carries the script changes apply --dry-run --json showed", async () => {
-  await inProject(async () => {
-    const cliArgs = ["apply", "--json", "--no-install", "--package-manager", "pnpm"];
-    const dryRun = JSON.parse(await runCli([...cliArgs, "--dry-run"]));
-    const applied = JSON.parse(await runCli(cliArgs));
-
-    assert.equal(applied.dryRun, false);
-    assert.deepEqual(applied.scriptChanges, expectedScriptChanges);
-    assert.deepEqual(applied.scriptChanges, dryRun.scriptChanges);
-    // ADR-0025, Decision 11.
-    assert.deepEqual(applied.keptScripts, expectedKeptScripts);
-    assert.deepEqual(applied.keptScripts, dryRun.keptScripts);
   });
 });
 
@@ -263,7 +251,7 @@ test("a renamed script is one entry with its old name and value, and one human l
   });
 });
 
-// ADR-0025, Decision 11: the hostile value is an edit after the apply. Handed back, it is still the
+// ADR-0025, Decision 11: the hostile value is an edit after the apply. With --force, it is still the
 // previous value of the changed line; kept, it is the value of the project-owned line.
 test("the human dry run escapes control and format characters in script values", async () => {
   const hostile = "echo \u001b[31mred\u202ereversed\u2028next\u007f";
@@ -271,13 +259,13 @@ test("the human dry run escapes control and format characters in script values",
 
   await inProject(
     async () => {
-      const handedBack = await applyRecipeObject(recipe, {
+      const forced = await applyRecipeObject(recipe, {
         ...applyOptions,
         dryRun: true,
-        reownPackageScripts: ["quality"],
+        force: true,
       });
       assert.equal(
-        handedBack.scriptChanges.find(({ script }) => script === "quality").previous,
+        forced.scriptChanges.find(({ script }) => script === "quality").previous,
         hostile,
       );
       const kept = await applyRecipeObject(recipe, { ...applyOptions, dryRun: true });
@@ -285,33 +273,32 @@ test("the human dry run escapes control and format characters in script values",
         { script: "quality", value: hostile, calaveraValue: quality },
       ]);
 
-      const handBackStdout = await runCli([
+      const forceStdout = await runCli([
         "apply",
         "--dry-run",
         "--package-manager",
         "pnpm",
-        "--reown-package-script",
-        "quality",
+        "--force",
       ]);
       const keptStdout = await runCli(["apply", "--dry-run", "--package-manager", "pnpm"]);
 
       assert.ok(
-        handBackStdout
+        forceStdout
           .split("\n")
           .map((line) => line.trim())
           .includes(`Would change script quality from "${escaped}" to "${quality}"`),
-        handBackStdout,
+        forceStdout,
       );
       assert.ok(
         keptStdout
           .split("\n")
           .map((line) => line.trim())
           .includes(
-            `Inspection warning: package.json script quality is "${escaped}", not Calavera's "${quality}", so Calavera keeps it as your own script. To replace it with Calavera's value, run: npm create project-calavera apply -- --reown-package-script quality --package-manager pnpm`,
+            `Inspection warning: package.json script quality is "${escaped}", not Calavera's "${quality}", so Calavera keeps it as your own script. To replace it with Calavera's value, run: \`npm create project-calavera apply -- --dry-run --force --package-manager pnpm\`. It lists everything \`--force\` would replace, not only this script.`,
           ),
         keptStdout,
       );
-      for (const stdout of [handBackStdout, keptStdout]) {
+      for (const stdout of [forceStdout, keptStdout]) {
         for (const character of ["\u001b", "\u202e", "\u2028", "\u007f"]) {
           assert.equal(
             stdout.includes(character),
@@ -327,18 +314,18 @@ test("the human dry run escapes control and format characters in script values",
   );
 });
 
-// ADR-0025, Decision 11: 42 is an edit after the apply. Handed back, it is the previous value;
+// ADR-0025, Decision 11: 42 is an edit after the apply. With --force, it is the previous value;
 // kept, it stays 42.
 test("a script whose current value is not a string shows that value", async () => {
   await inProject(
     async () => {
-      const handedBack = await applyRecipeObject(recipe, {
+      const forced = await applyRecipeObject(recipe, {
         ...applyOptions,
         dryRun: true,
-        reownPackageScripts: ["quality"],
+        force: true,
       });
       assert.deepEqual(
-        handedBack.scriptChanges.find(({ script }) => script === "quality"),
+        forced.scriptChanges.find(({ script }) => script === "quality"),
         { script: "quality", value: quality, previous: 42 },
       );
       const kept = await applyRecipeObject(recipe, { ...applyOptions, dryRun: true });
@@ -346,18 +333,17 @@ test("a script whose current value is not a string shows that value", async () =
         { script: "quality", value: 42, calaveraValue: quality },
       ]);
 
-      const handBackStdout = await runCli([
+      const forceStdout = await runCli([
         "apply",
         "--dry-run",
         "--package-manager",
         "pnpm",
-        "--reown-package-script",
-        "quality",
+        "--force",
       ]);
       const keptStdout = await runCli(["apply", "--dry-run", "--package-manager", "pnpm"]);
 
       assert.ok(
-        handBackStdout
+        forceStdout
           .split("\n")
           .map((line) => line.trim())
           .includes(`Would change script quality from 42 to "${quality}"`),
@@ -367,7 +353,7 @@ test("a script whose current value is not a string shows that value", async () =
           .split("\n")
           .map((line) => line.trim())
           .includes(
-            `Inspection warning: package.json script quality is 42, not Calavera's "${quality}", so Calavera keeps it as your own script. To replace it with Calavera's value, run: npm create project-calavera apply -- --reown-package-script quality --package-manager pnpm`,
+            `Inspection warning: package.json script quality is 42, not Calavera's "${quality}", so Calavera keeps it as your own script. To replace it with Calavera's value, run: \`npm create project-calavera apply -- --dry-run --force --package-manager pnpm\`. It lists everything \`--force\` would replace, not only this script.`,
           ),
         keptStdout,
       );

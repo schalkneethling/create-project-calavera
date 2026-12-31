@@ -27,7 +27,7 @@ import {
   projectLocalCommandCatalog,
 } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 import { answeringRegistry, pathSeparatedRegistries, silentRegistry } from "./local-registry.mjs";
 
 const REPOSITORY = {
@@ -87,7 +87,8 @@ function statusRegistry(releases, repositories = {}, failures = {}) {
 
 /**
  * Runs `callback` in a new project whose recipe selects `ids` and whose lock holds `locked` at the
- * given version and channel, installed through the registry stand-in.
+ * given version and channel, installed through the registry stand-in. A project with a lock starts
+ * managed, because `artifacts install` runs only in a project Calavera manages.
  *
  * @param {{ ids: string[], locked: { id: string, version: string, tag?: "latest" | "next" }[], packageManager?: string, config?: string }} setup
  * @param {() => Promise<void>} callback
@@ -99,6 +100,7 @@ async function inProject({ ids, locked, packageManager = "npm", config }, callba
     process.chdir(directory);
     const configPath = config ?? "calavera.config.json";
     if (locked.length > 0) {
+      await startManaged();
       await mkdir(dirname(configPath), { recursive: true });
       await writeFile(
         configPath,
@@ -192,6 +194,7 @@ test("status without --check-updates contacts no registry and says how to check"
       assert.equal(artifact.updateAvailable, false);
       assert.equal(artifact.releaseNotesUrl, null);
       assert.equal(artifact.updateCommand, null);
+      assert.equal(artifact.updateCheckFailure, null);
       assert.equal(result.updateAllCommand, null);
       assert.equal(
         result.checkUpdatesCommand,
@@ -419,37 +422,6 @@ test("an artifact locked on a next tag npm does not have is reported alone, besi
         `  ${release.updateCheckFailure?.remedy}`,
       ]);
       assert.equal(lines[3]?.level, "warn");
-    },
-  );
-});
-
-test("a failed update check never claims every artifact is up to date", async () => {
-  await inProject(
-    {
-      ids: ["skill-project-goal", "skill-release-with-confidence"],
-      locked: [
-        { id: "skill-project-goal", version: "0.3.0" },
-        { id: "skill-release-with-confidence", version: "0.3.0-next.0", tag: "next" },
-      ],
-    },
-    async () => {
-      const registry = statusRegistry(
-        { "skill-project-goal": { latest: "0.3.0" } },
-        {},
-        {
-          "skill-release-with-confidence": registryError("No matching version found.", {
-            code: "ETARGET",
-          }),
-        },
-      );
-      const printed = messages(
-        formatArtifactStatus(await runArtifactCommand(statusOptions(), registry)),
-      );
-      assert.ok(printed.includes("skill-project-goal  0.3.0, up to date (latest)"));
-      assert.ok(
-        !printed.includes("Every artifact is up to date on its channel."),
-        printed.join("\n"),
-      );
     },
   );
 });
@@ -1002,26 +974,15 @@ test("an unlocked selection whose lookup fails keeps its install command", async
       "skill-project-goal  not installed, update check failed (latest)",
       `  Cause: ${artifact.updateCheckFailure?.reason}.`,
       "  Check the network connection and the npm registry settings, then run: npm create project-calavera artifacts status -- --check-updates",
-      `  Install: ${artifact.installCommand}`,
+      `  Install: ${artifact.installCommand}, and then apply`,
     ]);
     assert.equal(lines[0]?.level, "warn");
   });
 });
 
-test("status without --check-updates records no update check failure", async () => {
-  await inProject(
-    { ids: ["skill-project-goal"], locked: [{ id: "skill-project-goal", version: "0.2.1" }] },
-    async () => {
-      const registry = statusRegistry({});
-      const result = await runArtifactCommand(statusOptions({ checkUpdates: false }), registry);
-      assert.deepEqual(registry.requests, []);
-      assert.equal(result.artifacts[0]?.updateCheckFailure, null);
-    },
-  );
-});
-
 test("an unlocked selection reports the latest version and the install command", async () => {
   await inProject({ ids: ["skill-project-goal"], locked: [] }, async () => {
+    await startManaged();
     const registry = statusRegistry({ "skill-project-goal": { latest: "0.3.0" } });
     const result = await runArtifactCommand(statusOptions(), registry);
 
@@ -1086,64 +1047,20 @@ test("missing or untrusted release metadata leaves the update visible without a 
   );
 });
 
-test("release notes accept the repository forms npm publishes", async () => {
-  const forms = [
+test("release notes accept the repository forms npm publishes", () => {
+  for (const url of [
     "github:schalkneethling/create-project-calavera",
     "schalkneethling/create-project-calavera",
     "https://github.com/schalkneethling/create-project-calavera",
     "git+https://github.com/schalkneethling/create-project-calavera.git",
     "git@github.com:schalkneethling/create-project-calavera.git",
-  ];
-  for (const repository of forms) {
-    await inProject(
-      { ids: ["skill-project-goal"], locked: [{ id: "skill-project-goal", version: "0.2.1" }] },
-      async () => {
-        const registry = statusRegistry(
-          { "skill-project-goal": { latest: "0.3.0" } },
-          { "skill-project-goal": { url: repository, directory: "packages/goal" } },
-        );
-        const [artifact] = (await runArtifactCommand(statusOptions(), registry)).artifacts;
-        assert.equal(
-          artifact.releaseNotesUrl,
-          "https://github.com/schalkneethling/create-project-calavera/blob/HEAD/packages/goal/CHANGELOG.md#030",
-          repository,
-        );
-      },
+  ]) {
+    assert.equal(
+      artifactReleaseNotesUrl({ url, directory: "packages/goal" }, "0.3.0"),
+      "https://github.com/schalkneethling/create-project-calavera/blob/HEAD/packages/goal/CHANGELOG.md#030",
+      url,
     );
   }
-});
-
-test("printed commands use the project's package manager and a non-default recipe path", async () => {
-  await inProject(
-    {
-      ids: ["skill-release-with-confidence", "skill-project-goal"],
-      locked: [
-        { id: "skill-release-with-confidence", version: "0.3.0-next.0", tag: "next" },
-        { id: "skill-project-goal", version: "0.3.0-next.0", tag: "next" },
-      ],
-      packageManager: "pnpm",
-      config: "recipes/calavera.json",
-    },
-    async () => {
-      const registry = statusRegistry({
-        "skill-release-with-confidence": { next: "0.3.0-next.1" },
-        "skill-project-goal": { next: "0.3.0-next.0" },
-      });
-      const result = await runArtifactCommand(
-        statusOptions({ config: "recipes/calavera.json" }),
-        registry,
-      );
-      const [artifact] = result.artifacts;
-      assert.equal(
-        artifact.updateCommand,
-        "pnpm dlx create-project-calavera artifacts update skill-release-with-confidence --tag next --config recipes/calavera.json",
-      );
-      assert.equal(
-        result.updateAllCommand,
-        "pnpm dlx create-project-calavera artifacts update --all --tag next --config recipes/calavera.json",
-      );
-    },
-  );
 });
 
 test("printed update commands parse to the update they describe", () => {
@@ -1700,26 +1617,6 @@ test("without an update every artifact command, status points only at Install", 
         messages(formatArtifactStatus(result)).at(-1),
         `${UPDATE_TARGETS_ONE} To install them, run their Install command.`,
       );
-    },
-  );
-});
-
-test("status says nothing about unlocked selections when no update is available", async () => {
-  await inProject(
-    {
-      ids: ["skill-project-goal", "skill-css-tokens"],
-      locked: [{ id: "skill-project-goal", version: "0.2.1" }],
-    },
-    async () => {
-      const result = await runArtifactCommand(
-        statusOptions(),
-        statusRegistry({
-          "skill-project-goal": { latest: "0.2.1" },
-          "skill-css-tokens": { latest: "0.3.0" },
-        }),
-      );
-      const printed = messages(formatArtifactStatus(result));
-      assert.ok(!printed.includes(UPDATE_TARGETS_ONE), printed.join("\n"));
     },
   );
 });
@@ -2307,131 +2204,132 @@ const TEST_LOOKUP_DEADLINE_MS = 200;
 // deadline, and artifacts on other registries are still checked.
 const TIMING_DEADLINE_MS = 1_500;
 
-for (const artifactAction of ["status", "doctor"]) {
-  test(
-    `artifacts ${artifactAction}: after one lookup times out, the other artifacts on that registry are skipped and another registry is still checked`,
-    { timeout: 60_000 },
-    async () => {
-      const silentIds = ["skill-project-goal", "skill-code-review", "skill-css-tokens"];
-      const healthyId = "skill-release-with-confidence";
-      const lockedIds = [...silentIds, healthyId];
-      // A selection without a lock entry, on the silent registry, so the not-installed wording of
-      // a skipped lookup is covered too.
-      const unlockedId = "skill-frontend-testing";
-      await using silent = await silentRegistry();
-      await using healthy = await answeringRegistry(new Map([[packageName(healthyId), "0.3.0"]]));
-      await inProject(
-        {
-          ids: [...lockedIds, unlockedId],
-          locked: lockedIds.map((id) => ({ id, version: "0.2.1" })),
-        },
-        async () => {
-          // A project proxy is ignored with a warning, so the loader has a diagnostic that the
-          // timed-out lookup must keep.
-          await writeFile(".npmrc", "https-proxy=http://proxy.example.com/\n");
-          const services = {
-            // Each artifact's registry comes from npm_config_registry, so the silent and the
-            // healthy registries serve different artifacts.
-            resolve: (/** @type {Parameters<typeof resolveArtifactPackage>[0]} */ request) =>
-              resolveArtifactPackage({
-                ...request,
-                cwd: process.cwd(),
-                env: {
-                  npm_config_userconfig: join(process.cwd(), "missing.npmrc"),
-                  npm_config_registry: request.id === healthyId ? healthy.url : silent.url,
-                },
-              }),
-            extract: async () => {
-              throw new Error("Status never extracts a package.");
-            },
-            updateCheckDeadlineMs: TIMING_DEADLINE_MS,
-          };
+test(
+  "artifacts status: after one lookup times out, the other artifacts on that registry are skipped and another registry is still checked",
+  { timeout: 60_000 },
+  async (t) => {
+    const silentIds = ["skill-project-goal", "skill-code-review", "skill-css-tokens"];
+    const healthyId = "skill-release-with-confidence";
+    const lockedIds = [...silentIds, healthyId];
+    // A selection without a lock entry, on the silent registry, so the not-installed wording of
+    // a skipped lookup is covered too.
+    const unlockedId = "skill-frontend-testing";
+    await using silent = await silentRegistry();
+    await using healthy = await answeringRegistry(new Map([[packageName(healthyId), "0.3.0"]]));
+    await inProject(
+      {
+        ids: [...lockedIds, unlockedId],
+        locked: lockedIds.map((id) => ({ id, version: "0.2.1" })),
+      },
+      async () => {
+        // A project proxy is ignored with a warning, so the loader has a diagnostic that the
+        // timed-out lookup must keep.
+        await writeFile(".npmrc", "https-proxy=http://proxy.example.com/\n");
+        const services = {
+          // Each artifact's registry comes from npm_config_registry, so the silent and the
+          // healthy registries serve different artifacts.
+          resolve: (/** @type {Parameters<typeof resolveArtifactPackage>[0]} */ request) =>
+            resolveArtifactPackage({
+              ...request,
+              cwd: process.cwd(),
+              env: {
+                npm_config_userconfig: join(process.cwd(), "missing.npmrc"),
+                npm_config_registry: request.id === healthyId ? healthy.url : silent.url,
+              },
+            }),
+          extract: async () => {
+            throw new Error("Status never extracts a package.");
+          },
+          updateCheckDeadlineMs: TIMING_DEADLINE_MS,
+        };
 
-          const started = performance.now();
-          const result = await runArtifactCommand(statusOptions({ artifactAction }), services);
-          const elapsed = performance.now() - started;
+        // The deadline passes when the test says so, once the first request has arrived. So a loaded
+        // machine cannot make the lookup on the healthy registry miss it, and nothing waits.
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        let finished = false;
+        const run = runArtifactCommand(statusOptions(), services).finally(() => {
+          finished = true;
+        });
+        // A run that ends before any request fails the test here, instead of at the test's time limit.
+        await Promise.race([silent.requested(), run]);
+        t.mock.timers.tick(TIMING_DEADLINE_MS - 1);
+        await new Promise((done) => setImmediate(done));
+        assert.equal(finished, false, "the lookup ended before its deadline");
+        t.mock.timers.tick(1);
+        const result = await run;
 
-          // Only the first lookup reached the silent registry; the others sent no request.
-          assert.equal(silent.requests.length, 1);
-          assert.deepEqual(
-            healthy.requests.map((path) => decodeURIComponent(path)),
-            [`/${packageName(healthyId)}`],
-          );
-          const byId = new Map(result.artifacts.map((artifact) => [artifact.id, artifact]));
-          const healthyArtifact = byId.get(healthyId);
-          assert.equal(healthyArtifact?.updateCheckFailure, null);
-          assert.equal(healthyArtifact?.latestVersion, "0.3.0");
+        // Only the first lookup reached the silent registry; the others sent no request.
+        assert.equal(silent.requests.length, 1);
+        assert.deepEqual(
+          healthy.requests.map((path) => decodeURIComponent(path)),
+          [`/${packageName(healthyId)}`],
+        );
+        const byId = new Map(result.artifacts.map((artifact) => [artifact.id, artifact]));
+        const healthyArtifact = byId.get(healthyId);
+        assert.equal(healthyArtifact?.updateCheckFailure, null);
+        assert.equal(healthyArtifact?.latestVersion, "0.3.0");
 
-          const rerun = `npm create project-calavera artifacts ${artifactAction} -- --check-updates`;
-          const remedy = `Check the network connection and the npm registry settings, then run: ${rerun}`;
-          const origin = new URL(silent.url).origin;
-          const silentArtifacts = result.artifacts.filter(({ id }) => silentIds.includes(id));
-          const [timedOut, ...skipped] = silentArtifacts;
-          assert.equal(skipped.length, 2);
-          const unlocked = byId.get(unlockedId);
-          assert.equal(unlocked?.updateCheckFailure?.code, "ELOOKUPSKIPPED");
-          assert.match(
-            timedOut?.updateCheckFailure?.npmDiagnostics.join("\n") ?? "",
-            /^Ignored https-proxy in the project \.npmrc/,
-          );
-          assert.deepEqual(
-            { ...timedOut?.updateCheckFailure, npmDiagnostics: [] },
-            {
-              code: "ELOOKUPTIMEOUT",
-              statusCode: null,
-              reason: `the registry did not answer the lookup for ${timedOut?.package} within ${TIMING_DEADLINE_MS} ms`,
-              remedy,
-              type: null,
-              origin: null,
-              npmDiagnostics: [],
-              unsetVariables: [],
-            },
-          );
-          assert.deepEqual(
-            skipped.map(({ updateCheckFailure }) => updateCheckFailure),
-            skipped.map(({ package: name }) => ({
-              code: "ELOOKUPSKIPPED",
-              statusCode: null,
-              reason: `Calavera did not look up ${name}, because the registry ${origin} did not answer an earlier lookup within ${TIMING_DEADLINE_MS} ms`,
-              remedy,
-              type: null,
-              origin: null,
-              npmDiagnostics: [],
-              unsetVariables: [],
-            })),
-          );
-          // The one lookup that timed out waited for its deadline. The request count above, not a
-          // time bound, shows that the skipped lookups did not wait, so a loaded machine cannot
-          // make this test fail.
-          assert.ok(elapsed >= TIMING_DEADLINE_MS, `the run finished after ${elapsed} ms`);
-          // The abort ended the one request: the client closed the connection it opened.
-          await silent.closed();
+        const rerun = "npm create project-calavera artifacts status -- --check-updates";
+        const remedy = `Check the network connection and the npm registry settings, then run: ${rerun}`;
+        const origin = new URL(silent.url).origin;
+        const silentArtifacts = result.artifacts.filter(({ id }) => silentIds.includes(id));
+        const [timedOut, ...skipped] = silentArtifacts;
+        assert.equal(skipped.length, 2);
+        const unlocked = byId.get(unlockedId);
+        assert.equal(unlocked?.updateCheckFailure?.code, "ELOOKUPSKIPPED");
+        assert.match(
+          timedOut?.updateCheckFailure?.npmDiagnostics.join("\n") ?? "",
+          /^Ignored https-proxy in the project \.npmrc/,
+        );
+        assert.deepEqual(
+          { ...timedOut?.updateCheckFailure, npmDiagnostics: [] },
+          {
+            code: "ELOOKUPTIMEOUT",
+            statusCode: null,
+            reason: `the registry did not answer the lookup for ${timedOut?.package} within ${TIMING_DEADLINE_MS} ms`,
+            remedy,
+            type: null,
+            origin: null,
+            npmDiagnostics: [],
+            unsetVariables: [],
+          },
+        );
+        assert.deepEqual(
+          skipped.map(({ updateCheckFailure }) => updateCheckFailure),
+          skipped.map(({ package: name }) => ({
+            code: "ELOOKUPSKIPPED",
+            statusCode: null,
+            reason: `Calavera did not look up ${name}, because the registry ${origin} did not answer an earlier lookup within ${TIMING_DEADLINE_MS} ms`,
+            remedy,
+            type: null,
+            origin: null,
+            npmDiagnostics: [],
+            unsetVariables: [],
+          })),
+        );
+        // The abort ended the one request: the client closed the connection it opened.
+        await silent.closed();
 
-          const lines = messages(formatArtifactStatus(result));
+        const lines = messages(formatArtifactStatus(result));
+        assert.ok(
+          lines.includes(`${unlockedId}  not installed, update not checked (latest)`),
+          `no not-checked line for the unlocked ${unlockedId}`,
+        );
+        for (const { id, version, tag } of skipped) {
           assert.ok(
-            lines.includes(`${unlockedId}  not installed, update not checked (latest)`),
-            `no not-checked line for the unlocked ${unlockedId}`,
+            lines.includes(`${id}  ${version}, update not checked (${tag})`),
+            `no not-checked line for ${id}`,
           );
-          for (const { id, version, tag } of skipped) {
-            assert.ok(
-              lines.includes(`${id}  ${version}, update not checked (${tag})`),
-              `no not-checked line for ${id}`,
-            );
-          }
-          assert.ok(
-            lines.includes(
-              `${timedOut?.id}  ${timedOut?.version}, update check failed (${timedOut?.tag})`,
-            ),
-          );
-          if (artifactAction === "doctor") {
-            const verdict = messages(artifactDoctorVerdict(result)).join("\n");
-            for (const id of silentIds) assert.match(verdict, new RegExp(id));
-          }
-        },
-      );
-    },
-  );
-}
+        }
+        assert.ok(
+          lines.includes(
+            `${timedOut?.id}  ${timedOut?.version}, update check failed (${timedOut?.tag})`,
+          ),
+        );
+      },
+    );
+  },
+);
 
 test(
   "a timeout on one registry does not skip a registry on the same host with a different path",

@@ -57,6 +57,25 @@ const repositoryControlFiles = [
   "docs/repository-controls.md",
 ];
 
+const staticRuleNames = [
+  "no-explicit-any",
+  "no-inferrable-annotation",
+  "no-non-null-assertion",
+  "no-ts-ignore",
+  "no-type-assertion",
+  "no-unvalidated-json-parse",
+  "suppression-needs-reason",
+  "switch-default-hides-new-cases",
+  "ts-expect-error-needs-reason",
+];
+const typeRuleFiles = [
+  "static-rules/sgconfig.yml",
+  "static-rules/oxlint.json",
+  ...staticRuleNames.map((name) => `static-rules/rules/${name}.yml`),
+  ...staticRuleNames.map((name) => `static-rules/rules-tsx/${name}-tsx.yml`),
+  "scripts/lint-types.mjs",
+];
+
 // The files apply writes, in the order it writes them, when the recipe selects every integration.
 const plannedPaths = [
   ".editorconfig",
@@ -68,6 +87,7 @@ const plannedPaths = [
   "knip.json",
   "stryker.config.json",
   "scripts/explore-ui.mjs",
+  ...typeRuleFiles,
   ...repositoryControlFiles,
 ];
 
@@ -97,6 +117,7 @@ test("inspection reports the existing config files of each integration in apply'
     ["knip", ["knip.json"]],
     ["stryker", strykerConfigFileNames],
     ["bombadil", ["scripts/explore-ui.mjs"]],
+    ["typescript-types-rules", typeRuleFiles],
     ["github-repository-controls", repositoryControlFiles],
   ]);
   assert.deepEqual(projectInspectionFiles, [
@@ -118,6 +139,7 @@ test("inspection reports the existing config files of each integration in apply'
     "knip.json",
     ...strykerConfigFileNames,
     "scripts/explore-ui.mjs",
+    ...typeRuleFiles,
     ...repositoryControlFiles,
     "vite.config.js",
     "vite.config.ts",

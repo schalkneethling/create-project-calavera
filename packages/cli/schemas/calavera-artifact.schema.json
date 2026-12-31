@@ -48,6 +48,13 @@
         }
       }
     },
+    "requiresIntegrations": {
+      "description": "Calavera integration IDs a recipe must select along with the artifact.",
+      "type": "array",
+      "uniqueItems": true,
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" }
+    },
     "inputs": {
       "description": "Values the person supplies when the artifact is selected. A recipe records the answers on the artifact's entry, and wiring commands reference them as {{name}}.",
       "type": "object",

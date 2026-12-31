@@ -7,6 +7,7 @@ import {
   listIntegrationOptions,
   listIntegrationsResponse,
   listProfilesResponse,
+  missingRequiredIntegrations,
   profileCatalog,
   profileDefaults,
   profileIdsForRecipe,
@@ -26,6 +27,7 @@ import {
 } from "../../packages/baseline-core/src/index.js";
 import {
   artifactResponseForCli,
+  explanationResponseForCli,
   filterArtifactsForCli,
   filterIntegrationsForCli,
   filterProfilesForCli,
@@ -33,6 +35,7 @@ import {
   integrationResponseForCli,
   loadPublishedCliCompatibility,
   SAFE_CLI_FALLBACK_VERSION,
+  startsManagedProjects,
   versionSatisfiesCompatibility,
 } from "./cli-compatibility.js";
 import {
@@ -55,10 +58,15 @@ const artifactTabs = document.querySelector("#artifact-tabs");
 const aiTargetAll = document.querySelector("#ai-target-all");
 const output = document.querySelector("#output");
 const recipeSummary = document.querySelector("#recipe-summary");
+const recipeProblem = document.querySelector("#recipe-problem");
 const nextCommands = document.querySelector("#next-commands");
 const optionalCommand = document.querySelector("#optional-command");
+const managedStart = document.querySelector("#managed-start");
+const managedCommand = document.querySelector("#managed-command");
 const webMcpBanner = document.querySelector("#webmcp-banner");
 const newProject = document.querySelector("#new-project");
+const newProjectMode = document.querySelector("#new-project-mode");
+const applyRemoves = document.querySelector("#apply-removes");
 const baselineOptions = document.querySelector("#baseline-options");
 const baselineAvailable = document.querySelector("#baseline-available");
 const repositoryControlsOptions = document.querySelector("#repository-controls-options");
@@ -224,6 +232,11 @@ function renderCliCompatibility() {
     cliCompatibility.version,
     NEW_PROJECT_CLI_RANGE,
   );
+
+  const offersManagedMode = startsManagedProjects(cliCompatibility.version);
+  for (const part of [newProjectMode, applyRemoves, managedStart]) {
+    part.hidden = !offersManagedMode;
+  }
 }
 
 function syncProfileAvailability() {
@@ -441,7 +454,33 @@ function artifactRow(artifact) {
       );
   }
 
+  if (artifact.requiresIntegrations) {
+    row
+      .querySelector("details")
+      .before(
+        element("div", { class: "row-problem", id: artifactProblemId(artifact.id), hidden: true }, [
+          element("p", { class: "hint problem", id: artifactProblemTextId(artifact.id) }),
+          element("div", { class: "actions" }),
+        ]),
+      );
+  }
+
   return row;
+}
+
+/** @param {string} id */
+function artifactProblemId(id) {
+  return `artifact-problem-${id}`;
+}
+
+/**
+ * The id of the sentence that says what is wrong, which the artifact's checkbox names in
+ * aria-describedby while the problem lasts.
+ *
+ * @param {string} id
+ */
+function artifactProblemTextId(id) {
+  return `artifact-problem-text-${id}`;
 }
 
 /**
@@ -730,6 +769,9 @@ function renderNextCommands() {
   optionalCommand.replaceChildren(
     ...commandStep(step("agentBootstrap"), "Copy the agent bootstrap command"),
   );
+  managedCommand.replaceChildren(
+    ...commandStep(step("managedNew"), "Copy the managed project command"),
+  );
 }
 
 /**
@@ -766,7 +808,92 @@ function renderStickyBar() {
   )}`;
 }
 
+/** The selected artifacts that miss an integration they require, as the CLI decides it. */
+function requirementProblems() {
+  const data = new FormData(form);
+  return missingRequiredIntegrations(
+    data.getAll("integration").map(String),
+    data.getAll("aiArtifact").map(String),
+  );
+}
+
+/**
+ * Shows each missing integration on its artifact's row, with a button that selects it, marks the
+ * artifact's checkbox invalid, and names the problem in the recipe's status (ADR-0036, Decision 6).
+ */
+function renderRequirementProblems() {
+  const integrationLabels = new Map(listIntegrationOptions().map(({ id, label }) => [id, label]));
+  const problems = requirementProblems();
+
+  for (const artifact of visibleAiArtifacts()) {
+    if (!artifact.requiresIntegrations) continue;
+
+    const checkbox = form.querySelector(`[name="aiArtifact"][value="${artifact.id}"]`);
+    const container = aiArtifacts.querySelector(`#${artifactProblemId(artifact.id)}`);
+    const missing = problems
+      .filter(({ artifactId }) => artifactId === artifact.id)
+      .map(({ integrationId }) => ({
+        id: integrationId,
+        label: integrationLabels.get(integrationId),
+      }));
+    const message =
+      missing.length > 0
+        ? `Select the ${missing.map(({ label }) => label).join(" and ")} integration, or clear this artifact.`
+        : "";
+
+    checkbox.setCustomValidity(message);
+    container.hidden = message === "";
+    container.querySelector("p").textContent = message;
+    container
+      .querySelector(".actions")
+      .replaceChildren(
+        ...missing.map(({ id, label }) =>
+          element(
+            "button",
+            { type: "button", class: "button button-secondary", "data-add-integration": id },
+            [`Add ${label}`],
+          ),
+        ),
+      );
+
+    const describedBy = [
+      artifact.notes.length > 0 ? artifactNotesId(artifact.id) : undefined,
+      message ? artifactProblemTextId(artifact.id) : undefined,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    if (describedBy) checkbox.setAttribute("aria-describedby", describedBy);
+    else checkbox.removeAttribute("aria-describedby");
+  }
+
+  const summary = problems
+    .map(
+      ({ artifactId, integrationId }) =>
+        `${allAiArtifactOptions.find(({ id }) => id === artifactId).label} needs the ${integrationLabels.get(integrationId)} integration, so the recipe cannot be saved or downloaded.`,
+    )
+    .join(" ");
+  // Writing the same text again would announce it again.
+  if (recipeProblem.textContent !== summary) recipeProblem.textContent = summary;
+}
+
+/**
+ * Takes the person to the first selected artifact that misses an integration, opening its group,
+ * and returns whether there is one. Apply refuses such a recipe, so it does not leave the page.
+ */
+function reportRequirementProblem() {
+  const [problem] = requirementProblems();
+  if (!problem) return false;
+
+  const checkbox = form.querySelector(`[name="aiArtifact"][value="${problem.artifactId}"]`);
+  const group = checkbox.closest(".artifact-group");
+  selectArtifactGroup(group.dataset.group);
+  group.querySelector(".group-disclosure-toggle").setAttribute("aria-expanded", "true");
+  checkbox.reportValidity();
+  return true;
+}
+
 function render() {
+  renderRequirementProblems();
   try {
     output.textContent = JSON.stringify(recipe(), null, 2);
   } catch (error) {
@@ -1065,8 +1192,11 @@ async function registerWebMcpTools() {
           untrustedContentHint: false,
         },
         execute: async (input) =>
-          explainRecipeResponse(
-            assertPublishedCliCompatibility(input.recipe, cliCompatibility.version),
+          explanationResponseForCli(
+            explainRecipeResponse(
+              assertPublishedCliCompatibility(input.recipe, cliCompatibility.version),
+            ),
+            cliCompatibility.version,
           ),
       }),
 
@@ -1139,6 +1269,18 @@ artifactTabs.addEventListener("keydown", (event) => {
 });
 
 aiArtifacts.addEventListener("click", (event) => {
+  const add = event.target.closest("[data-add-integration]");
+  if (add) {
+    const checkbox = add.closest(".row").querySelector('[name="aiArtifact"]');
+    form.querySelector(`[name="integration"][value="${add.dataset.addIntegration}"]`).checked =
+      true;
+    syncIntegrationOptions();
+    render();
+    // The button is gone, so focus returns to the artifact it belonged to.
+    checkbox.focus();
+    return;
+  }
+
   const toggle = event.target.closest(".group-disclosure-toggle");
   if (!toggle) return;
   toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true"));
@@ -1173,6 +1315,7 @@ document.addEventListener("click", (event) => {
  * call this same function (#572).
  */
 function handleSaveClick() {
+  if (reportRequirementProblem()) return;
   saveFile().catch((error) => {
     if (error.name !== "AbortError") {
       console.info(error);
@@ -1183,6 +1326,7 @@ function handleSaveClick() {
 document.querySelector("#save").addEventListener("click", handleSaveClick);
 document.querySelector("#save-sticky").addEventListener("click", handleSaveClick);
 document.querySelector("#download").addEventListener("click", () => {
+  if (reportRequirementProblem()) return;
   downloadFile();
 });
 

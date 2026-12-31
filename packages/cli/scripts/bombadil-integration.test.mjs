@@ -1,19 +1,23 @@
-// Issue #1497, ADR-0027: the bombadil integration writes the managed runner scripts/explore-ui.mjs,
+// Issue #1497, ADR-0027, and issue #1660, ADR-0037: the bombadil integration writes the managed runner scripts/explore-ui.mjs,
 // a test:explore script, and the bombadil/traces/ ignore line in a `vp create` app, and installs
-// @antithesishq/bombadil with vp add -D. It stops before writing anything where apply does not
-// delegate to Vite+ and at a workspace root, through the catalog's requiresVitePlus and appliesAt
-// fields. Each case applies to a temporary copy of a committed vp create fixture, never to the
-// fixture itself.
+// @antithesishq/bombadil with vp add -D. In a project that Vite+ does not manage, it needs the serve
+// command in integrationOptions.bombadil, and stops before writing anything without one, through
+// the catalog's requiresVitePlusOrServeCommand field. It also stops at a workspace root, through
+// appliesAt. Each case applies to a temporary project or to a temporary copy of a committed vp
+// create fixture, never to the fixture itself.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFile, readdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { bombadilFindings as inspectBombadil } from "../src/bombadil.js";
 import { integrationCatalog, platformLabels } from "../src/catalog.js";
 import { callMcpTool } from "../src/mcp.js";
 import { textHash } from "../src/utils/hash.js";
+import { startManaged } from "./project-snapshot.mjs";
 import {
   copyReleaseFixture,
   createTemporaryFixture,
@@ -37,8 +41,8 @@ const noIndexHtmlFinding = {
   message:
     "This project has no index.html at its root, so bombadil may have no page to explore: test:explore builds the project with vp build and serves the build with vp preview. A project whose Vite config names another entry can ignore this warning.",
 };
-const vitePlusRefusal =
-  "bombadil needs a project that Vite+ manages, because its runner builds the app with vp build and serves it with vp preview, and Vite+ does not manage this project. The dry run and apply stop before writing anything. Run vp create or vp migrate to adopt Vite+, then apply again, or remove bombadil from this recipe.";
+const serveCommandRefusal =
+  'bombadil needs the command that serves this project\'s app, because Vite+ does not manage this project and the recipe records no command. The dry run and apply stop before writing anything. Record the command as serve in the recipe\'s integrationOptions, and build when the app needs one, for example "integrationOptions": {"bombadil":{"build":["next","build"],"serve":["next","start","--hostname","127.0.0.1","--port","{port}"]}}, where {port} becomes a free port. Then apply again, or remove bombadil from this recipe.';
 const workspaceRootRefusal =
   "bombadil applies in each workspace member, not at the workspace root. The dry run and apply stop before writing anything. Apply a recipe that selects bombadil from each workspace member (cd <member> && pnpm dlx create-project-calavera apply --dry-run), and remove bombadil from this recipe.";
 
@@ -77,19 +81,22 @@ async function snapshotTree(root) {
   return files;
 }
 
-/** @param {string[]} tools */
-async function composeRecipe(tools) {
+/** @param {string[]} tools @param {object} [bombadil] The recipe's integrationOptions.bombadil. */
+async function composeRecipe(tools, bombadil) {
   const { recipe } = await callMcpTool("compose_recipe", {
     profile: "minimal",
     packageManager: "pnpm",
     tools,
+    ...(bombadil ? { integrationOptions: { bombadil } } : {}),
   });
   return recipe;
 }
 
 /** @param {Array<{ kind: string }>} findings */
 const bombadilFindings = (findings) =>
-  findings.filter(({ kind }) => ["supported-platforms", "no-index-html"].includes(kind));
+  findings.filter(({ kind }) =>
+    ["supported-platforms", "recorded-commands", "no-index-html"].includes(kind),
+  );
 
 /**
  * Writes `recipe` as the calavera.config.json the real CLI reads in `directory`. A test takes its
@@ -118,13 +125,14 @@ function runCliApply(directory, args) {
   });
 }
 
-test("the bombadil entry is experimental, needs Vite+, applies in a package, and names test:explore", () => {
+test("the bombadil entry is experimental, needs Vite+ or a serve command, applies in a package, and names test:explore", () => {
   const entry = integrationCatalog.find(({ id }) => id === "bombadil");
 
   assert.deepEqual(
     {
       status: entry?.status,
       requiresVitePlus: entry?.requiresVitePlus,
+      requiresVitePlusOrServeCommand: entry?.requiresVitePlusOrServeCommand,
       runsProjectTests: entry?.runsProjectTests,
       appliesAt: entry?.appliesAt,
       standaloneScript: entry?.standaloneScript,
@@ -134,7 +142,8 @@ test("the bombadil entry is experimental, needs Vite+, applies in a package, and
     },
     {
       status: "experimental",
-      requiresVitePlus: true,
+      requiresVitePlus: undefined,
+      requiresVitePlusOrServeCommand: true,
       runsProjectTests: undefined,
       appliesAt: "package",
       standaloneScript: "test:explore",
@@ -156,9 +165,9 @@ test("every requiresVitePlus is a boolean, and every platform is one the catalog
   for (const {
     id,
     requiresVitePlus,
+    requiresVitePlusOrServeCommand,
     runsProjectTests,
     platforms,
-    vitePlusReason,
   } of integrationCatalog) {
     assert.ok(
       requiresVitePlus === undefined || typeof requiresVitePlus === "boolean",
@@ -167,11 +176,8 @@ test("every requiresVitePlus is a boolean, and every platform is one the catalog
     // An integration that runs the project's tests needs Vite+ (ADR-0014 Decision 2), so the
     // flag that names the stop is never missing from one.
     assert.ok(!runsProjectTests || requiresVitePlus === true, `${id} runs tests without the stop`);
-    assert.ok(
-      vitePlusReason === undefined ||
-        (requiresVitePlus === true && typeof vitePlusReason === "string"),
-      `${id} declares vitePlusReason without requiresVitePlus`,
-    );
+    // One says that a serve command can replace Vite+, and the other that nothing can.
+    assert.ok(!(requiresVitePlus && requiresVitePlusOrServeCommand), `${id} declares both`);
     for (const platform of platforms ?? []) {
       assert.ok(Object.hasOwn(platformLabels, platform), `${id} names platform ${platform}`);
     }
@@ -196,6 +202,7 @@ test("the bombadil platforms are the ones the installed package's bin maps to a 
 
 test("vp create application: the dry run lists the dependency, the runner, the script, and the ignore line, and apply writes them", async () => {
   await using fixture = await copyReleaseFixture("application");
+  await startManaged(fixture.root);
   await using logs = await createTemporaryFixture("bombadil-install", {});
   const logPath = join(logs.root, "vp.log");
   await writeVitePlusStub(fixture.root, { logPath });
@@ -281,6 +288,7 @@ test("vp create application: a local edit to the runner is a managed-file confli
   await using fixture = await copyReleaseFixture("application");
 
   await inDirectory(fixture.root, async () => {
+    await startManaged();
     const recipe = await composeRecipe(["bombadil"]);
     await callMcpTool("apply_recipe", { recipe, noInstall: true });
     const edited = `${await readFile(runnerPath, "utf8")}// edited\n`;
@@ -309,7 +317,7 @@ test("vp create library: the dry run warns, without stopping, that the project h
   });
 });
 
-test("a project that Vite+ does not manage stops on bombadil with its own reason, through the MCP tools and the CLI, and writes nothing", async () => {
+test("without Vite+ and without a serve command, bombadil stops with an example, through the MCP tools and the CLI, and writes nothing", async () => {
   await using fixture = await createTemporaryFixture("bombadil-unmanaged", {
     "package.json": `${JSON.stringify({ name: "plain", private: true }, null, 2)}\n`,
     "index.html": "<!doctype html>\n",
@@ -325,21 +333,22 @@ test("a project that Vite+ does not manage stops on bombadil with its own reason
 
   await inDirectory(fixture.root, async () => {
     const refuses = (/** @type {unknown} */ error) =>
-      error instanceof Error && error.message === vitePlusRefusal;
+      error instanceof Error && error.message === serveCommandRefusal;
 
     const inspection = await callMcpTool("inspect_project", { recipe });
     assert.deepEqual(
-      inspection.findings.filter(({ kind }) => kind === "vite-plus-required"),
-      [{ severity: "error", kind: "vite-plus-required", message: vitePlusRefusal }],
+      inspection.findings.filter(({ severity }) => severity === "error"),
+      [{ severity: "error", kind: "serve-command-required", message: serveCommandRefusal }],
     );
     await assert.rejects(callMcpTool("dry_run_apply", { recipe }), refuses);
     await assert.rejects(callMcpTool("apply_recipe", { recipe, noInstall: true }), refuses);
   });
 
-  assert.ok(cli.stderr.includes(vitePlusRefusal), cli.stderr);
+  assert.doesNotMatch(serveCommandRefusal, /vp create|vp migrate|adopt/);
+  assert.ok(cli.stderr.includes(serveCommandRefusal), cli.stderr);
   const apply = runCliApply(fixture.root, ["--no-install"]);
   assert.notEqual(apply.status, 0, apply.stdout);
-  assert.ok(apply.stderr.includes(vitePlusRefusal), apply.stderr);
+  assert.ok(apply.stderr.includes(serveCommandRefusal), apply.stderr);
   assert.deepEqual(await snapshotTree(fixture.root), before, "the refusal changed a file");
 });
 
@@ -367,4 +376,120 @@ test("vp create monorepo root: bombadil stops, through the MCP tools and the CLI
   assert.notEqual(apply.status, 0, apply.stdout);
   assert.ok(apply.stderr.includes(workspaceRootRefusal), apply.stderr);
   assert.deepEqual(await snapshotTree(fixture.root), before, "the refusal changed a file");
+});
+
+/**
+ * Commands that write a file named "ran" in the project when they run, so a test can show that
+ * neither the dry run nor apply runs them.
+ */
+const markerCommands = {
+  build: [process.execPath, "-e", "require('node:fs').writeFileSync('ran', 'build')"],
+  serve: [process.execPath, "-e", "require('node:fs').writeFileSync('ran', 'serve')", "{port}"],
+  path: "/docs/",
+};
+const recordedCommandsFinding = {
+  severity: "info",
+  kind: "recorded-commands",
+  message: `test:explore will run what integrationOptions.bombadil records, without a shell: build ${JSON.stringify(markerCommands.build)}, then serve ${JSON.stringify(markerCommands.serve)}, where {port} becomes a free port. bombadil then explores the path "/docs/". Apply writes this to scripts/explore-ui.mjs and runs none of it.`,
+};
+
+test("the finding for a recipe that records only serve names no build, and explores /", async () => {
+  const serve = ["next", "start", "--port", "{port}"];
+  const findings = await inspectBombadil(
+    { id: "bombadil", platforms: ["darwin-arm64"], standaloneScript: "test:explore" },
+    { bombadil: { serve } },
+    tmpdir(),
+  );
+  assert.deepEqual(findings.slice(1), [
+    {
+      severity: "info",
+      kind: "recorded-commands",
+      message: `test:explore will run what integrationOptions.bombadil records, without a shell: serve ${JSON.stringify(serve)}, where {port} becomes a free port. bombadil then explores the path "/". Apply writes this to scripts/explore-ui.mjs and runs none of it.`,
+    },
+  ]);
+});
+
+test("without Vite+, a recorded serve command passes the dry run and apply, which show it and never run it", async () => {
+  await using fixture = await createTemporaryFixture("bombadil-commands", {
+    "package.json": `${JSON.stringify({ name: "plain", private: true }, null, 2)}\n`,
+  });
+  const recipe = await inDirectory(fixture.root, () => composeRecipe(["bombadil"], markerCommands));
+  await writeRecipe(fixture.root, recipe);
+  const before = await snapshotTree(fixture.root);
+
+  await inDirectory(fixture.root, async () => {
+    const { result } = await callMcpTool("dry_run_apply", { recipe });
+    // No index.html warning, because the runner does not use vp.
+    assert.deepEqual(bombadilFindings(result.projectInspection.findings), [
+      platformsFinding,
+      recordedCommandsFinding,
+    ]);
+    assert.equal(result.installCommand, "pnpm add --save-dev @antithesishq/bombadil");
+    assert.deepEqual(
+      result.scriptChanges.filter(({ script }) => script === "test:explore"),
+      [{ script: "test:explore", value: "node scripts/explore-ui.mjs" }],
+    );
+  });
+
+  const dryRun = runCliApply(fixture.root, ["--dry-run"]);
+  assert.equal(dryRun.status, 0, dryRun.stderr);
+  // The terminal output wraps lines, so the comparison leaves out white space and the border.
+  const shown = (/** @type {string} */ text) => text.replaceAll(/[\s│]/g, "");
+  assert.ok(shown(dryRun.stdout).includes(shown(recordedCommandsFinding.message)), dryRun.stdout);
+  const afterDryRun = await snapshotTree(fixture.root);
+  for (const [path, contents] of before) assert.deepEqual(afterDryRun.get(path), contents, path);
+  assert.equal(afterDryRun.has(runnerPath), false);
+  assert.equal(afterDryRun.has("ran"), false, "the dry run ran a recorded command");
+
+  const apply = runCliApply(fixture.root, ["--no-install", "--yes"]);
+  assert.equal(apply.status, 0, apply.stderr);
+  const afterApply = await snapshotTree(fixture.root);
+  assert.equal(afterApply.has("ran"), false, "apply ran a recorded command");
+  const runner = String(afterApply.get(runnerPath));
+  assert.ok(runner.includes(JSON.stringify(markerCommands.serve[2])), runner.slice(0, 2_000));
+  assert.ok(runner.includes('path: "/docs/"'), runner.slice(0, 2_000));
+  const manifest = JSON.parse(String(afterApply.get("package.json")));
+  assert.equal(manifest.scripts["test:explore"], "node scripts/explore-ui.mjs");
+});
+
+test("vp create library: recorded commands replace vp build and vp preview, and changing them updates the runner", async () => {
+  await using fixture = await copyReleaseFixture("library");
+  await startManaged(fixture.root);
+
+  await inDirectory(fixture.root, async () => {
+    const recipe = await composeRecipe(["bombadil"], markerCommands);
+    const { result } = await callMcpTool("dry_run_apply", { recipe });
+    assert.equal(result.installCommand, "vp add -D @antithesishq/bombadil");
+    assert.deepEqual(bombadilFindings(result.projectInspection.findings), [
+      platformsFinding,
+      recordedCommandsFinding,
+    ]);
+
+    const applied = await callMcpTool("apply_recipe", { recipe, noInstall: true });
+    assert.deepEqual(applied.result.changes, result.changes);
+    const recorded = await readFile(runnerPath, "utf8");
+    assert.notEqual(recorded, await readFile(runnerTemplate, "utf8"));
+
+    // Removing the commands returns the project to vp, with no conflict on Calavera's own file.
+    await callMcpTool("apply_recipe", {
+      recipe: await composeRecipe(["bombadil"]),
+      noInstall: true,
+    });
+    assert.equal(await readFile(runnerPath, "utf8"), await readFile(runnerTemplate, "utf8"));
+  });
+});
+
+test("a workspace root stops on bombadil with recorded commands too", async () => {
+  await using fixture = await createTemporaryFixture("bombadil-workspace-root", {
+    "package.json": `${JSON.stringify({ name: "root", private: true, workspaces: ["packages/*"] }, null, 2)}\n`,
+  });
+
+  await inDirectory(fixture.root, async () => {
+    const recipe = await composeRecipe(["bombadil"], markerCommands);
+    await assert.rejects(
+      callMcpTool("dry_run_apply", { recipe }),
+      (/** @type {unknown} */ error) =>
+        error instanceof Error && error.message === workspaceRootRefusal,
+    );
+  });
 });

@@ -548,10 +548,10 @@ test("a link that passes another link the run writes is refused", async () => {
   await inProject(async ({ project }) => {
     await writeFile(join(project, "CLAUDE.md"), "# Guidance\n");
     await symlink("CLAUDE.md", join(project, "AGENTS.md"));
-    await symlink("AGENTS.md", join(project, "AGENTS.calavera.md"));
+    await symlink("AGENTS.md", join(project, "CALAVERA.md"));
     await assert.rejects(
-      refuseFileLinksOutsideProject(["AGENTS.calavera.md", "AGENTS.md"], { replacedFolders: [] }),
-      { message: through("AGENTS.calavera.md", "AGENTS.md") },
+      refuseFileLinksOutsideProject(["CALAVERA.md", "AGENTS.md"], { replacedFolders: [] }),
+      { message: through("CALAVERA.md", "AGENTS.md") },
     );
   });
 });
@@ -659,8 +659,8 @@ test("a link among the files the run reads is refused only when it passes a path
   await inProject(async ({ project, outside }) => {
     await writeFile(join(outside, "AGENTS.md"), "# Root guidance\n");
     await symlink(join(outside, "AGENTS.md"), join(project, "AGENTS.md"));
-    await symlink(join(outside, "missing", "x.md"), join(project, "AGENTS.calavera.md"));
-    const options = { replacedFolders: [], readFiles: ["AGENTS.md", "AGENTS.calavera.md"] };
+    await symlink(join(outside, "missing", "x.md"), join(project, "CALAVERA.md"));
+    const options = { replacedFolders: [], readFiles: ["AGENTS.md", "CALAVERA.md"] };
     await refuseFileLinksOutsideProject([".coderabbit.yaml"], options);
 
     await rm(join(project, "AGENTS.md"));

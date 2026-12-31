@@ -5,6 +5,8 @@
 - **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/442; amendments https://github.com/schalkneethling/create-project-calavera/issues/688 and https://github.com/schalkneethling/create-project-calavera/issues/676
 - **Decides:** how Calavera starts a project that does not exist yet. `--new` confirms, spawns `vp create` through a package-manager runner with inherited stdio, and continues into what `--init` does today only when the child exits zero and ADR-0001 detection reports `managed` on the scaffolded directory. Calavera writes no JavaScript or TypeScript scaffolding itself, and nothing in C8 changes.
 
+> **Note (2026-12-29, #1604):** ADR-0035, Decision 3, adds `--managed` before `--new`. `--new` alone sets up a project that Calavera does not manage: the first apply installs the tooling and then removes Calavera's own files, including the recipe. `--managed --new` records `managed: true` in `.calavera/state.json` between the check that Vite+ manages the scaffold and the copy of the recipe. In a workspace, the new project takes the mode of the workspace. The word `managed` below means "managed by Vite+", which is a different fact.
+
 ## Context
 
 Calavera starts after a project folder exists. `docs/agent-first-calavera-workflow.md` and `docs/vite-plus-template-research.md` both open the recommended flow with a separate `vp create` step, followed by `cd` into the generated project and `npm create project-calavera -- --init`. Increment 1 resolved CQ1 so that Calavera provides no JavaScript or TypeScript toolchain to any project, and a project that has not adopted Vite+ runs `vp create` or `vp migrate` first. That makes `vp create` the first step of every new Calavera project, and the hand-off between the two tools is where users and agents lose their place.
@@ -111,6 +113,8 @@ After a successful scaffold, `--new` continues in the same process into exactly 
 > **Note (2026-12-01, #674):** With `--config`, the bootstrap that `--new` and `--init` run no longer installs the base Calavera skill unconditionally: it installs the skill only when the recipe selects `skill-calavera`, and `--new` follows the recipe it copied into the scaffold. Without `--config`, the bootstrap installs the skill as before. ADR-0026 records the rule.
 
 Continuing in the same process is chosen because the hand-off between the two commands is the friction #442 exists to remove, and printing a second command to run would keep it. It adds no new write path: the bootstrap is the same CLI code under the same prompts, and its existing handling of an `AGENTS.md` that is already present covers the `AGENTS.md` or `CLAUDE.md` that `vp create --agent` can write. When the bootstrap fails after a successful scaffold, the scaffold stays, and the error names the `--init` command to run in the scaffolded directory.
+
+> **Note (2026-12-23, #1603):** The bootstrap no longer chooses between forms of guidance. It writes `CALAVERA.md` and adds one marked section to `AGENTS.md` that points to it, whether the scaffold has an `AGENTS.md` or not, and it asks nothing about guidance. ADR-0034 records the rule.
 
 `--new` is a CLI option only. It adds no MCP tool, and the MCP tool list in Section 2 of the brief is unchanged, because there is no project root for a project-local MCP server to run from before the scaffold exists, and because only the CLI writes into projects.
 

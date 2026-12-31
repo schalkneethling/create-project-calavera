@@ -19,7 +19,10 @@ import test from "node:test";
 
 import {
   APPLY_PLAN_PATH,
+  REMOVAL_KINDS,
   deleteApplyPlan,
+  isForcePlan,
+  isNotManagedPlan,
   isTemporaryPlanName,
   lockHash,
   plannedArtifacts,
@@ -28,10 +31,15 @@ import {
   removeTemporaryPlanFiles,
   writeApplyPlan,
 } from "../src/apply-plan.js";
+import { listingViolations } from "../../../scripts/rehearsal-checks.mjs";
+import { STEP_ORDER } from "../src/eject.js";
+import { DEFAULT_OVERWRITE_COMMANDS } from "../src/overwrites.js";
 import { applySummaryLines } from "../src/apply-summary.js";
 import { applyRecipeObject } from "../src/index.js";
+import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 const plainFormatter = async () =>
   /** @type {import("../src/utils/project-formatter.js").ProjectFormatter} */ (
@@ -126,25 +134,25 @@ test("the lock digest is null without a lock and stops on any other read failure
 test("removing leftover temporary plan files removes only regular files that match, and reports one it cannot remove", async (t) => {
   await inProject(async () => {
     assert.deepEqual(await removeTemporaryPlanFiles(), [], "no .calavera, nothing to remove");
-    await mkdir(".calavera/apply-plan.json.folder.tmp", { recursive: true });
-    await writeFile(".calavera/apply-plan.json.1-a.tmp", "{");
-    await writeFile(".calavera/apply-plan.json.keep", "kept");
-    await symlink("apply-plan.json.keep", ".calavera/apply-plan.json.link.tmp");
+    await mkdir(".calavera/tmp/apply-plan.json.folder.tmp", { recursive: true });
+    await writeFile(".calavera/tmp/apply-plan.json.1-a.tmp", "{");
+    await writeFile(".calavera/tmp/apply-plan.json.keep", "kept");
+    await symlink("apply-plan.json.keep", ".calavera/tmp/apply-plan.json.link.tmp");
 
     assert.deepEqual(await removeTemporaryPlanFiles(), []);
-    assert.deepEqual((await fsPromises.readdir(".calavera")).sort(), [
+    assert.deepEqual((await fsPromises.readdir(".calavera/tmp")).sort(), [
       "apply-plan.json.folder.tmp",
       "apply-plan.json.keep",
       "apply-plan.json.link.tmp",
     ]);
 
-    await writeFile(".calavera/apply-plan.json.2-b.tmp", "{");
+    await writeFile(".calavera/tmp/apply-plan.json.2-b.tmp", "{");
     mockFs(t, "rm", (original, path, options) =>
       String(path).endsWith(".tmp") ? failing("EBUSY") : original(path, options),
     );
     const leftovers = await removeTemporaryPlanFiles();
     assert.equal(leftovers.length, 1);
-    assert.equal(leftovers[0].path, join(process.cwd(), ".calavera/apply-plan.json.2-b.tmp"));
+    assert.equal(leftovers[0].path, join(process.cwd(), ".calavera/tmp/apply-plan.json.2-b.tmp"));
     assert.equal(
       leftovers[0].reason,
       "Calavera could not remove a temporary file an earlier dry run left (EBUSY). Nothing uses it once apply has run, so remove it yourself.",
@@ -153,17 +161,21 @@ test("removing leftover temporary plan files removes only regular files that mat
 });
 
 const plan = /** @type {const} */ ({
-  schemaVersion: 2,
+  schemaVersion: 4,
   recipeHash: "sha256-recipe",
   lockHash: null,
+  managed: true,
+  force: false,
+  overwrites: [],
+  removals: [],
   artifacts: [],
   packageCopies: [],
 });
 
 test("a leftover whose error has no code is reported without one", async (t) => {
   await inProject(async () => {
-    await mkdir(".calavera");
-    await writeFile(".calavera/apply-plan.json.3-c.tmp", "{");
+    await mkdir(".calavera/tmp", { recursive: true });
+    await writeFile(".calavera/tmp/apply-plan.json.3-c.tmp", "{");
     mockFs(t, "rm", () => Promise.reject(new Error("no code")));
     const [leftover] = await removeTemporaryPlanFiles();
     assert.equal(
@@ -188,7 +200,7 @@ test("the plan is written through an exclusive temporary file and renamed into p
     assert.deepEqual(leftovers, []);
     assert.deepEqual(flags, ["wx"]);
     assert.deepEqual(JSON.parse(await readFile(APPLY_PLAN_PATH, "utf8")), plan);
-    assert.deepEqual(await fsPromises.readdir(".calavera"), ["apply-plan.json"]);
+    assert.deepEqual(await fsPromises.readdir(".calavera/tmp"), [".gitignore", "apply-plan.json"]);
   });
 });
 
@@ -320,7 +332,7 @@ test("reading the plan reports what is at its path without following a link, and
   });
   await inProject(async () => {
     assert.deepEqual(await readPlanOnDisk(), { kind: "missing" });
-    await mkdir(".calavera");
+    await mkdir(".calavera/tmp", { recursive: true });
     await symlink("elsewhere.json", APPLY_PLAN_PATH);
     assert.deepEqual(await readPlanOnDisk(), { kind: "link", target: "elsewhere.json" });
   });
@@ -331,6 +343,9 @@ const expected = {
   lockHash: null,
   unlockedIds: ["skill-project-goal"],
   dryRunCommand: "dry_run_apply",
+  managed: true,
+  force: false,
+  commands: DEFAULT_OVERWRITE_COMMANDS,
 };
 const artifact = {
   id: "skill-project-goal",
@@ -347,14 +362,21 @@ function file(value) {
   });
 }
 
+const managedFile = { kind: "managed-file", path: ".editorconfig", digest: "sha256-x" };
+const removal = { kind: "recipe", path: "calavera.config.json", digest: "sha256-x" };
+
 test("apply refuses a plan that is not a plan object, lacks a field, or names an unknown artifact", () => {
   for (const [value, problem] of /** @type {const} */ ([
     ["null", "does not hold a plan object"],
     ["[]", "does not hold a plan object"],
     ['"text"', "does not hold a plan object"],
-    [{ ...plan, schemaVersion: "2" }, 'has schemaVersion "2"'],
+    [{ ...plan, schemaVersion: "4" }, 'has schemaVersion "4"'],
     // ADR-0029, Decision 6: a plan an earlier release wrote has no package copy hashes.
     [{ ...plan, schemaVersion: 1 }, "has schemaVersion 1"],
+    // ADR-0031, Decision 5: version 2 has no `force` and no overwrites.
+    [{ ...plan, schemaVersion: 2 }, "has schemaVersion 2"],
+    // ADR-0035, Decision 6: version 3 has no `managed` and no removals.
+    [{ ...plan, schemaVersion: 3 }, "has schemaVersion 3"],
     [{ ...plan, recipeHash: "" }, "does not have the fields a plan holds"],
     [{ ...plan, recipeHash: 1 }, "does not have the fields a plan holds"],
     [{ ...plan, lockHash: "" }, "does not have the fields a plan holds"],
@@ -368,6 +390,38 @@ test("apply refuses a plan that is not a plan object, lacks a field, or names an
       { ...plan, packageCopies: [{ id: "skill-project-goal", version: "0.1.0" }] },
       "does not have the fields a plan holds",
     ],
+    // ADR-0031, Decision 5: a boolean `force`, and overwrites only with it, each with its fields.
+    ...[
+      { force: undefined },
+      { force: "true" },
+      { overwrites: undefined },
+      { force: false, overwrites: [managedFile] },
+      ...[
+        null,
+        "managed-file",
+        { ...managedFile, kind: "other" },
+        { ...managedFile, path: "" },
+        { ...managedFile, digest: "" },
+        { ...managedFile, script: "lint" },
+        { ...managedFile, kind: "package-script" },
+        { ...managedFile, kind: "package-script", script: 1 },
+      ].map((item) => ({ force: true, overwrites: [item] })),
+      // ADR-0035, Decision 6: a boolean `managed`, and removals only without it, each with its fields.
+      { managed: undefined },
+      { managed: "false" },
+      { removals: undefined },
+      { managed: true, removals: [removal] },
+      ...[
+        null,
+        "recipe",
+        { ...removal, kind: "other" },
+        // The plan itself and the transaction lock change without the person, so no plan lists them.
+        { ...removal, kind: "apply-plan" },
+        { ...removal, kind: "transaction-lock" },
+        { ...removal, path: "" },
+        { ...removal, digest: "" },
+      ].map((item) => ({ managed: false, removals: [item] })),
+    ].map((fields) => [{ ...plan, ...fields }, "does not have the fields a plan holds"]),
     [
       { ...plan, artifacts: [{ ...artifact, id: "not-an-artifact" }] },
       "does not have the fields a plan holds",
@@ -378,12 +432,63 @@ test("apply refuses a plan that is not a plan object, lacks a field, or names an
       (/** @type {Error} */ error) => {
         assert.equal(
           error.message,
-          `${APPLY_PLAN_PATH} ${problem}${problem.startsWith("has schemaVersion") ? ", and this Calavera reads only schemaVersion 2" : ""}, so apply cannot use it, and Calavera stopped before writing anything. Run dry_run_apply again, which replaces it, and review what it shows, or delete ${APPLY_PLAN_PATH} to apply without it.`,
+          `${APPLY_PLAN_PATH} ${problem}${problem.startsWith("has schemaVersion") ? ", and this Calavera reads only schemaVersion 4" : ""}, so apply cannot use it, and Calavera stopped before writing anything. Run dry_run_apply again, which replaces it, and review what it shows, or delete ${APPLY_PLAN_PATH} to apply without it.`,
         );
         return true;
       },
       JSON.stringify(value),
     );
+});
+
+test("a plan is a plan with force only when it is a file this release reads and its force is true", () => {
+  assert.equal(isForcePlan(file({ ...plan, force: true })), true);
+  for (const onDisk of [
+    file({ ...plan, force: false }),
+    file({ ...plan, force: "true" }),
+    file({ ...plan, schemaVersion: 2, force: true }),
+    file("null"),
+    file("{"),
+    /** @type {const} */ ({ kind: "missing" }),
+    /** @type {const} */ ({ kind: "other" }),
+    /** @type {const} */ ({ kind: "link", target: "plan.json" }),
+  ])
+    assert.equal(isForcePlan(onDisk), false, JSON.stringify(onDisk));
+});
+
+test("a plan is one of a not-managed run only when it is a file this release reads and its managed is false", () => {
+  assert.equal(isNotManagedPlan(file({ ...plan, managed: false })), true);
+  for (const onDisk of [
+    file(plan),
+    file({ ...plan, managed: undefined }),
+    file({ ...plan, schemaVersion: 3, managed: false }),
+    file("null"),
+    /** @type {const} */ ({ kind: "missing" }),
+  ])
+    assert.equal(isNotManagedPlan(onDisk), false, JSON.stringify(onDisk));
+});
+
+test("a plan of the other mode stops apply, before --force and the recipe are compared, and the error says what would differ", () => {
+  const other = { force: true, recipeHash: "sha256-other" };
+  for (const [managed, why] of /** @type {const} */ ([
+    [true, /managed this project, and it does not manage it now, so the plan does not show/],
+    [false, /did not manage this project, and it manages it now, so apply would keep the files/],
+  ]))
+    assert.throws(
+      () =>
+        plannedArtifacts(file({ ...plan, ...other, managed }), { ...expected, managed: !managed }),
+      (/** @type {Error} */ error) => {
+        assert.match(error.message, why);
+        assert.match(error.message, /stopped before writing anything\. Run dry_run_apply again/);
+        return true;
+      },
+    );
+});
+
+test("a plan can list every kind that eject removes, except the plan and the transaction lock", () => {
+  assert.deepEqual(
+    [...REMOVAL_KINDS, "apply-plan", "transaction-lock"].sort(),
+    Object.keys(STEP_ORDER).sort(),
+  );
 });
 
 // Merge-gate review of PR #1456: the parser's error stays the cause, so its position survives.
@@ -420,15 +525,17 @@ test("apply refuses planned artifacts in another order, or none where the recipe
   assert.deepEqual(plannedArtifacts(file({ ...plan, artifacts: [artifact] }), expected), {
     artifacts: [{ ...artifact, package: "@schalkneethling/calavera-skill-project-goal" }],
     packageCopies: [],
+    overwrites: [],
+    removals: [],
   });
   assert.equal(plannedArtifacts({ kind: "missing" }, expected), undefined);
 });
 
 test("deleting the plan removes an unchanged link itself, keeps a changed one, and reports one it cannot remove", async (t) => {
   await inProject(async () => {
-    await mkdir(".calavera");
+    await mkdir(".calavera/tmp", { recursive: true });
     await writeFile("target.json", "target\n");
-    await symlink("../target.json", APPLY_PLAN_PATH);
+    await symlink("../../target.json", APPLY_PLAN_PATH);
     const read = await readPlanOnDisk();
 
     assert.deepEqual(await deleteApplyPlan(read), {
@@ -437,7 +544,9 @@ test("deleting the plan removes an unchanged link itself, keeps a changed one, a
     });
     assert.equal(await readFile("target.json", "utf8"), "target\n");
 
-    await symlink("../other.json", APPLY_PLAN_PATH);
+    // Removing the plan removed the folder it left empty.
+    await mkdir(".calavera/tmp", { recursive: true });
+    await symlink("../../other.json", APPLY_PLAN_PATH);
     assert.deepEqual(await deleteApplyPlan(read), { leftovers: [] }, "a changed link stays");
     await fsPromises.rm(APPLY_PLAN_PATH);
 
@@ -449,7 +558,7 @@ test("deleting the plan removes an unchanged link itself, keeps a changed one, a
     );
     assert.deepEqual(await deleteApplyPlan({ kind: "other" }), { leftovers: [] });
     await fsPromises.rm(APPLY_PLAN_PATH);
-    await symlink("../target.json", APPLY_PLAN_PATH);
+    await symlink("../../target.json", APPLY_PLAN_PATH);
     assert.deepEqual(
       await deleteApplyPlan({ kind: "file", bytes: Buffer.from("{}") }),
       { leftovers: [] },
@@ -477,6 +586,7 @@ test("deleting the plan removes an unchanged link itself, keeps a changed one, a
 
 test("the apply summary names the plan a dry run wrote, and the plan an apply removed", async () => {
   await inProject(async () => {
+    await startManaged();
     await writeFile("package.json", '{ "name": "fixture", "scripts": {} }\n');
     const registry = stubRegistry(new Map([["skill-project-goal", "0.1.0"]]));
     const options = {
@@ -493,19 +603,21 @@ test("the apply summary names the plan a dry run wrote, and the plan an apply re
     const dryRun = await applyRecipeObject(recipe, { ...options, dryRun: true }, registry);
     assert.equal(
       texts(dryRun)[0],
-      "Calavera apply dry run complete. Calavera wrote only .calavera/apply-plan.json, which the next apply uses to install the artifact versions shown.",
+      "Calavera apply dry run complete. Calavera wrote only .calavera/tmp/apply-plan.json, which the next apply uses to install the artifact versions shown, and .calavera/tmp/.gitignore, which keeps that folder out of Git.",
     );
 
     const applied = await applyRecipeObject(recipe, options, registry);
     assert.ok(
-      texts(applied).includes("  Removed .calavera/apply-plan.json, the plan the dry run wrote."),
+      texts(applied).includes(
+        "  Removed .calavera/tmp/apply-plan.json, the plan the dry run wrote.",
+      ),
     );
 
     await applyRecipeObject(recipe, { ...options, dryRun: true }, registry);
     const withoutArtifacts = await applyRecipeObject({ ...recipe, ai: [] }, options, registry);
     assert.ok(
       texts(withoutArtifacts).includes(
-        "  Removed .calavera/apply-plan.json, the plan an earlier dry run wrote.",
+        "  Removed .calavera/tmp/apply-plan.json, the plan an earlier dry run wrote.",
       ),
     );
     const plainDryRun = await applyRecipeObject(
@@ -516,3 +628,29 @@ test("the apply summary names the plan a dry run wrote, and the plan an apply re
     assert.equal(texts(plainDryRun)[0], "Calavera apply dry run complete. No files were changed.");
   });
 });
+
+// #1599 named the plan folder's own .gitignore as "the .gitignore", which reads as the project's, and
+// which the release rehearsal reports because Files already lists the project's.
+for (const force of [false, true]) {
+  test(`a dry run with force: ${force} never names the plan folder's .gitignore as the project's`, async () => {
+    await inProject(async () => {
+      await writeFile("package.json", '{ "name": "fixture", "scripts": {} }\n');
+      const recipe = { ...buildRecipe("minimal", [], "npm"), ai: [{ id: "skill-project-goal" }] };
+      const { approvalBoundary, result } = await callMcpTool(
+        "dry_run_apply",
+        { recipe, force },
+        stubRegistry(new Map([["skill-project-goal", "0.1.0"]])),
+      );
+      const output = applySummaryLines(result)
+        .map(({ text }) => text)
+        .join("\n");
+
+      assert.deepEqual(listingViolations(output, [".gitignore"]), [], output);
+      assert.deepEqual(
+        listingViolations(approvalBoundary, [".gitignore"]),
+        [".gitignore is printed 0 times"],
+        approvalBoundary,
+      );
+    });
+  });
+}

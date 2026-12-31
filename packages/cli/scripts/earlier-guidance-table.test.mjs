@@ -6,17 +6,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { assembleReleasePlan } from "@changesets/assemble-release-plan";
-import { readConfig } from "@changesets/config";
-import { readPreState } from "@changesets/pre";
-import { readChangesets } from "@changesets/read";
-import { getPackages } from "@manypkg/get-packages";
 import semver from "semver";
 
 import packageJson from "../package.json" with { type: "json" };
+import { nextReleaseVersion } from "./next-release-version.mjs";
 import {
   EARLIER_TEMPLATES,
   findEarlierGuidance,
@@ -28,6 +23,7 @@ import {
   guidanceText,
   mcpText,
   packageManagers,
+  sectionText,
 } from "./earlier-guidance-fixtures.mjs";
 
 /** @param {string} text */
@@ -40,6 +36,13 @@ test("Given the committed release fixtures, then the digests the CLI holds are e
       epochs.guidance.map(async ({ id, releases }) => ({
         releases,
         sha256: [sha256(await guidanceText(id))],
+      })),
+    ),
+    section: await Promise.all(
+      epochs.section.map(async ({ id, releases }) => ({
+        releases,
+        // The digest is of the section without the line break that follows its end marker.
+        sha256: [sha256((await sectionText(id)).trimEnd())],
       })),
     ),
     mcp: await Promise.all(
@@ -69,6 +72,17 @@ test("Given the list of published releases, then each one is in exactly one temp
     "a release is in two mcp templates",
   );
   assert.deepEqual([...mcpPublished].sort(), [...published].sort());
+  // 2.0.0 and 2.0.1 wrote no section.
+  const sectionPublished = epochs.section.flatMap(({ releases }) => releases);
+  assert.equal(
+    new Set(sectionPublished).size,
+    sectionPublished.length,
+    "a release is in two section templates",
+  );
+  assert.deepEqual(
+    sectionPublished.sort(),
+    published.filter((release) => release !== "2.0.0" && release !== "2.0.1").sort(),
+  );
   for (const release of published) {
     assert.match(release, /^\d+\.\d+\.\d+(-next\.\d+)?$/);
   }
@@ -78,6 +92,10 @@ test("Given a fixture, when it is read back as a project file, then the CLI name
   for (const { id, releases } of epochs.guidance) {
     const earlier = findEarlierGuidance("guidance", await guidanceText(id));
     assert.deepEqual(earlier?.releases, releases, `guidance ${id}`);
+  }
+  for (const { id, releases } of epochs.section) {
+    const earlier = findEarlierGuidance("section", (await sectionText(id)).trimEnd());
+    assert.deepEqual(earlier?.releases, releases, `section ${id}`);
   }
   for (const { id, releases } of epochs.mcp) {
     for (const packageManager of packageManagers) {
@@ -112,17 +130,18 @@ test("Given the text this checkout writes, then an earlier release's template is
   // breaks.
   const lastMcp = epochs.mcp[epochs.mcp.length - 1];
   const lastGuidance = epochs.guidance[epochs.guidance.length - 1];
+  const lastSection = epochs.section[epochs.section.length - 1];
   for (const packageManager of packageManagers) {
     const current = await currentText(packageManager);
     assert.deepEqual(
-      findEarlierGuidance("guidance", current.agents)?.releases,
+      findEarlierGuidance("guidance", current.guidance)?.releases,
       lastGuidance.releases,
-      `AGENTS.md for ${packageManager}: the text this checkout writes is not registered: add it to fixtures/agent-guidance and its digest to src/utils/earlier-guidance.js, keeping the earlier texts`,
+      `CALAVERA.md for ${packageManager}: the text this checkout writes is not registered: add it to fixtures/agent-guidance and its digest to src/utils/earlier-guidance.js, keeping the earlier texts`,
     );
     assert.deepEqual(
-      findEarlierGuidance("guidance", current.fallback)?.releases,
-      lastGuidance.releases,
-      `AGENTS.calavera.md for ${packageManager}: the text this checkout writes is not registered: add it to fixtures/agent-guidance and its digest to src/utils/earlier-guidance.js, keeping the earlier texts`,
+      findEarlierGuidance("section", current.section.trimEnd())?.releases,
+      lastSection.releases,
+      `AGENTS.md for ${packageManager}: the section this checkout writes is not registered: add it to fixtures/agent-guidance and its digest to src/utils/earlier-guidance.js, keeping the earlier texts`,
     );
     const pinned = current.mcp.replaceAll(
       /create-project-calavera@\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?/g,
@@ -152,12 +171,13 @@ function unlistedVersion(kindEpochs, version) {
   const current = kindEpochs[kindEpochs.length - 1];
   if (current.releases.includes(version)) return undefined;
   if (kindEpochs.slice(0, -1).some(({ releases }) => releases.includes(version))) return undefined;
-  return `${version} is in no template: on main, not on the Version Packages branch, which Changesets regenerates, add it to the releases of the last template in fixtures/agent-guidance/epochs.json and src/utils/earlier-guidance.js`;
+  return `${version} is in no template: \`pnpm release:version\` adds it to the releases of the last template in fixtures/agent-guidance/epochs.json and src/utils/earlier-guidance.js, so find out why it did not (#1405)`;
 }
 
 test("Given the version this checkout publishes, then the table lists it", async () => {
   for (const [file, kindEpochs] of [
-    ["AGENTS.md", epochs.guidance],
+    ["CALAVERA.md", epochs.guidance],
+    ["AGENTS.md", epochs.section],
     [".agents/calavera/mcp.md", epochs.mcp],
   ]) {
     const problem = unlistedVersion(kindEpochs, version);
@@ -169,7 +189,13 @@ test("Given the version this checkout publishes, then the table lists it", async
     const current = await currentText(packageManager);
     if (epochs.guidance[epochs.guidance.length - 1].releases.includes(version)) {
       assert.ok(
-        findEarlierGuidance("guidance", current.agents)?.releases.includes(version),
+        findEarlierGuidance("guidance", current.guidance)?.releases.includes(version),
+        `CALAVERA.md for ${packageManager}`,
+      );
+    }
+    if (epochs.section[epochs.section.length - 1].releases.includes(version)) {
+      assert.ok(
+        findEarlierGuidance("section", current.section.trimEnd())?.releases.includes(version),
         `AGENTS.md for ${packageManager}`,
       );
     }
@@ -215,22 +241,6 @@ function unexpectedListedVersions(kindEpochs, { previous, version, next }) {
     .filter((release) => semver.gt(release, previous) && release !== version && release !== next);
 }
 
-/** The version the pending changesets give create-project-calavera, read offline as Changesets does. */
-async function nextVersion() {
-  const root = fileURLToPath(new URL("../../..", import.meta.url));
-  const packages = await getPackages(root);
-  const { config, errors } = await readConfig(root, packages);
-  assert.equal(errors, undefined, "the Changesets config reads without errors");
-  // No `since` reference, so Changesets reads the files in .changeset and never asks Git.
-  const plan = assembleReleasePlan(
-    await readChangesets(root),
-    packages,
-    config,
-    await readPreState(root),
-  );
-  return plan.releases.find(({ name }) => name === packageJson.name)?.newVersion ?? version;
-}
-
 /** The newest release in CHANGELOG.md older than package.json's version. */
 async function previousRelease() {
   const changelog = await readFile(new URL("../CHANGELOG.md", import.meta.url), "utf8");
@@ -249,9 +259,10 @@ test("Given the pending changesets, then the table names no unpublished version 
     semver.lt(previous, version),
     `the release before ${version} is older than ${version}, not ${previous}`,
   );
-  const next = await nextVersion();
+  const next = await nextReleaseVersion();
   for (const [file, kindEpochs] of [
-    ["AGENTS.md", epochs.guidance],
+    ["CALAVERA.md", epochs.guidance],
+    ["AGENTS.md", epochs.section],
     [".agents/calavera/mcp.md", epochs.mcp],
   ]) {
     assert.deepEqual(

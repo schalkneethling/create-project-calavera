@@ -10,7 +10,13 @@
     {
       "title": "Frontend quality",
       "description": "Skills for frontend engineering, CSS systems, testing, and browser security.",
-      "skills": ["frontend-engineering", "css-tokens", "frontend-testing", "frontend-security"]
+      "skills": [
+        "frontend-engineering",
+        "typescript-types",
+        "css-tokens",
+        "frontend-testing",
+        "frontend-security"
+      ]
     },
     {
       "title": "Maintainer automation",

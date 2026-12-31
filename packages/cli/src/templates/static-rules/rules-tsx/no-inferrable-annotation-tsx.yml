@@ -1,0 +1,20 @@
+# Generated from rules/no-inferrable-annotation.yml by scripts/generate-tsx.ts. Do not edit.
+id: no-inferrable-annotation-tsx
+language: Tsx
+severity: error
+message: "This annotation repeats what TypeScript already infers from the literal."
+note: "Remove the annotation and let inference work."
+rule:
+  kind: variable_declarator
+  all:
+    - has:
+        field: type
+        regex: ^:\s*(string|number|boolean)$
+    - has:
+        field: value
+        any:
+          - kind: string
+          - kind: template_string
+          - kind: number
+          - kind: "true"
+          - kind: "false"

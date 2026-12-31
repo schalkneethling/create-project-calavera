@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory as snapshot } from "./project-snapshot.mjs";
+import { snapshotDirectory as snapshot, startManaged } from "./project-snapshot.mjs";
 import { createTemporaryFixture } from "./vite-plus-fixtures.mjs";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -53,7 +53,8 @@ async function writeRecipe(recipe) {
 }
 
 /**
- * Runs `callback` in a new project that holds only a `package.json`, after `--init --yes`.
+ * Runs `callback` in a new managed project that holds only a `package.json`, after `--init --yes`.
+ * It is managed because clean looks for stale artifacts only there.
  *
  * @param {() => Promise<void>} callback
  */
@@ -64,6 +65,7 @@ async function inInitializedProject(callback) {
   const originalDirectory = process.cwd();
   process.chdir(fixture.root);
   try {
+    await startManaged();
     runCli(["--init", "--yes", "--mcp-harness", "skip"]);
     assert.deepEqual(await recordedArtifactPaths(), [baseSkill]);
     await callback();
@@ -129,6 +131,7 @@ test("Given no --init and a recipe that selected skill-calavera and then dropped
   const originalDirectory = process.cwd();
   process.chdir(fixture.root);
   try {
+    await startManaged();
     const selecting = { ...buildRecipe("minimal", [], "npm"), ai: [{ id: "skill-calavera" }] };
     const releases = new Map([["skill-calavera", "0.2.5"]]);
     await callMcpTool(

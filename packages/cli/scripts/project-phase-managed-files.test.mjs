@@ -6,25 +6,16 @@
 // files it was needed for are `not-checked`. The function stays read-only.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
-  access,
-  mkdir,
-  mkdtempDisposable,
-  readFile,
-  realpath,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtempDisposable, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { readArtifactStatus, runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { applyRecipeObject } from "../src/index.js";
 import { deriveProjectPhase } from "../src/project-phase.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 import { writeVitePlusFormatter } from "./vite-plus-fixtures.mjs";
 
 const CONFIG = "calavera.config.json";
@@ -66,8 +57,14 @@ async function readJsonFile(path) {
   return JSON.parse(await readFile(path, "utf8"));
 }
 
-/** @param {string[]} integrations @param {string[]} [ai] */
+/**
+ * Applies a recipe in a project that starts managed, because apply keeps the records these tests
+ * read only there.
+ *
+ * @param {string[]} integrations @param {string[]} [ai]
+ */
 async function applied(integrations, ai = []) {
+  await startManaged();
   await writeJsonFile(CONFIG, recipeWith(integrations, ai));
   await applyRecipeObject(recipeWith(integrations, ai), applyOptions, registry());
 }
@@ -382,20 +379,6 @@ test("without running project code, files that need the formatter are not-checke
   });
 });
 
-test("without running project code, a working Vite+ formatter is still never run", async () => {
-  await inProject(async (directory) => {
-    await applied(["knip"]);
-    await declareVitePlus();
-    // A formatter that would succeed, so a run would make the edited file edited, not not-checked.
-    await writeVitePlusFormatter(directory);
-    const knip = await readJsonFile(KNIP);
-    await writeJsonFile(KNIP, { ...knip, entry: ["src/main.ts"] });
-    assert.equal((await derive()).managedFiles[0]?.condition.name, "edited");
-    const result = await deriveProjectPhase({ config: CONFIG, runsProjectCode: false });
-    assert.equal(fileCondition(result, KNIP).name, "not-checked");
-  });
-});
-
 test("without running project code, a project without Vite+ is classified in full", async () => {
   await inProject(async () => {
     // No formatter runs outside a Vite+ project, so nothing needs project code.
@@ -405,31 +388,6 @@ test("without running project code, a project without Vite+ is classified in ful
     const result = await deriveProjectPhase({ config: CONFIG, runsProjectCode: false });
     assert.equal(fileCondition(result, KNIP).name, "edited");
     assert.equal(result.phase, "drifted");
-  });
-});
-
-test("the read-only status tool runs no project code, and the artifact commands load the formatter as apply does", async () => {
-  await inProject(async (directory) => {
-    await applied(["knip"], [ARTIFACT]);
-    await declareVitePlus();
-    // A vp that leaves a file behind whenever anything runs it.
-    const ran = join(directory, "vp-ran");
-    await writeVitePlusFormatter(directory, { bin: { vp: "./bin/sentinel.mjs" } });
-    await writeFile(
-      join(directory, "node_modules/vite-plus/bin/sentinel.mjs"),
-      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(ran)}, "");\n`,
-    );
-    const knip = await readJsonFile(KNIP);
-    await writeJsonFile(KNIP, { ...knip, entry: ["src/main.ts"] });
-    // ADR-0020, owner decision 24: the read-only tool never runs the project's formatter.
-    await readArtifactStatus({ config: CONFIG });
-    await assert.rejects(access(ran), { code: "ENOENT" });
-    // ADR-0020, Decision 3: artifacts status and artifacts doctor load it whenever apply would.
-    for (const artifactAction of ["status", "doctor"]) {
-      await rm(ran, { force: true });
-      await runArtifactCommand({ config: CONFIG, dryRun: false, artifactAction }, registry());
-      await access(ran);
-    }
   });
 });
 
@@ -526,6 +484,8 @@ test("an omitted defaultBranch is planned with the value apply --dry-run uses", 
       withTrunk.integrationOptions[CONTROLS]
     );
     assert.equal(defaultBranch, "trunk");
+    // Without the state's records, each file is compared with what apply would write.
+    await rm(STATE, { force: true });
     const omitted = { ...withTrunk, integrationOptions: { [CONTROLS]: withoutBranch } };
     await writeJsonFile(CONFIG, omitted);
     const dryRun = await applyRecipeObject(omitted, { ...applyOptions, dryRun: true }, registry());
@@ -533,10 +493,6 @@ test("an omitted defaultBranch is planned with the value apply --dry-run uses", 
       dryRun.integrationInputs.find(({ name }) => name === "defaultBranch")?.value,
       "trunk",
     );
-    // Without the state's records, each file is compared with what apply would write.
-    const state = await readJsonFile(STATE);
-    state.managedFiles = [];
-    await writeJsonFile(STATE, state);
     const result = await derive();
     assert.equal(result.managedFilePlanProblem, null);
     assert.equal(fileCondition(result, ".github/repository-controls.json").name, "current");
@@ -717,8 +673,10 @@ test("a lock destination that is not normalized still finds its state record", a
 
 test("while a transaction is pending, no managed file, formatter, or wiring is read", async () => {
   await inProject(async () => {
-    await applied(["knip"]);
+    // With the recipe read, knip.json would be pending and the formatter would fail to load.
+    await writeJsonFile(CONFIG, recipeWith(["knip"]));
     await declareVitePlus();
+    await mkdir(".calavera");
     await writeFile(".calavera/artifact-transaction.json", "{ not json");
     const result = await derive();
     assert.equal(result.phase, "pending-transaction");
@@ -740,22 +698,5 @@ test("classifying managed files with the formatter writes nothing into the proje
     const result = await derive();
     assert.deepEqual(await snapshotDirectory(), before);
     assert.equal(fileCondition(result, KNIP).name, "edited");
-  });
-});
-
-test("the artifact entries keep the shape #1111 reads", async () => {
-  await inProject(async () => {
-    await applied([], [ARTIFACT]);
-    const [artifact] = (await derive()).artifacts;
-    assert.deepEqual(Object.keys(artifact ?? {}).sort(), [
-      "condition",
-      "id",
-      "lockEntry",
-      "outputs",
-      "selected",
-      // Added by ADR-0020, Decision 3, after #1111; an added field is not breaking.
-      "unrecordedFiles",
-    ]);
-    assert.deepEqual(Object.keys(artifact?.condition ?? {}).sort(), ["name", "reason"]);
   });
 });

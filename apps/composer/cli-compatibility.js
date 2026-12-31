@@ -1,6 +1,9 @@
 import satisfies from "semver/functions/satisfies.js";
 import validRange from "semver/ranges/valid.js";
 
+import { integrationCatalog } from "../../packages/cli/src/catalog.js";
+import { describedIntegration } from "../../packages/cli/src/recipe.js";
+
 export const NPM_LATEST_CLI_URL = "https://registry.npmjs.org/create-project-calavera/latest";
 export const SAFE_CLI_FALLBACK_VERSION = "2.2.0";
 export const CLI_VERSION_PATTERN =
@@ -70,6 +73,14 @@ export function versionMeetsMinimum(version, minimumVersion) {
   return compareVersions(version, minimumVersion) >= 0;
 }
 
+// The first CLI that has --managed, and whose apply removes Calavera's own files from a project it
+// does not manage (ADR-0035, Decision 10). An earlier one refuses the flag and keeps the files.
+const MANAGED_MODE_CLI_VERSION = "8.0.0";
+
+export function startsManagedProjects(cliVersion) {
+  return versionMeetsMinimum(cliVersion, MANAGED_MODE_CLI_VERSION);
+}
+
 export function versionSatisfiesCompatibility(version, compatibility) {
   if (!validRange(compatibility)) {
     throw new Error(`Invalid Calavera compatibility range: ${compatibility}.`);
@@ -90,10 +101,59 @@ function minimumCliVersionForIntegration(integration) {
   );
 }
 
+function noteSuffix(notes) {
+  return notes.map((note) => ` ${note}`).join("");
+}
+
+/**
+ * The integration as the CLI treats it when the CLI is older than the first version that offers it
+ * without Vite+ (`withoutVitePlusMinimumCliVersion`, ADR-0037). That CLI still stops apply where
+ * Vite+ does not manage the project, so the person has to be told. A catalog entry without notes
+ * passes through unchanged.
+ */
+function withVitePlusNoteBefore(integration, cliVersion) {
+  const minimumCliVersion = integration.withoutVitePlusMinimumCliVersion;
+  if (
+    !minimumCliVersion ||
+    !integration.notes ||
+    versionMeetsMinimum(cliVersion, minimumCliVersion)
+  ) {
+    return integration;
+  }
+
+  return describedIntegration({
+    ...integration,
+    requiresVitePlus: true,
+    requiresVitePlusOrServeCommand: undefined,
+  });
+}
+
 export function filterIntegrationsForCli(integrations, cliVersion) {
-  return integrations.filter((integration) =>
-    versionMeetsMinimum(cliVersion, minimumCliVersionForIntegration(integration)),
-  );
+  return integrations
+    .filter((integration) =>
+      versionMeetsMinimum(cliVersion, minimumCliVersionForIntegration(integration)),
+    )
+    .map((integration) => withVitePlusNoteBefore(integration, cliVersion));
+}
+
+/** `explain_recipe` ends each reason with the integration's notes, so an older CLI needs its own. */
+export function explanationResponseForCli(response, cliVersion) {
+  return {
+    ...response,
+    integrations: response.integrations.map((explained) => {
+      const current = describedIntegration(
+        integrationCatalog.find(({ id }) => id === explained.id),
+      );
+      const earlier = withVitePlusNoteBefore(current, cliVersion);
+      const suffix = noteSuffix(current.notes);
+      if (earlier === current || !explained.reason.endsWith(suffix)) return explained;
+
+      return {
+        ...explained,
+        reason: `${explained.reason.slice(0, -suffix.length)}${noteSuffix(earlier.notes)}`,
+      };
+    }),
+  };
 }
 
 export function integrationResponseForCli(response, cliVersion) {
@@ -120,7 +180,7 @@ function withoutBootstrapRuleNotesBefore(artifact, cliVersion) {
     return artifact;
   }
 
-  const suffix = artifact.notes.map((note) => ` ${note}`).join("");
+  const suffix = noteSuffix(artifact.notes);
   return {
     ...artifact,
     notes: [],

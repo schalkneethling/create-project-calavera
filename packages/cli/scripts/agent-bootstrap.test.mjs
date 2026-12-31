@@ -52,9 +52,6 @@ async function changedFiles(directory, before) {
     .map((path) => path.replace(`${directory}/`, ""));
 }
 
-/** The note that asks for the fallback guidance to be merged into AGENTS.md (#601, #1020). */
-const MERGE_NOTE = "Merge the fallback guidance listed under Changes into AGENTS.md by hand.";
-
 async function withTempProject(run) {
   const previousCwd = process.cwd();
   const projectDirectory = await mkdtemp(join(tmpdir(), "calavera-agent-bootstrap-"));
@@ -69,12 +66,6 @@ async function withTempProject(run) {
   }
 }
 
-test("parseArgs accepts an explicit AGENTS.md handling mode", () => {
-  assert.equal(parseArgs(["--init", "--agents-md=append"]).agentsMd, "append");
-  assert.equal(parseArgs(["--init", "--agents-md=fallback"]).agentsMd, "fallback");
-  assert.throws(() => parseArgs(["--init", "--agents-md=overwrite"]), /Invalid agents-md/);
-});
-
 test("parseArgs accepts npm-create forwarded agent bootstrap flags", () => {
   assert.equal(parseArgs(["--", "--init"]).command, "agent-init");
   assert.equal(parseArgs(["--", "--init", "--dry-run", "--json"]).command, "agent-init");
@@ -87,7 +78,7 @@ test("parseArgs accepts conventional help commands", () => {
   assert.equal(parseArgs(["--", "--help"]).command, "help");
 });
 
-test("agent bootstrap keeps scripted existing AGENTS.md handling non-destructive", async () => {
+test("agent bootstrap dry run lists the reference it would add and writes nothing", async () => {
   await withTempProject(async () => {
     await writeFile("AGENTS.md", "# Existing project guidance\n");
 
@@ -95,32 +86,25 @@ test("agent bootstrap keeps scripted existing AGENTS.md handling non-destructive
 
     assert.equal(result.dryRun, true);
     assert.ok(
-      result.changes.some(
-        (change) =>
-          change.type === "skip" &&
-          change.path === "AGENTS.md" &&
-          change.reason?.includes("left unchanged"),
-      ),
+      result.changes.some((change) => change.type === "update" && change.path === "AGENTS.md"),
     );
     assert.ok(
-      result.changes.some(
-        (change) => change.type === "write" && change.path === "AGENTS.calavera.md",
-      ),
+      result.changes.some((change) => change.type === "write" && change.path === "CALAVERA.md"),
     );
     assert.equal(await readFile("AGENTS.md", "utf8"), "# Existing project guidance\n");
-    await assert.rejects(readFile("AGENTS.calavera.md", "utf8"), { code: "ENOENT" });
+    await assert.rejects(readFile("CALAVERA.md", "utf8"), { code: "ENOENT" });
   });
 });
 
 test("agent bootstrap writes MCP-first guardrails", async () => {
   await withTempProject(async () => {
     const result = await agentBootstrap();
-    const agentsMd = await readFile("AGENTS.md", "utf8");
+    const calaveraMd = await readFile("CALAVERA.md", "utf8");
     const mcpNotes = await readFile(".agents/calavera/mcp.md", "utf8");
 
     assert.equal(result.nextPrompt, await readmeAgentPrompt());
-    assert.match(agentsMd, /Verify the Calavera MCP tools are available/);
-    assert.match(agentsMd, /Do not inspect npm cache internals/);
+    assert.match(calaveraMd, /Verify the Calavera MCP tools are available/);
+    assert.match(calaveraMd, /Do not inspect npm cache internals/);
     assert.match(mcpNotes, /Confirm the Calavera tools are visible before/);
     assert.match(mcpNotes, /Do not work around missing MCP tools by reading npm cache internals/);
     assert.match(mcpNotes, /Do not use it to bypass managed-file conflicts/);
@@ -129,32 +113,12 @@ test("agent bootstrap writes MCP-first guardrails", async () => {
   });
 });
 
-test("agent bootstrap can append guidance to existing AGENTS.md", async () => {
+test("agent bootstrap does not duplicate the reference section", async () => {
   await withTempProject(async () => {
     await writeFile("AGENTS.md", "# Existing project guidance\n");
 
-    const result = await agentBootstrap({ agentsMd: "append" });
-    const agentsMd = await readFile("AGENTS.md", "utf8");
-
-    assert.ok(
-      result.changes.some((change) => change.type === "update" && change.path === "AGENTS.md"),
-    );
-    assert.match(agentsMd, /calavera-agent-bootstrap:start/);
-    assert.match(agentsMd, /# Calavera Agent Guidance/);
-    assert.doesNotMatch(agentsMd, /<!-- calavera-agent-bootstrap -->/);
-    assert.doesNotMatch(agentsMd, /AGENTS\.calavera\.md/);
-    // Appended guidance needs no merge, so no pointer asks for one (#601).
-    assert.ok(!result.pointers.includes(MERGE_NOTE), JSON.stringify(result.pointers));
-    await assert.rejects(readFile("AGENTS.calavera.md", "utf8"), { code: "ENOENT" });
-  });
-});
-
-test("agent bootstrap does not duplicate an existing Calavera guidance section", async () => {
-  await withTempProject(async () => {
-    await writeFile("AGENTS.md", "# Existing project guidance\n");
-
-    await agentBootstrap({ agentsMd: "append" });
-    const result = await agentBootstrap({ agentsMd: "append" });
+    await agentBootstrap();
+    const result = await agentBootstrap();
     const agentsMd = await readFile("AGENTS.md", "utf8");
     const sectionCount = agentsMd.match(/calavera-agent-bootstrap:start/g)?.length ?? 0;
 
@@ -326,6 +290,7 @@ test("--init groups the summary and names each file once when it writes the MCP 
         "Changes:",
         "  Wrote .agents/skills/calavera",
         "  Wrote .coderabbit.yaml",
+        "  Wrote CALAVERA.md",
         "  Wrote AGENTS.md",
         "  Wrote .mcp.json",
         "  Wrote .calavera/state.json",
@@ -367,6 +332,7 @@ test("--init groups the summary when MCP needs manual setup (#601)", async () =>
         "Changes:",
         "  Wrote .agents/skills/calavera",
         "  Wrote .coderabbit.yaml",
+        "  Wrote CALAVERA.md",
         "  Wrote AGENTS.md",
         "  Wrote .agents/calavera/mcp.md",
         "  Wrote .calavera/state.json",
@@ -400,7 +366,7 @@ test("--init in a project that has AGENTS.md prints every file it writes once, a
 
     assert.equal(result.code, 0, result.stderr);
     const written = await changedFiles(directory, before);
-    assert.ok(written.includes("AGENTS.calavera.md"), JSON.stringify(written));
+    assert.ok(written.includes("CALAVERA.md"), JSON.stringify(written));
     assert.deepEqual(listingViolations(result.stdout, written), []);
     assert.equal(
       result.stdout,
@@ -410,14 +376,13 @@ test("--init in a project that has AGENTS.md prints every file it writes once, a
         "Changes:",
         "  Wrote .agents/skills/calavera",
         "  Wrote .coderabbit.yaml",
-        "  Skipped AGENTS.md: Existing AGENTS.md left unchanged; Calavera guidance was written separately.",
-        "  Wrote AGENTS.calavera.md",
+        "  Wrote CALAVERA.md",
+        "  Updated AGENTS.md: Added the marked Calavera section.",
         "  Wrote .agents/calavera/mcp.md",
         "  Wrote .calavera/state.json",
         "",
         "Notes:",
         "  Installed skills are available under .agents/skills/.",
-        `  ${MERGE_NOTE}`,
         "  Skipped project MCP auto-config. Follow the MCP setup notes listed under Changes for manual setup.",
         "",
         ...initNextSteps(directory),
@@ -454,6 +419,7 @@ test("--init re-run lists the skill and .coderabbit.yaml it leaves unchanged as 
         listingViolations(result.stdout, [
           ".agents/skills/calavera",
           ".coderabbit.yaml",
+          "CALAVERA.md",
           "AGENTS.md",
           ".agents/calavera/mcp.md",
         ]),
@@ -470,7 +436,8 @@ test("--init re-run lists the skill and .coderabbit.yaml it leaves unchanged as 
           "Changes:",
           `  ${skipped} .agents/skills/calavera: Already up to date.`,
           `  ${skipped} .coderabbit.yaml: Already up to date.`,
-          `  ${skipped} AGENTS.md: Already up to date.`,
+          `  ${skipped} CALAVERA.md: Already up to date.`,
+          `  ${skipped} AGENTS.md: Calavera guidance section already up to date.`,
           `  ${skipped} .agents/calavera/mcp.md: Already up to date.`,
           "",
           "Notes:",
@@ -499,51 +466,6 @@ test("--init names a .coderabbit.yaml it would add filters to without an empty r
   });
 });
 
-test("--init names a skipped AGENTS.md once and says to merge the fallback guidance (#601)", async () => {
-  await withTempProject(async (projectDirectory) => {
-    const directory = await realpath(projectDirectory);
-    await writeFile(
-      "package.json",
-      JSON.stringify({ name: "demo", packageManager: "pnpm@10.0.0" }),
-    );
-    await writeFile("AGENTS.md", "# Existing project guidance\n");
-
-    const result = await runCli(directory, [
-      "--init",
-      "--dry-run",
-      "--mcp-harness",
-      "skip",
-      "--agents-md=fallback",
-    ]);
-
-    assert.equal(result.code, 0, result.stderr);
-    assert.equal(
-      result.stdout,
-      [
-        "Calavera agent bootstrap dry run complete. No files were changed.",
-        "",
-        "Changes:",
-        "  Would write .agents/skills/calavera",
-        "  Would write .coderabbit.yaml",
-        "  Would skip AGENTS.md: Existing AGENTS.md left unchanged; Calavera guidance would be written separately.",
-        "  Would write AGENTS.calavera.md",
-        "  Would write .agents/calavera/mcp.md",
-        "  Would write .calavera/state.json",
-        "",
-        "Notes:",
-        "  Installed skills are available under .agents/skills/.",
-        `  ${MERGE_NOTE}`,
-        "  Skipped project MCP auto-config. Follow the MCP setup notes listed under Changes for manual setup.",
-        "",
-        ...initNextSteps(directory),
-        "",
-        ...(await nextPromptGroup()),
-        "",
-      ].join("\n"),
-    );
-  });
-});
-
 test("--init names an MCP config it could not write once, in a note with one period (#601)", async () => {
   await withTempProject(async () => {
     await writeFile(".mcp.json", JSON.stringify({ mcpServers: 3 }));
@@ -558,42 +480,6 @@ test("--init names an MCP config it could not write once, in a note with one per
       "Could not write project MCP config at .mcp.json: .mcp.json mcpServers must be an object. Follow the MCP setup notes listed under Changes for manual setup.",
     );
     assert.equal(result.changes.filter((change) => change.path === ".mcp.json").length, 0);
-  });
-});
-
-test("--init does not ask for a merge of fallback guidance it left unchanged (#601)", async () => {
-  await withTempProject(async () => {
-    await writeFile("AGENTS.md", "# Existing project guidance\n");
-    await writeFile("AGENTS.calavera.md", "# My own edits\n");
-
-    const result = await agentBootstrap({ agentsMd: "fallback", mcpHarness: "skip" });
-
-    assert.ok(
-      result.changes.some(
-        (change) => change.type === "skip" && change.path === "AGENTS.calavera.md",
-      ),
-    );
-    assert.ok(!result.pointers.includes(MERGE_NOTE), JSON.stringify(result.pointers));
-  });
-});
-
-test("--init keeps the merge note on a rerun before the generated fallback is merged (#601)", async () => {
-  await withTempProject(async () => {
-    await writeFile("AGENTS.md", "# Existing project guidance\n");
-    await agentBootstrap({ agentsMd: "fallback", mcpHarness: "skip" });
-
-    const result = await agentBootstrap({ agentsMd: "fallback", mcpHarness: "skip" });
-
-    assert.ok(
-      result.changes.some(
-        (change) =>
-          change.type === "skip" &&
-          change.path === "AGENTS.calavera.md" &&
-          change.reason === "Already up to date.",
-      ),
-      JSON.stringify(result.changes),
-    );
-    assert.ok(result.pointers.includes(MERGE_NOTE), JSON.stringify(result.pointers));
   });
 });
 
@@ -644,7 +530,7 @@ const CANCELLED = new Error("the person cancelled at the prompt");
  * `answers`; a prompt whose answer is CANCELLED ends the run there. It returns the prompts asked,
  * in order, and the error that ended the run, if any.
  *
- * @param {{ guidanceMode?: "append" | "fallback" | Error, mcpHarness?: string | Error }} answers
+ * @param {{ mcpHarness?: string | Error }} answers
  * @param {{ options?: Record<string, unknown>, terminal?: boolean }} [setup]
  */
 async function bootstrapInTerminal(answers, { options = {}, terminal = true } = {}) {
@@ -659,7 +545,7 @@ async function bootstrapInTerminal(answers, { options = {}, terminal = true } = 
   Object.defineProperty(process.stdin, "isTTY", { value: terminal, configurable: true });
   try {
     const result = await agentBootstrap(options, {
-      ask: { guidanceMode: answer("guidanceMode"), mcpHarness: answer("mcpHarness") },
+      ask: { mcpHarness: answer("mcpHarness") },
     });
     return { asked, result };
   } catch (error) {
@@ -670,47 +556,28 @@ async function bootstrapInTerminal(answers, { options = {}, terminal = true } = 
   }
 }
 
-test("cancelling interactive agent-init at the AGENTS.md prompt leaves the project unchanged (#1039)", async () => {
-  await withTempProject(async (directory) => {
-    await writeFile("AGENTS.md", "# Existing project guidance\n");
-    const before = await snapshotDirectory(directory);
-
-    const { asked, error } = await bootstrapInTerminal({ guidanceMode: CANCELLED });
-
-    assert.equal(error, CANCELLED);
-    assert.deepEqual(asked, ["guidanceMode"]);
-    assert.deepEqual(await snapshotDirectory(directory), before);
-  });
-});
-
 test("cancelling interactive agent-init at the MCP harness prompt leaves the project unchanged (#1039)", async () => {
   for (const agentsMd of [undefined, "# Existing project guidance\n"]) {
     await withTempProject(async (directory) => {
       if (agentsMd) await writeFile("AGENTS.md", agentsMd);
       const before = await snapshotDirectory(directory);
 
-      const { asked, error } = await bootstrapInTerminal({
-        guidanceMode: "append",
-        mcpHarness: CANCELLED,
-      });
+      const { asked, error } = await bootstrapInTerminal({ mcpHarness: CANCELLED });
 
       assert.equal(error, CANCELLED);
-      assert.deepEqual(asked, agentsMd ? ["guidanceMode", "mcpHarness"] : ["mcpHarness"]);
+      assert.deepEqual(asked, ["mcpHarness"]);
       assert.deepEqual(await snapshotDirectory(directory), before, `AGENTS.md: ${agentsMd}`);
     });
   }
 });
 
-test("interactive agent-init uses the answers it asks for before writing (#1039)", async () => {
+test("interactive agent-init uses the answer it asks for before writing (#1039)", async () => {
   await withTempProject(async () => {
     await writeFile("AGENTS.md", "# Existing project guidance\n");
 
-    const { asked, result } = await bootstrapInTerminal({
-      guidanceMode: "append",
-      mcpHarness: "claude-code",
-    });
+    const { asked, result } = await bootstrapInTerminal({ mcpHarness: "claude-code" });
 
-    assert.deepEqual(asked, ["guidanceMode", "mcpHarness"]);
+    assert.deepEqual(asked, ["mcpHarness"]);
     assert.equal(result.mcp.action, "write");
     const agentsMd = await readFile("AGENTS.md", "utf8");
     assert.ok(agentsMd.startsWith("# Existing project guidance\n"));
@@ -720,41 +587,16 @@ test("interactive agent-init uses the answers it asks for before writing (#1039)
   });
 });
 
-test("interactive agent-init does not ask about an AGENTS.md that already holds Calavera guidance (#1039)", async () => {
-  // A whole-file AGENTS.md holds the marker; an appended section holds only the section markers.
-  for (const existing of [undefined, "# Existing project guidance\n"]) {
-    await withTempProject(async () => {
-      if (existing) await writeFile("AGENTS.md", existing);
-      await agentBootstrap({ agentsMd: "append", mcpHarness: "skip" });
-
-      const { asked, error } = await bootstrapInTerminal({ mcpHarness: "skip" });
-
-      assert.equal(error, undefined);
-      assert.deepEqual(asked, ["mcpHarness"], `AGENTS.md: ${existing}`);
-    });
-  }
-});
-
-test("agent-init asks nothing when flags answer both questions or no terminal is attached (#1039)", async () => {
-  for (const setup of [
-    { options: { agentsMd: "append", mcpHarness: "claude-code" } },
-    { terminal: false },
-  ]) {
+test("agent-init asks nothing when a flag answers the question or no terminal is attached (#1039)", async () => {
+  for (const setup of [{ options: { mcpHarness: "claude-code" } }, { terminal: false }]) {
     await withTempProject(async () => {
       await writeFile("AGENTS.md", "# Existing project guidance\n");
 
-      const { asked, result } = await bootstrapInTerminal(
-        { guidanceMode: CANCELLED, mcpHarness: CANCELLED },
-        setup,
-      );
+      const { asked, result } = await bootstrapInTerminal({ mcpHarness: CANCELLED }, setup);
 
       assert.deepEqual(asked, [], JSON.stringify(setup));
       assert.equal(result.mcp.harness, setup.options ? "claude-code" : "skip");
-      assert.equal(
-        (await readFile("AGENTS.md", "utf8")).includes(AGENT_BOOTSTRAP_SECTION_START),
-        Boolean(setup.options),
-        "append writes the marked section; a run without a terminal writes the fallback file",
-      );
+      assert.ok((await readFile("AGENTS.md", "utf8")).includes(AGENT_BOOTSTRAP_SECTION_START));
     });
   }
 });

@@ -69,24 +69,26 @@ Calavera also refuses a redirect that would downgrade a lookup or a download to 
 
 ## Project records
 
+The records below stay only in a project that Calavera manages. In a project that it does not manage, which is the default, apply writes them while it works and removes them at its end (ADR-0035). The state then holds `managed: false`, which marks a run that has not finished, and it is the last file that goes. `artifacts install`, `artifacts update`, and `artifacts migrate` stop in such a project, and each apply resolves its artifacts again.
+
 The three project records deliberately answer different questions, and the apply plan, a short-lived fourth file, records what the last dry run showed:
 
-| File                            | Question answered                                                             | Update authority                                                 |
-| ------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `calavera.config.json`          | Which artifacts and targets does the project want?                            | User, Composer, or approved CLI composition                      |
-| `.calavera/artifacts.lock.json` | Which exact packages and payloads were resolved?                              | Artifact install or update command                               |
-| `.calavera/state.json`          | Which files were installed, and have they changed locally?                    | Existing managed-file application flow                           |
-| `.calavera/apply-plan.json`     | Which recipe, lock, and unlocked artifact versions did the last dry run show? | The dry run of `apply`, `update`, and `dry_run_apply` (ADR-0024) |
+| File                            | Question answered                                                                            | Update authority                                                 |
+| ------------------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `calavera.config.json`          | Which artifacts and targets does the project want?                                           | User, Composer, or approved CLI composition                      |
+| `.calavera/artifacts.lock.json` | Which exact packages and payloads were resolved?                                             | Artifact install or update command                               |
+| `.calavera/state.json`          | Does Calavera manage the project, which files were installed, and have they changed locally? | Existing managed-file application flow                           |
+| `.calavera/tmp/apply-plan.json` | Which recipe, lock, and unlocked artifact versions did the last dry run show?                | The dry run of `apply`, `update`, and `dry_run_apply` (ADR-0024) |
 
-The apply plan exists only between a dry run of a recipe that selects an artifact and the apply that follows it. Apply installs exactly the versions it records, and stops when the recipe or the lock changed since the dry run. Apply deletes the plan once its artifact transaction commits; `clean` and `eject` remove a plan nobody applied. The plan is not committed: the `artifact-cache` block in `.gitignore` lists `.calavera/apply-plan.json` and `.calavera/apply-plan.json.*.tmp`, the temporary files the dry run writes the plan through, besides `.calavera/cache/` and the transaction lock's files.
+The apply plan exists only between a dry run and the apply that follows it. A dry run writes it when the recipe selects an artifact, when `--force` would replace something of the person's (ADR-0031), or when apply would remove something of Calavera's (ADR-0035). Apply installs exactly the versions it records, replaces and removes only the items it lists, and stops when the recipe, the lock, or one of those items changed since the dry run. Apply deletes the plan once its artifact transaction commits; `clean` and `eject` remove a plan nobody applied. The plan is not committed: `.calavera/tmp/`, which also holds the temporary files the dry run writes the plan through and the package folders `eject` stages before it deletes them, ignores itself with its own `.gitignore` (ADR-0030, Decision 9). Apply removes the folder after it removes the plan, when nothing else is in it; `eject` removes it with all it holds (ADR-0033). A plan an earlier release left at `.calavera/apply-plan.json` is never read; apply, `clean`, and `eject` delete it.
 
-The lockfile conforms to [`schemas/artifacts-lock.schema.json`](../../schemas/artifacts-lock.schema.json). It is deterministic and checked in. It records exact versions, registry resolution and integrity, the selected npm tag, manifest schema version, install destination, and payload hash. It contains no generated timestamp.
+The lockfile conforms to [`schemas/artifacts-lock.schema.json`](../../schemas/artifacts-lock.schema.json). In a managed project, it is deterministic and checked in, and so is the state. It records exact versions, registry resolution and integrity, the selected npm tag, manifest schema version, install destination, and payload hash. It contains no generated timestamp.
 
 The state file remains the authority for installed hashes and overwrite protection. A lockfile payload hash verifies resolved package content; it does not prove that the installed copy is still unedited.
 
 ## Compatibility and updates
 
-- Ordinary `apply` and top-level `update` install exact locked versions.
+- Ordinary `apply` and top-level `update` install exact locked versions. In a project that Calavera does not manage, no lock is left, so `apply` installs the versions that its dry run recorded, or the current ones without a dry run.
 - Only the explicit artifact update workflow advances versions.
 - `latest` is the default channel; `next` requires explicit selection.
 - Resolution rejects a manifest whose Calavera compatibility range excludes the running CLI. The range is a lower bound only: it names the first CLI that can install the artifact, and the hosted Composer uses the same range to withhold an artifact until that CLI is published. It carries no upper bound, because a CLI major does not change the manifest contract; a change to that contract bumps `schemaVersion`. `packages/artifact-core/test/compatibility.test.mjs` fails when any range is invalid or excludes the workspace CLI version. `packages/cli/scripts/release-integration.test.mjs`, run by `release:fixture`, packs every workspace artifact and installs it through the real `artifacts install` path and `extractArtifactPackage` with the workspace CLI version, one artifact per fixture and all artifacts together.

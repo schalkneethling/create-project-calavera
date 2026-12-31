@@ -45,6 +45,7 @@ import {
   validateRecipeCompositionInput,
 } from "./recipe.js";
 import { CONFIG_FILE } from "./project-local-commands.js";
+import { APP_PATH_PATTERN, BOMBADIL_ID, BOMBADIL_OPTIONS_EXAMPLE } from "./bombadil-options.js";
 import { STRYKER_ID, strykerTestRunners } from "./stryker-options.js";
 
 const nodeOnlyRegistry = z.registry();
@@ -288,6 +289,38 @@ const strykerOptionsSchema = z.strictObject(
 );
 
 /**
+ * Runs the core's Bombadil check on options with a valid serve command and the fields built from
+ * the refused value.
+ *
+ * @param {(value: unknown) => Record<string, unknown>} fields
+ */
+const bombadilCheck = (fields) =>
+  optionCheck(BOMBADIL_ID, (value) => ({
+    serve: BOMBADIL_OPTIONS_EXAMPLE.serve,
+    ...fields(value),
+  }));
+/** @param {"build" | "serve"} field */
+const commandSchema = (field) => {
+  const refusal = coreMessage(bombadilCheck((command) => ({ [field]: command })));
+  const argument = coreMessage(
+    bombadilCheck((value) => ({ [field]: [...BOMBADIL_OPTIONS_EXAMPLE[field], value] })),
+  );
+  return z.array(z.string(argument).min(1), refusal).min(1);
+};
+const bombadilOptionsSchema = z.strictObject(
+  {
+    build: commandSchema("build").optional(),
+    // The core also refuses a command without {port}, a rule that a list schema here cannot state.
+    serve: commandSchema("serve"),
+    path: z
+      .string(coreMessage(bombadilCheck((path) => ({ path }))))
+      .regex(APP_PATH_PATTERN)
+      .optional(),
+  },
+  coreMessage(optionCheck(BOMBADIL_ID)),
+);
+
+/**
  * Runs the core's repository-controls check on options with a valid repository and the fields
  * built from the refused value.
  *
@@ -394,7 +427,7 @@ const githubRepositoryControlsOptionsSchema = z.strictObject(
   coreMessage(optionCheck(GITHUB_REPOSITORY_CONTROLS_ID)),
 );
 
-// normalizeIntegrationOptions refuses an ID other than these four, and a field an option does not
+// normalizeIntegrationOptions refuses an ID other than these five, and a field an option does not
 // define, so the objects are strict. Whether the integration is selected is a check across
 // fields that the schema does not express.
 const integrationOptionsSchema = z.strictObject(
@@ -403,6 +436,7 @@ const integrationOptionsSchema = z.strictObject(
     [HTML_VALIDATE]: htmlValidateOptionsSchema.optional(),
     [GITHUB_REPOSITORY_CONTROLS_ID]: githubRepositoryControlsOptionsSchema.optional(),
     [STRYKER_ID]: strykerOptionsSchema.optional(),
+    [BOMBADIL_ID]: bombadilOptionsSchema.optional(),
   },
   coreMessage((options) => normalizeIntegrationOptions(options, [])),
 );
@@ -453,11 +487,15 @@ const integrationOutputSchema = z.looseObject({
     .string()
     .optional()
     .describe("The first CLI version that accepts this integration's integrationOptions entry."),
+  withoutVitePlusMinimumCliVersion: z
+    .string()
+    .optional()
+    .describe("The first CLI version that offers this integration without Vite+."),
   appliesAt: z.string().optional(),
   notes: z
     .array(z.string())
     .describe(
-      "Plain-language conditions to tell the user before selecting the integration, such as that it needs a project that Vite+ manages, applies in a workspace member, not at a workspace root, adds a script that quality does not run, or has a tool that runs only on some platforms.",
+      "Plain-language conditions to tell the user before selecting the integration, such as that it needs a project that Vite+ manages, or a recorded command that serves the app without it, applies in a workspace member, not at a workspace root, adds a script that quality does not run, adds a script that also checks existing files, or has a tool that runs only on some platforms.",
     ),
   testRunners: z
     .array(
@@ -475,6 +513,12 @@ const integrationOutputSchema = z.looseObject({
       "The test runners the integration can drive, chosen with integrationOptions[id].testRunner. The first is the default.",
     ),
   includes: z.array(z.string()).optional(),
+  allowBuilds: z
+    .array(z.string())
+    .optional()
+    .describe(
+      "The dependencies whose install script the install command approves with --allow-build where pnpm installs them.",
+    ),
 });
 
 /**
@@ -623,7 +667,7 @@ const artifactStatusEntrySchema = z.looseObject({
     .string()
     .nullable()
     .describe(
-      "The CLI command that runs artifacts install: for a selection without a lock entry, it installs the artifact; for a lock entry the recipe no longer selects whose files were deleted, it drops the entry when it can also install what the recipe selects. Null otherwise. The person runs it; this tool does not.",
+      "The CLI command that runs artifacts install: for a selection without a lock entry, it installs the artifact; for a lock entry the recipe no longer selects whose files were deleted, it drops the entry when it can also install what the recipe selects. In a project that Calavera does not manage, where artifacts install stops, the apply dry run for a selection without a lock entry. Null otherwise. The person runs it; this tool does not.",
     ),
   selected: z
     .boolean()
@@ -694,6 +738,17 @@ export const mcpOnlyToolSchemas = Object.freeze({
     output: z.looseObject({
       command: z.string(),
       dryRun: z.boolean(),
+      managed: z
+        .boolean()
+        .nullable()
+        .optional()
+        .describe(
+          "Whether Calavera manages the project, or null when it cannot tell, as in the pending-transaction result.",
+        ),
+      managedBy: z
+        .string()
+        .optional()
+        .describe("The other folder of the workspace that makes Calavera manage this one."),
       offline: z.boolean().describe("True when no update check ran."),
       updateAllCommand: z.string().nullable(),
       checkUpdatesCommand: z
@@ -721,7 +776,7 @@ export const mcpOnlyToolSchemas = Object.freeze({
         .string()
         .optional()
         .describe(
-          "Where the project is in Calavera's lifecycle: pending-transaction, unmanaged, ejected, bootstrapped, composed, applied, drifted, or incomplete (ADR-0020). With pending-transaction, an artifact operation stopped before its rollback ran, so the report lists no artifacts.",
+          "Where the project is in Calavera's lifecycle: pending-transaction, unmanaged, bootstrapped, composed, applied, drifted, or incomplete (ADR-0020). With pending-transaction, an artifact operation stopped before its rollback ran, so the report lists no artifacts.",
         ),
       phaseLine: z
         .looseObject({
@@ -735,12 +790,6 @@ export const mcpOnlyToolSchemas = Object.freeze({
         .optional()
         .describe(
           "The line the report starts with, which names the phase and what resolves it. This tool runs no project code, so it says when a managed file needs the project's formatter to be checked.",
-        ),
-      phaseNotes: z
-        .array(z.string())
-        .optional()
-        .describe(
-          "Notes about the marker eject leaves in .gitignore, which apply stops on when it was edited or broken.",
         ),
       formatterFailures: z
         .array(

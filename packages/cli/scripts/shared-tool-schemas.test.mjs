@@ -17,7 +17,7 @@ import Ajv from "ajv";
 import * as z from "zod";
 
 import { CODEQL_LANGUAGES } from "../src/github-repository-controls-options.js";
-import { createMcpServer } from "../src/mcp.js";
+import { callMcpTool, createMcpServer } from "../src/mcp.js";
 import {
   composeRecipeResponse,
   describeIntegrationResponse,
@@ -99,6 +99,18 @@ const coreAcceptedComposeInputs = [
     tools: ["stryker"],
     integrationOptions: {
       stryker: { testRunner: "node:test", testFiles: ["tests/**/*.mjs", "test/*.mjs"] },
+    },
+  },
+  {
+    profile: "default",
+    tools: ["bombadil"],
+    integrationOptions: { bombadil: { serve: ["serve", "--listen", "{port}"] } },
+  },
+  {
+    profile: "default",
+    tools: ["bombadil"],
+    integrationOptions: {
+      bombadil: { build: ["next", "build"], serve: ["next", "start", "-p", "{port}"], path: "/a" },
     },
   },
   // The core trims the repository and each list value, and removes duplicates.
@@ -262,6 +274,8 @@ const releaseEnvironment = (fields) =>
   github({ releaseEnvironment: { reviewers: ["octocat"], ...fields } });
 /** @param {Record<string, unknown>} fields */
 const nodeTest = (fields) => option("stryker", { testRunner: "node:test", ...fields });
+/** @param {Record<string, unknown>} fields */
+const bombadil = (fields) => option("bombadil", { serve: ["serve", "{port}"], ...fields });
 
 // Inputs the core refuses, one fault each: unknown keys, wrong container types, and wrong values.
 const refused = [
@@ -303,6 +317,15 @@ const refused = [
   nodeTest({ testFiles: [] }),
   nodeTest({ testFiles: [""] }),
   nodeTest({ testFiles: [5] }),
+  option("bombadil", ["next", "start"]),
+  option("bombadil", {}),
+  option("bombadil", { build: ["next", "build"] }),
+  bombadil({ port: 3000 }),
+  ...["next start -p {port}", [], ["", "{port}"], ["next", 5, "{port}"]].map((serve) =>
+    bombadil({ serve }),
+  ),
+  ...["next build", null, [], [""], ["next", 5]].map((build) => bombadil({ build })),
+  ...["docs", "", "//example.com", "/\\example.com", 5, null].map((path) => bombadil({ path })),
   option("github-repository-controls", "octo/repo"),
   option("github-repository-controls", {}),
   github({ colour: "blue" }),
@@ -392,6 +415,17 @@ test("both declared schemas refuse each input the core refuses, and MCP answers 
     await client.close();
     await server.close();
   }
+});
+
+// #1660: the declared schemas cannot state what a list contains, so the core refuses this command.
+test("the core refuses a bombadil serve command without {port}, which the declared schemas accept", async () => {
+  const [tool, input] = bombadil({ serve: ["next", "start"] });
+  const message = /^Error: integrationOptions\.bombadil\.serve must contain \{port\}/;
+
+  assert.equal(mcpAccepts(tool, input), true);
+  assert.equal(webMcpAccepts(tool, input), true);
+  assert.throws(() => composeRecipeResponse(input), message);
+  await assert.rejects(callMcpTool(tool, input), message);
 });
 
 // #1176: the Composer's handlers enforce the declared schemas, so a value the core tolerates must

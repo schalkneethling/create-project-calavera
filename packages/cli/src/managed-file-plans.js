@@ -5,6 +5,8 @@
 // cannot drift from what apply does with it.
 import { basename } from "node:path";
 
+import { renderExploreUiRunner } from "./bombadil.js";
+import { recordedBombadilCommands } from "./bombadil-options.js";
 import { HTML_VALIDATE_IGNORE_PATH, htmlValidateIgnoreText } from "./ignore-lines.js";
 import { githubRepositoryControlManagedFiles } from "./github-repository-controls.js";
 import { GITHUB_REPOSITORY_CONTROLS_ID } from "./github-repository-controls-options.js";
@@ -15,6 +17,7 @@ import {
   STRYKER_CONFIG_PATH,
 } from "./project-inspection.js";
 import { selectedTestRunner } from "./stryker-options.js";
+import { TYPESCRIPT_TYPES_RULES_ID, typescriptTypesFiles } from "./typescript-types-options.js";
 import { CALAVERA_EDITORCONFIG, renderEditorConfig } from "./utils/editorconfig.js";
 import { readBoundedTemplate } from "./utils/fs.js";
 import { formatGeneratedText } from "./utils/generated-text.js";
@@ -272,9 +275,13 @@ const managedFileContents = {
       [STRYKER_CONFIG_PATH]: `${JSON.stringify(createStrykerConfig(runner), null, 2)}\n`,
     };
   },
-  bombadil: () => ({
-    [EXPLORE_UI_RUNNER_PATH]: readBoundedTemplate(EXPLORE_UI_RUNNER_TEMPLATE, "Bombadil runner"),
+  bombadil: (_integration, _integrations, integrationOptions) => ({
+    [EXPLORE_UI_RUNNER_PATH]: renderExploreUiRunner(
+      readBoundedTemplate(EXPLORE_UI_RUNNER_TEMPLATE, "Bombadil runner"),
+      recordedBombadilCommands(integrationOptions),
+    ),
   }),
+  [TYPESCRIPT_TYPES_RULES_ID]: typescriptTypesFiles,
   [GITHUB_REPOSITORY_CONTROLS_ID]: (_integration, integrations, integrationOptions) =>
     Object.fromEntries(
       githubRepositoryControlManagedFiles(

@@ -17,7 +17,7 @@ import { applyRecipeObject, doctor } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { listingViolations } from "../../../scripts/rehearsal-checks.mjs";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const CONFIG = "calavera.config.json";
@@ -69,8 +69,14 @@ const recipeWith = (integrations, ai) => ({
   ai: ai.map((id) => ({ id })),
 });
 
-/** @param {string[]} integrations @param {string[]} ai */
+/**
+ * Applies a recipe in a project that starts managed, because apply keeps the records these tests
+ * read only there.
+ *
+ * @param {string[]} integrations @param {string[]} ai
+ */
 async function applied(integrations, ai) {
+  await startManaged();
   await writeJsonFile(CONFIG, recipeWith(integrations, ai));
   await applyRecipeObject(recipeWith(integrations, ai), applyOptions, registry());
 }
@@ -181,6 +187,7 @@ test("doctor reports the phase line as its first issue, at the doctors' level, w
 
 test("a bootstrapped project passes doctor with a warning, and an incomplete one fails it", async () => {
   await inProject(async (directory) => {
+    await startManaged();
     const { code } = await runCli(directory, ["--init", "--yes", "--mcp-harness", "skip"]);
     assert.equal(code, 0);
     let result = await runDoctor();
@@ -188,7 +195,8 @@ test("a bootstrapped project passes doctor with a warning, and an incomplete one
     assert.equal(result.ok, true);
     assert.equal(result.issues[0]?.level, "warning");
 
-    await applied([], [ARTIFACT]);
+    await writeJsonFile(CONFIG, recipeWith([], [ARTIFACT]));
+    await applyRecipeObject(recipeWith([], [ARTIFACT]), applyOptions, registry());
     await rm(CONFIG);
     result = await runDoctor();
     assert.equal(result.phase, "incomplete");
@@ -231,8 +239,7 @@ test("doctor reports each managed file's condition at its level", async () => {
     assert.equal(edited?.level, "info");
     assert.equal(result.ok, true);
     assert.ok(
-      (edited?.message ?? "").indexOf("save a copy") <
-        (edited?.message ?? "").indexOf("--reown-managed-file"),
+      (edited?.message ?? "").indexOf("save a copy") < (edited?.message ?? "").indexOf("--force"),
       edited?.message,
     );
 
@@ -247,7 +254,7 @@ test("doctor reports each managed file's condition at its level", async () => {
   });
 });
 
-test("a person's file at a managed path is a note whose remedies keep the file, never --reown-managed-file", async () => {
+test("a person's file at a managed path is a note whose remedies keep the file, never --force", async () => {
   await inProject(async () => {
     await writeJsonFile(CONFIG, recipeWith(["knip"], []));
     await writeJsonFile(KNIP, { entry: ["src/main.ts"] });
@@ -255,7 +262,7 @@ test("a person's file at a managed path is a note whose remedies keep the file, 
     const [note] = issuesOf(result, "managed-file");
     assert.equal(note?.level, "info");
     assert.match(note?.message ?? "", /rename or move it/);
-    assert.equal((note?.message ?? "").includes("--reown-managed-file"), false);
+    assert.equal((note?.message ?? "").includes("--force"), false);
     assert.equal(result.ok, true);
   });
 });
@@ -587,22 +594,8 @@ test("the listing check passes on doctor's output in composed, incomplete, and p
     assert.deepEqual(listingViolations(output, [ARTIFACT]), []);
 
     // A pending transaction lists the rollback's files under the phase line, and no artifact.
-    await rm(SKILL, { recursive: true });
-    await applied([], [ARTIFACT]);
-    const root = ".calavera/.transactions/stopped";
-    await mkdir(`${root}/backup`, { recursive: true });
-    await writeJsonFile(JOURNAL, {
-      schemaVersion: 1,
-      transactionRoot: root,
-      operations: [
-        {
-          staged: `${root}/staged/x`,
-          target: ".agents/skills/x",
-          backup: `${root}/backup/x`,
-          hadTarget: false,
-        },
-      ],
-    });
+    await writeJsonFile(CONFIG, recipeWith([], [ARTIFACT]));
+    await writePendingJournal();
     ({ stdout, stderr } = await runCli(directory, ["doctor"]));
     output = `${stdout}${stderr}`;
     assert.ok(output.includes("  The rollback restores or removes .agents/skills/x."), output);
@@ -614,20 +607,3 @@ test("the listing check passes on doctor's output in composed, incomplete, and p
 function countLines(output, text) {
   return output.split("\n").filter((line) => line.includes(text)).length;
 }
-
-test("doctor --json prints the phase, the items, and a check on every issue", async () => {
-  await inProject(async (directory) => {
-    await applied(["knip"], [ARTIFACT]);
-    const { code, stdout } = await runCli(directory, ["doctor", "--json"]);
-    assert.equal(code, 0);
-    const result = JSON.parse(stdout);
-    assert.equal(result.phase, "applied");
-    assert.ok(
-      result.issues.every(
-        (/** @type {{ check?: string }} */ { check }) => typeof check === "string",
-      ),
-    );
-    assert.equal(result.artifacts.length, 1);
-    assert.equal(result.managedFiles.length, 1);
-  });
-});

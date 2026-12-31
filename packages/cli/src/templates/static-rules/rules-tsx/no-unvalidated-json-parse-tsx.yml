@@ -1,0 +1,15 @@
+# Generated from rules/no-unvalidated-json-parse.yml by scripts/generate-tsx.ts. Do not edit.
+id: no-unvalidated-json-parse-tsx
+language: Tsx
+severity: error
+message: "`JSON.parse` returns `any`, so this annotation is a claim nothing has checked."
+note: "Give the parsed value the type `unknown`, then validate it in one parsing function."
+rule:
+  pattern: JSON.parse($$$ARGS)
+  inside:
+    kind: variable_declarator
+    has:
+      field: type
+      kind: type_annotation
+      not:
+        regex: ^:\s*unknown$

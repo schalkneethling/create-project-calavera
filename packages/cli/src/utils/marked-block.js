@@ -37,11 +37,10 @@ export function markers(owner) {
  * @param {string} path
  * @param {string} contents
  * @param {string} owner
- * @param {string} [command] The command the reason tells the person to run again once the
- *   markers are fixed.
+ * @param {string} [again] The last step of the remedy, such as "run eject again".
  * @returns {FoundBlock | { reason: string, changedMarker?: true }}
  */
-export function findBlock(path, contents, owner, command = "apply") {
+export function findBlock(path, contents, owner, again = "run apply again") {
   return findMarkedBlock(
     path,
     contents,
@@ -50,7 +49,7 @@ export function findBlock(path, contents, owner, command = "apply") {
       names: [`calavera:${owner}:start`, `calavera:${owner}:end`],
       label: `the Calavera block for ${owner}`,
     },
-    command,
+    again,
   );
 }
 
@@ -64,13 +63,12 @@ export function findBlock(path, contents, owner, command = "apply") {
  * @param {{ start: string, end: string, names: string[], label: string }} block `names` are the
  *   parts of the markers that identify them, so a line that holds one but is not exactly a marker
  *   counts as a changed marker. `label` names the block in a reason.
- * @param {string} command The command the reason tells the person to run again once the markers
- *   are fixed.
+ * @param {string} again The last step of the remedy, such as "run eject again".
  * @returns {FoundBlock | { reason: string, changedMarker?: true }} `changedMarker` marks the
  *   reason that quotes a marker line the person changed, so a report that must not print file
  *   text can word that case itself.
  */
-export function findMarkedBlock(path, contents, { start, end, names, label }, command) {
+export function findMarkedBlock(path, contents, { start, end, names, label }, again) {
   // Lines keep their own endings. A file with Windows line endings gets them on the lines
   // Calavera adds too, and every comparison ignores the carriage return.
   const cr = contents.includes("\r\n") ? "\r" : "";
@@ -92,7 +90,7 @@ export function findMarkedBlock(path, contents, { start, end, names, label }, co
   if (changedMarker !== undefined) {
     return {
       changedMarker: true,
-      reason: `${path}: a marker line was changed: "${changedMarker}". Calavera only recognizes "${start}" and "${end}" as whole lines. Restore them, or remove the block, both markers included, and run ${command} again.`,
+      reason: `${path}: a marker line was changed: "${changedMarker}". Calavera only recognizes "${start}" and "${end}" as whole lines. Restore them, or remove the block, both markers included, and ${again}.`,
     };
   }
 
@@ -112,7 +110,7 @@ export function findMarkedBlock(path, contents, { start, end, names, label }, co
             : undefined;
   if (markerProblem !== undefined) {
     return {
-      reason: `${path}: ${label} ${markerProblem}, so Calavera cannot tell where its block ends. Make the file hold exactly one "${start}" line followed later by one "${end}" line, or remove both markers and the lines between them, and run ${command} again.`,
+      reason: `${path}: ${label} ${markerProblem}, so Calavera cannot tell where its block ends. Make the file hold exactly one "${start}" line followed later by one "${end}" line, or remove both markers and the lines between them, and ${again}.`,
     };
   }
 
@@ -125,6 +123,55 @@ export function findMarkedBlock(path, contents, { start, end, names, label }, co
     endIndex,
     current: bare.slice(startIndex + 1, endIndex).join("\n"),
   };
+}
+
+const START_MARKER = /^# calavera:(\S+):start$/;
+/**
+ * The block that `eject` wrote in earlier releases. No command reads it any more, so its lines are
+ * the person's text (ADR-0032).
+ */
+const INERT_OWNER = "ejected";
+
+/**
+ * The file's lines that lie in no Calavera block, in order and without carriage returns. The
+ * planners skip a line that is one of them (ADR-0033, Decision 6). Only a block that `findBlock`
+ * would accept takes its lines out: with a marker missing or repeated, nothing says where the block
+ * ends, so its lines count as the person's.
+ *
+ * @param {string} contents
+ * @returns {string[]}
+ */
+export function linesOutsideBlocks(contents) {
+  const lines = contents.split("\n").map((text) => text.replace(/\r$/, ""));
+  const owners = new Set(
+    lines.flatMap((text) => {
+      const owner = START_MARKER.exec(text.trimEnd())?.[1];
+      return owner === undefined || owner === INERT_OWNER ? [] : [owner];
+    }),
+  );
+  /** @type {Set<number>} */
+  const inside = new Set();
+  for (const owner of owners) {
+    const found = findBlock("", contents, owner);
+    if ("reason" in found) continue;
+    for (let index = found.startIndex; index <= found.endIndex; index += 1) inside.add(index);
+  }
+  return lines.filter((_text, index) => !inside.has(index));
+}
+
+/**
+ * The file's text without the block `found` locates, both markers included. Every line outside the
+ * block keeps its bytes.
+ *
+ * @param {FoundBlock} found A block `findBlock` found.
+ * @returns {string}
+ */
+export function withoutBlock({ lines, startIndex, endIndex }) {
+  const after = lines.slice(endIndex + 1);
+  // When the end marker is the file's last line and has no line break, the line before the block
+  // still owns the line break that separated the two, so it keeps it.
+  if (after.length === 0 && startIndex > 0) after.push("");
+  return [...lines.slice(0, startIndex), ...after].join("\n");
 }
 
 /**

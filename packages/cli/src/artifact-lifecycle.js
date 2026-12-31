@@ -14,13 +14,14 @@ import {
   readFile,
   readdir,
   readlink,
+  realpath,
   rename,
   rm,
   rmdir,
   stat,
   writeFile,
 } from "node:fs/promises";
-import nodePath, { dirname, join, relative, resolve, sep } from "node:path";
+import nodePath, { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { hostname, tmpdir } from "node:os";
 import { performance } from "node:perf_hooks";
 
@@ -40,24 +41,40 @@ import {
   CODE_RABBIT_CONFIG_PATH,
   resolveAiArtifacts,
 } from "./ai/artifacts.js";
-import { assertFirstSelection, assertNoLegacyEntryNeedsWiring } from "./ai/recipe-items.js";
-import { APPLY_PLAN_PATH, APPLY_PLAN_TEMPORARY_PATTERN } from "./apply-plan.js";
+import { assertFirstSelection } from "./ai/recipe-items.js";
 import { GITIGNORE_PATH, planGitignoreBlocks } from "./ignore-lines.js";
+import { OverwriteRefusal, OverwriteStop, OverwritesDeclined, errorOfType } from "./overwrites.js";
 import { formatterFailure } from "./phase-managed-files.js";
-import { phaseLine, phaseNotes, unrecordedFileEntries } from "./phase-lines.js";
+import {
+  LEFTOVER_LOCK_REMEDY,
+  notManagedError,
+  reportedMode,
+  unknownModeError,
+  legacyEntryRefusalHere,
+  readRecipeText,
+} from "./mode-stops.js";
+import { phaseLine, unrecordedFileEntries } from "./phase-lines.js";
+import { findProjectMode } from "./project-mode.js";
 import { deriveProjectPhase } from "./project-phase.js";
-import { validateRecipe } from "./recipe.js";
+import {
+  missingRequiredIntegrations,
+  resolveRecipeIntegrations,
+  validateRecipe,
+} from "./recipe.js";
+import { LOCK_PATH, STATE_PATH, TRANSACTION_PATH } from "./record-paths.js";
 import { artifactReleaseNotesUrl, isArtifactHealthy } from "./artifact-status-report.js";
 import {
   artifactCommand,
   artifactTagFlags,
   artifactUpdateCommand,
+  calaveraCommand,
 } from "./project-local-commands.js";
 import {
   createEmptyState,
   mergeInstalledAiArtifacts,
   normalizeState,
   withCodeRabbitFilters,
+  withManaged,
 } from "./state.js";
 import {
   cleanupFailures,
@@ -69,7 +86,15 @@ import {
   runCleanups,
   temporaryFolderLeftovers,
 } from "./utils/cleanup.js";
-import { fileExists, isPathBelow, isPathInside, parseJSON, readJSON } from "./utils/fs.js";
+import {
+  fileExists,
+  isPathBelow,
+  isPathInside,
+  parseJSON,
+  readJSON,
+  refuseDanglingLink,
+  writeAtomicText,
+} from "./utils/fs.js";
 import { FormatterFailure } from "./utils/formatter-failure.js";
 import { formatGeneratedText, generatedJSONFormatter } from "./utils/generated-text.js";
 import { rewriteLossProblem } from "./utils/json-rewrite.js";
@@ -83,12 +108,12 @@ import {
   uncheckedCopyFiles,
 } from "./package-copies.js";
 
-export const LOCK_PATH = ".calavera/artifacts.lock.json";
-export const STATE_PATH = ".calavera/state.json";
+export { LOCK_PATH, STATE_PATH, TRANSACTION_PATH };
+/** The mode every `artifacts` command that writes the state records (ADR-0035, Decision 1). */
+const MANAGED = true;
 export const CACHE_ROOT = ".calavera/cache";
 export const CACHE_PATH = `${CACHE_ROOT}/npm`;
 export const PACKAGE_PATH = ".calavera/packages";
-export const TRANSACTION_PATH = ".calavera/artifact-transaction.json";
 export const TRANSACTION_ROOT = ".calavera/.transactions";
 /**
  * The lock a command holds while it recovers, stages, and commits artifact transactions (#611).
@@ -125,8 +150,7 @@ export const ARTIFACT_CACHE_REASON =
 export const ARTIFACT_CACHE_POINTER = `${ARTIFACT_CACHE_IGNORED} in .gitignore, ${ARTIFACT_CACHE_REASON}`;
 
 /**
- * The `.gitignore` block that keeps the artifact cache, and the apply plan a dry run writes with
- * its temporary files (ADR-0024), out of Git. It is planned while the recipe
+ * The `.gitignore` block that keeps the artifact cache and the transaction lock out of Git. It is planned while the recipe
  * selects an artifact package, because apply and the `artifacts` commands then resolve packages
  * through the cache, while the command resolves packages for another reason, such as
  * `artifacts status --check-updates` checking lock entries the recipe no longer selects, and while
@@ -141,18 +165,12 @@ export async function artifactCacheIgnoreLines(recipe, { resolvesPackages = fals
     resolvesPackages ||
     normalizePackageSelections(recipe.ai).length > 0 ||
     (await fileExists(CACHE_ROOT));
-  // ADR-0024, Decision 5: the apply plan a dry run writes, and the temporary files it writes it
-  // through, stay out of Git with the cache.
+  // The apply plan needs no line here: its folder ignores itself (ADR-0030, Decision 9).
   return needed
     ? [
         {
           integration: ARTIFACT_CACHE_BLOCK,
-          lines: [
-            `${CACHE_ROOT}/`,
-            ...TRANSACTION_LOCK_IGNORE_LINES,
-            APPLY_PLAN_PATH,
-            APPLY_PLAN_TEMPORARY_PATTERN,
-          ],
+          lines: [`${CACHE_ROOT}/`, ...TRANSACTION_LOCK_IGNORE_LINES],
         },
       ]
     : [];
@@ -160,15 +178,19 @@ export async function artifactCacheIgnoreLines(recipe, { resolvesPackages = fals
 
 /**
  * The pointer that says why the cache is ignored, when `changes` add or replace its block. A block
- * that is already in place, or that is removed, needs no explanation.
+ * that is already in place, or that is removed, needs no explanation, and neither does one that
+ * leaves a line out, because the person's own lines then keep some of those files out of Git.
  *
  * @param {import("./ignore-lines.js").IgnoreChange[]} changes
  * @returns {string[]}
  */
 export function artifactCachePointers(changes) {
   const adds = changes.some(
-    ({ integration, type, removedLines }) =>
-      integration === ARTIFACT_CACHE_BLOCK && type !== "unchanged" && removedLines === undefined,
+    ({ integration, type, removedLines, skippedLines }) =>
+      integration === ARTIFACT_CACHE_BLOCK &&
+      type !== "unchanged" &&
+      removedLines === undefined &&
+      skippedLines === undefined,
   );
   return adds ? [ARTIFACT_CACHE_POINTER] : [];
 }
@@ -429,6 +451,7 @@ async function pendingTransactionReport(config, commandName, rollbackFiles) {
   return {
     command: commandName,
     dryRun: false,
+    managed: null,
     offline: true,
     updateAllCommand: null,
     checkUpdatesCommand: null,
@@ -443,7 +466,6 @@ async function pendingTransactionReport(config, commandName, rollbackFiles) {
     // The text output lists the files under this line, and the JSON carries rollbackFiles, so the
     // line names the files by what the rollback does with them rather than by either.
     phaseLine: { level: "error", message: phaseLineMessage },
-    phaseNotes: [],
     formatterFailures: [],
     managedFilePlanProblem: null,
     cacheBlockProblem: null,
@@ -500,7 +522,7 @@ export async function pendingTransactionRemedy(config, commandName, rollbackFile
 export async function pendingRollbackFiles() {
   let operations;
   try {
-    ({ operations } = await readTransactionJournal());
+    ({ operations } = await readTransactionJournal(resolve(".")));
   } catch {
     return null;
   }
@@ -529,9 +551,10 @@ export async function pendingRollbackFiles() {
  *
  * @param {{ ai?: unknown }} recipe
  * @param {boolean} dryRun
- * @param {ArtifactServices} [services]
- * @param {(sources: Map<string, string>) => Promise<unknown>} [preflight] Checks the complete set of sources before the install commits.
- * @param {{ entries?: ArtifactLockEntry[], copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void> }} [approval]
+ * @param {ArtifactServices | undefined} services
+ * @param {((sources: Map<string, string>) => Promise<unknown>) | undefined} preflight Checks the complete set of sources before the install commits.
+ * @param {{ managed: boolean, entries?: ArtifactLockEntry[], copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, wrote?: WroteText, checkRecords?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy }} approval
+ *   `managed` is the mode the state records (ADR-0035, Decision 1).
  *   `entries` are the artifacts a dry run reported; an unlocked selection listed there installs at
  *   exactly that version and tag, with that integrity, instead of resolving its tag again.
  *   `copies` maps `<id>@<version>` to the hash of each package copy the dry run computed; a copy
@@ -539,17 +562,14 @@ export async function pendingRollbackFiles() {
  *   anything is written (ADR-0029, Decision 6). Without it, nothing is compared.
  *   `dryRunCommand` is the dry run a refusal of an approved version tells the person to run again.
  *   `afterCommit` runs right after the install's artifact transaction commits, before anything
- *   else, so apply can delete the plan it installed from (ADR-0024, Decision 4).
- * @returns {Promise<{ sources: Map<string, string>, installed: ArtifactLockEntry[], changes: AiChange[], copies: PackageCopyPlan, restore: () => Promise<unknown[]>, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
+ *   else, so apply can delete the plan it installed from (ADR-0024, Decision 4). `wrote` receives
+ *   each shared or Calavera-owned file the install wrote (ADR-0035, Decision 5). `overwrites`
+ *   decides what happens to an output of an unlocked selection that differs from its package
+ *   (ADR-0031); the install only stages it, and `preflight` checks it before the commit.
+ * @returns {Promise<{ sources: Map<string, string>, installed: ArtifactLockEntry[], changes: AiChange[], copies: PackageCopyPlan, restore: RestoreCopies, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
  *   `restore` returns the failures to remove its staging folders, which apply reports.
  */
-export async function prepareArtifactSources(
-  recipe,
-  dryRun,
-  services = {},
-  preflight,
-  approval = {},
-) {
+export async function prepareArtifactSources(recipe, dryRun, services = {}, preflight, approval) {
   await recoverArtifactTransaction({ readOnly: dryRun });
   const selections = normalizePackageSelections(recipe.ai);
   // #1209: apply rebuilds a missing locked package into `.calavera/packages` (`restore`) and writes
@@ -566,7 +586,9 @@ export async function prepareArtifactSources(
   const lockedIds = new Set(lock.artifacts.map(({ id }) => id));
   const unlocked = selections.filter(({ id }) => !lockedIds.has(id));
   if (unlocked.length === 0) {
-    const locked = await lockedArtifactSources(recipe, dryRun, services);
+    const locked = await lockedArtifactSources(recipe, dryRun, services, {
+      managed: approval.managed,
+    });
     try {
       assertApprovedCopies(locked.copies.writes, approval.copies, approval.dryRunCommand);
     } catch (error) {
@@ -590,6 +612,7 @@ export async function prepareArtifactSources(
     { ai: selections.filter(({ id }) => lockedIds.has(id)) },
     dryRun,
     services,
+    { managed: approval.managed },
   );
   /** @type {Awaited<ReturnType<typeof installUnlockedArtifacts>> | undefined} */
   let staged;
@@ -603,10 +626,14 @@ export async function prepareArtifactSources(
       artifactRegistry(services),
       preflight && ((stagedSources) => preflight(new Map([...locked.sources, ...stagedSources]))),
       {
+        managed: approval.managed,
         byId: new Map((approval.entries ?? []).map((entry) => [entry.id, entry])),
         copies: approval.copies,
         dryRunCommand: approval.dryRunCommand,
         afterCommit: approval.afterCommit,
+        wrote: approval.wrote,
+        checkRecords: approval.checkRecords,
+        overwrites: approval.overwrites,
       },
       artifactFormatterLoader(services),
     );
@@ -637,7 +664,7 @@ export async function prepareArtifactSources(
         formatterInputs: locked.copies.formatterInputs ?? installCopies.formatterInputs,
         unchecked: [...locked.copies.unchecked, ...stagedInstall.copies.unchecked],
       },
-      restore: () => locked.restore(),
+      restore: (wrote) => locked.restore(wrote),
       // Each folder is removed even when removing another fails (#988).
       dispose: () =>
         runCleanups([
@@ -655,15 +682,17 @@ export async function prepareArtifactSources(
 
 /**
  * Installs selections that have no lock entry, keeping every existing lock entry. On failure, rolls
- * back a started transaction and removes the directories this attempt created, then reports the
- * underlying cause. Registry cache entries written to an existing `.calavera/cache/npm` remain.
+ * back a started transaction, removes a `.calavera/cache/npm` this attempt created and each folder it
+ * created that is empty by then, and reports the underlying cause. Any other file stays, because
+ * someone else wrote it, and nothing is removed through a symbolic link (#1629). Registry cache
+ * entries written to an existing `.calavera/cache/npm` remain.
  *
  * @param {ArtifactSelection[]} unlocked
  * @param {{ artifacts: ArtifactLockEntry[] }} lock
  * @param {boolean} dryRun
  * @param {ArtifactRegistry} registry
  * @param {((sources: Map<string, string>) => Promise<unknown>) | undefined} preflight
- * @param {{ byId: Map<string, ArtifactLockEntry>, copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void> }} approval
+ * @param {{ managed: boolean, byId: Map<string, ArtifactLockEntry>, copies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, wrote?: WroteText, checkRecords?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy }} approval
  *   Selections to install at an approved version, the hashes of the copies the approving dry run
  *   computed, the dry run a refusal of one of them names, and what runs right after the install
  *   commits.
@@ -678,30 +707,28 @@ async function installUnlockedArtifacts(
   approval,
   loadFormatter,
 ) {
-  const createdDirectories = [".calavera", CACHE_ROOT, CACHE_PATH, TRANSACTION_ROOT];
   // The transaction creates the parent directories of the outputs it moves into place, and a
-  // rollback restores files only, so remove the parents this attempt created, deepest first.
-  const outputParents = new Set();
+  // rollback restores files only, so remove the parents this attempt created, deepest first. The
+  // staging folder in `.calavera/.transactions` is not listed, because the install and the rollback
+  // each remove their own.
+  const createdFolders = new Set([dirname(CACHE_ROOT), CACHE_ROOT]);
   for (const artifact of resolveAiArtifacts({ ai: unlocked })) {
     for (const path of aiArtifactOutputPaths(artifact)) {
       for (let parent = dirname(path); parent !== "." && parent !== dirname(parent);) {
-        outputParents.add(parent);
+        createdFolders.add(parent);
         parent = dirname(parent);
       }
     }
   }
   const existedBefore = new Set();
-  for (const path of [...createdDirectories, ...outputParents]) {
+  for (const path of [CACHE_PATH, ...createdFolders]) {
     // `lstat`, not `fileExists`, so a symbolic link whose target is missing counts as existing,
     // and the cleanup below never removes a link the person made (#1193).
     try {
       await lstat(path);
-      // #611: a `.calavera` that holds only the transaction lock held nothing of this install's
-      // before it, so the cleanup removes what the install put in it, but not the lock. Releasing
-      // the lock removes the folder too when taking the lock created it.
-      if (path !== ".calavera" || (await holdsMoreThanTransactionLock(path))) {
-        existedBefore.add(path);
-      }
+      // This includes a `.calavera` that holds only the transaction lock (#611). Releasing the lock
+      // removes that folder once it is empty, when taking the lock created it.
+      existedBefore.add(path);
     } catch {
       // Missing, so this attempt may create it and the cleanup may remove it.
     }
@@ -717,8 +744,12 @@ async function installUnlockedArtifacts(
         approvedCopies: approval.copies,
         dryRunCommand: approval.dryRunCommand,
         afterCommit: approval.afterCommit,
+        wrote: approval.wrote,
+        checkRecords: approval.checkRecords,
+        overwrites: approval.overwrites,
         advanceIds: new Set(),
         dryRun,
+        managed: approval.managed,
         keptEntries: lock.artifacts,
         loadFormatter,
         preflight:
@@ -738,16 +769,24 @@ async function installUnlockedArtifacts(
     const ids = unlocked.map(({ id }) => id).join(", ");
     const reason = error instanceof Error ? error.message : String(error);
     const stopped = preflightFailed
-      ? `Apply stopped before installing the unlocked artifacts this recipe selects (${ids}) because the recipe's artifacts cannot be applied`
+      ? // A stop for an approval says nothing about the artifacts.
+        `Apply stopped before installing the unlocked artifacts this recipe selects (${ids})${errorOfType(error, OverwriteStop) ? "" : " because the recipe's artifacts cannot be applied"}`
       : `Could not ${dryRun ? "preview installing" : "install"} the unlocked artifacts this recipe selects (${ids})`;
     // Not "were not changed": under create-here, apply has already recorded the package.json it
     // created in the state before this step (#1085).
     // ADR-0024, Decision 4: `artifacts install --dry-run` resolves the tag again, so it cannot show
     // what was approved; a refused approved version names the dry run that approves it instead.
-    const remedy = refusesApprovedVersion(error)
-      ? `Check that the registry is the one you expect, then run ${approval.dryRunCommand ?? "the dry run"} again and review the versions it shows before you apply.`
-      : "Review the install with create-project-calavera artifacts install --dry-run.";
-    const message = `${stopped}, so this step did not change the artifact lock, artifact outputs, or Calavera state. ${reason} ${remedy}`;
+    // ADR-0031, Decision 6: a stop about an overwrite `--force` was given for names its own remedy,
+    // because `artifacts install` has no `--force`.
+    const remedy =
+      errorOfType(error, OverwriteStop) && !errorOfType(error, OverwriteRefusal)
+        ? ""
+        : refusesApprovedVersion(error)
+          ? `Check that the registry is the one you expect, then run ${approval.dryRunCommand ?? "the dry run"} again and review the versions it shows before you apply.`
+          : approval.managed
+            ? "Review the install with create-project-calavera artifacts install --dry-run."
+            : `Review the install with ${approval.dryRunCommand ?? "the dry run"}.`;
+    const message = `${stopped}, so this step did not change the artifact lock, artifact outputs, or Calavera state. ${reason}${remedy === "" ? "" : ` ${remedy}`}`;
     // #611: a journal this install did not create, and the staging folders beside it, belong to
     // another transaction, so the install leaves them, and the folders around them, as they are.
     if (!dryRun && !stoppedAtForeignJournal(error)) {
@@ -765,23 +804,20 @@ async function installUnlockedArtifacts(
       }
       /** @type {unknown[]} */
       const cleanupErrors = [];
-      for (const path of createdDirectories) {
-        if (existedBefore.has(path)) continue;
+      const created = [CACHE_PATH, ...createdFolders].filter((path) => !existedBefore.has(path));
+      for (const path of created.sort((a, b) => b.length - a.length)) {
         try {
-          if (path === ".calavera") await removeAllButTransactionLock(path);
-          else await rm(path, { recursive: true, force: true });
+          // A link that appeared meanwhile is not this install's, and can lead out of the project.
+          if ((await firstLinkedFolder([path])) !== null) continue;
+          // Only npm writes in its cache, so all of it goes. `rmdir` removes only an empty folder, so
+          // nothing written by anyone else is lost.
+          if (path === CACHE_PATH) await rm(path, { recursive: true, force: true });
+          else await rmdir(path);
         } catch (cleanupError) {
-          cleanupErrors.push(cleanupError);
-        }
-      }
-      const newParents = [...outputParents].filter((path) => !existedBefore.has(path));
-      for (const path of newParents.sort((a, b) => b.length - a.length)) {
-        try {
-          // rmdir removes only an empty directory, so nothing written by anyone else is lost.
-          await rmdir(path);
-        } catch (cleanupError) {
-          const code = /** @type {NodeJS.ErrnoException} */ (cleanupError).code;
-          if (code !== "ENOENT" && code !== "ENOTEMPTY") cleanupErrors.push(cleanupError);
+          const code = /** @type {NodeJS.ErrnoException} */ (cleanupError).code ?? "";
+          // A cache that is not empty after its removal is a failure, unlike a folder that stays.
+          const isKept = KEPT_FOLDER_CODES.has(code) && (path !== CACHE_PATH || code === "ENOTDIR");
+          if (!isKept) cleanupErrors.push(cleanupError);
         }
       }
       if (cleanupErrors.length > 0) {
@@ -797,38 +833,21 @@ async function installUnlockedArtifacts(
         );
       }
     }
+    // A person who declined is not told that an install failed.
+    if (errorOfType(error, OverwritesDeclined)) throw error;
     throw new Error(message, { cause: error });
   }
 }
 
 /**
- * Removes everything in `folder` except the transaction lock, which the command still holds.
- *
- * @param {string} folder
+ * @typedef {(run?: { wrote?: WroteText, checkRecords?: () => Promise<void> }) => Promise<unknown[]>} RestoreCopies
+ *   Commits the package copies that were planned, and gives the failures to remove what it staged.
  */
-async function removeAllButTransactionLock(folder) {
-  const lockName = nodePath.basename(TRANSACTION_LOCK_PATH);
-  let names;
-  try {
-    names = await readdir(folder);
-  } catch (error) {
-    if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return;
-    throw error;
-  }
-  for (const name of names) {
-    if (name !== lockName) await rm(join(folder, name), { recursive: true, force: true });
-  }
-}
 
 /**
- * Whether `folder` holds anything besides the transaction lock.
- *
- * @param {string} folder
+ * @typedef {(path: string, text: string, original?: string) => void} WroteText Receives a file a
+ *   command wrote. `original` is the text it merged its own into, when the file was there.
  */
-async function holdsMoreThanTransactionLock(folder) {
-  const lockName = nodePath.basename(TRANSACTION_LOCK_PATH);
-  return (await readdir(folder)).some((name) => name !== lockName);
-}
 
 /**
  * A package copy a command writes (ADR-0029). `hash` covers the whole copy as written (Decision 6),
@@ -917,16 +936,17 @@ function assertApprovedCopies(writes, approved, dryRunCommand) {
  * @param {{ ai?: unknown }} recipe
  * @param {boolean} [dryRun]
  * @param {ArtifactServices} [services]
- * @param {{ shapeCheck?: boolean }} [options] Without `shapeCheck`, copies that match their lock
- *   are not checked against the formatter (Decision 5), as for copies an install just wrote.
- * @returns {Promise<{ sources: Map<string, string>, copies: PackageCopyPlan, restore: () => Promise<unknown[]>, dispose: () => Promise<void> }>}
+ * @param {{ shapeCheck?: boolean, managed?: boolean }} [options] Without `shapeCheck`, copies that
+ *   match their lock are not checked against the formatter (Decision 5), as for copies an install just
+ *   wrote. `managed` is false in a project that Calavera does not manage, for the remedies.
+ * @returns {Promise<{ sources: Map<string, string>, copies: PackageCopyPlan, restore: RestoreCopies, dispose: () => Promise<void> }>}
  *   `restore` returns the failures to remove its staging folder, which the caller reports.
  */
 export async function lockedArtifactSources(
   recipe,
   dryRun = false,
   services = {},
-  { shapeCheck = true } = {},
+  { shapeCheck = true, managed = true } = {},
 ) {
   await recoverArtifactTransaction({ readOnly: dryRun });
   const registry = artifactRegistry(services);
@@ -941,9 +961,9 @@ export async function lockedArtifactSources(
   const temporaryRoots = [];
   const dispose = () =>
     runCleanups(temporaryRoots.map((root) => () => removeTemporaryFolder(root)));
-  /** @returns {Promise<unknown[]>} */
-  const restore = async () =>
-    !dryRun && writes.length > 0 ? commitPackageCopies(writes, loadFormatter) : [];
+  /** @type {RestoreCopies} */
+  const restore = async (run) =>
+    !dryRun && writes.length > 0 ? commitPackageCopies(writes, loadFormatter, run) : [];
   const packageSelections = Array.isArray(recipe.ai)
     ? recipe.ai.filter(
         (/** @type {unknown} */ item) =>
@@ -995,6 +1015,7 @@ export async function lockedArtifactSources(
         await temporaryFolder("calavera-locked-artifact-"),
         dryRun,
         registry,
+        managed,
       );
       // Decision 4: the rebuilt bytes are the locked tarball's, so a formatted payload whose hash
       // differs from the lock's means that something other than the package changed, such as the
@@ -1113,9 +1134,13 @@ function lockWithPayloadHashes(lock, writes) {
  *
  * @param {(PackageCopyWrite & { stage: string })[]} writes
  * @param {() => Promise<ProjectFormatter>} loadFormatter
+ * @param {{ wrote?: WroteText, checkRecords?: () => Promise<void> }} [run] `wrote` receives the lock's
+ *   text when the commit replaced it, and `checkRecords` stops the commit before its first move.
  * @returns {Promise<unknown[]>} The failures to remove the staging folder after the commit.
  */
-async function commitPackageCopies(writes, loadFormatter) {
+async function commitPackageCopies(writes, loadFormatter, { wrote, checkRecords } = {}) {
+  /** @type {string | undefined} */
+  let lockText;
   const stagingRoot = resolve(TRANSACTION_ROOT, `${Date.now()}-${process.pid}-copies`);
   let commitStarted = false;
   try {
@@ -1128,7 +1153,7 @@ async function commitPackageCopies(writes, loadFormatter) {
       operations.push({ staged, target: resolve(write.path) });
     }
     if (writes.some(({ previousPayloadHash }) => previousPayloadHash !== undefined)) {
-      const lockText = await formatRecordText(
+      lockText = await formatRecordText(
         LOCK_PATH,
         lockWithPayloadHashes(await readLock(), writes),
         loadFormatter,
@@ -1139,8 +1164,9 @@ async function commitPackageCopies(writes, loadFormatter) {
       operations.push({ staged: stagedLock, target: resolve(LOCK_PATH) });
     }
     commitStarted = true;
-    await commitArtifactTransaction(stagingRoot, operations);
+    await commitArtifactTransaction(stagingRoot, operations, checkRecords);
     commitStarted = false;
+    if (lockText !== undefined) wrote?.(LOCK_PATH, lockText);
   } catch (error) {
     // A commit that failed part way leaves its journal and staging for recovery.
     if (commitStarted && !stoppedAtForeignJournal(error) && (await fileExists(TRANSACTION_PATH))) {
@@ -1304,8 +1330,9 @@ async function copyCacheForDryRun(source, destination) {
  * @param {string} temporaryRoot An empty folder outside the project.
  * @param {boolean} dryRun
  * @param {ArtifactRegistry} registry
+ * @param {boolean} [managed] False in a project that Calavera does not manage, for the remedies.
  */
-export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registry) {
+export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registry, managed = true) {
   const stage = join(temporaryRoot, "package");
   const cache = dryRun ? join(temporaryRoot, "cache") : resolve(CACHE_PATH);
   try {
@@ -1327,7 +1354,7 @@ export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registr
       // The rebuild has no recipe path, so the remedy names the update command's flags in words.
       throw Object.assign(
         new Error(
-          `${integrityMismatch(resolution, entry, "the artifact lock records")}, so Calavera stopped before it rebuilt the locked package ${entry.id}, which is missing from, or changed in, ${PACKAGE_PATH}. A published version does not change, so the project's artifact cache in ${CACHE_PATH}, the registry, or the npm configuration that selects it may have changed. Check that the registry is the one you expect. To lock what it serves on purpose, run create-project-calavera artifacts update ${[entry.id, ...artifactTagFlags(entry.tag)].join(" ")}, with --config when the recipe is not calavera.config.json, which resolves the artifact again and locks what the registry serves.`,
+          `${integrityMismatch(resolution, entry, "the artifact lock records")}, so Calavera stopped before it rebuilt the locked package ${entry.id}, which is missing from, or changed in, ${PACKAGE_PATH}. A published version does not change, so the project's artifact cache in ${CACHE_PATH}, the registry, or the npm configuration that selects it may have changed. Check that the registry is the one you expect. ${managed ? `To lock what it serves on purpose, run create-project-calavera artifacts update ${[entry.id, ...artifactTagFlags(entry.tag)].join(" ")}, with --config when the recipe is not calavera.config.json, which resolves the artifact again and locks what the registry serves.` : LEFTOVER_LOCK_REMEDY}`,
         ),
         { code: INTEGRITY_MISMATCH },
       );
@@ -1342,7 +1369,7 @@ export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registr
         // does; that download replaces the failing entry and keeps the rest of the cache.
         throw Object.assign(
           new Error(
-            `The project's artifact cache in ${CACHE_PATH} holds other bytes for ${entry.id} ${entry.version} than its lock entry's integrity allows, so Calavera stopped before it rebuilt the locked package. The cache may have been changed or damaged, and it keeps the bytes so you can inspect them. Run create-project-calavera artifacts install, with --config when the recipe is not calavera.config.json, which downloads the locked versions again, checks them against the lock, and replaces the cache entry that fails. Only if that does not recover the package, remove ${CACHE_PATH} and run it again.`,
+            `The project's artifact cache in ${CACHE_PATH} holds other bytes for ${entry.id} ${entry.version} than its lock entry's integrity allows, so Calavera stopped before it rebuilt the locked package. The cache may have been changed or damaged, and it keeps the bytes so you can inspect them. ${managed ? `Run create-project-calavera artifacts install, with --config when the recipe is not calavera.config.json, which downloads the locked versions again, checks them against the lock, and replaces the cache entry that fails. Only if that does not recover the package, remove ${CACHE_PATH} and run it again.` : LEFTOVER_LOCK_REMEDY}`,
             { cause: error },
           ),
           { code: "EINTEGRITY" },
@@ -1359,15 +1386,29 @@ export async function rebuildLockedPackage(entry, temporaryRoot, dryRun, registr
 }
 
 /**
+ * Stops a command that changes Calavera's records in a project that Calavera does not manage, or whose
+ * mode it cannot tell (ADR-0035, Decision 4). It comes after the checks of the command's own input.
+ *
+ * @param {string} command
+ * @param {unknown} recipe
+ * @param {string} config
+ */
+async function requireManagedProject(command, recipe, config) {
+  const mode = await findProjectMode();
+  if (mode.mode === "unknown") throw unknownModeError(mode, { again: `run ${command} again` });
+  if (mode.mode === "not-managed") throw notManagedError(command, { recipe, config });
+}
+
+/**
  * @param {ArtifactOptions} options
  * @param {() => Promise<ProjectFormatter>} loadFormatter Formats the recipe the migration writes.
  */
 async function migrateRecipe(options, loadFormatter) {
-  const text = await readFile(options.config, "utf8");
+  const text = await readRecipeText(options.config);
   const recipe = /** @type {Record<string, unknown>} */ (parseJSON(text, options.config));
-  if (!Array.isArray(recipe.ai)) return { command: "artifacts migrate", migrated: 0 };
+  const items = Array.isArray(recipe.ai) ? recipe.ai : undefined;
   let migrated = 0;
-  const ai = recipe.ai.map((/** @type {unknown} */ item) => {
+  const ai = items?.map((/** @type {unknown} */ item) => {
     if (!item || typeof item !== "object" || Array.isArray(item) || !("src" in item)) return item;
     // #1024: recipe validation trims a legacy src, so the migration trims it too.
     const src = String(item.src).trim();
@@ -1377,6 +1418,8 @@ async function migrateRecipe(options, loadFormatter) {
     const target = "target" in item ? item.target : undefined;
     return { id: artifact.id, ...(target ? { target } : {}) };
   });
+  await requireManagedProject("artifacts migrate", recipe, options.config);
+  if (ai === undefined) return { command: "artifacts migrate", migrated: 0 };
   if (migrated > 0) {
     const path = relative(process.cwd(), resolve(options.config));
     // #1078: the recipe is written back from its parsed value, so a hand-edited recipe can lose a
@@ -1447,22 +1490,34 @@ async function artifactStatus(
   /** @param {string[]} positionals @param {string[]} [flags] */
   const command = (positionals, flags) =>
     artifactCommand(recipe, options.config, positionals, flags);
+  // The writing `artifacts` commands work only in a project that Calavera manages, so the report names
+  // them only there (ADR-0035, Decision 4). While the mode is unknown apply stops too, so it names no
+  // command, and the phase line says what settles the mode.
+  const namesWriters = phase.mode?.mode === "managed";
+  const isModeUnknown = phase.mode?.mode === "unknown";
+  const install = namesWriters
+    ? command(["install"])
+    : isModeUnknown
+      ? null
+      : calaveraCommand(recipe, options.config, ["apply"], ["--dry-run"]);
   const state = await readState();
   const lockEntries = phase.artifacts.filter(({ lockEntry }) => lockEntry !== null);
   // #960: checking for updates resolves every lock entry and unlocked selection through the cache.
   const resolvesPackages = Boolean(options.checkUpdates && phase.artifacts.length > 0);
   // ADR-0020, Decision 1: the cache block belongs to a project whose records it joins, so it is
   // planned and the project's cache used only with a state file, in composed, applied, or drifted.
-  // In any other phase, such as what eject --yes leaves, the report resolves through a temporary
+  // In any other phase, such as once the state is gone, the report resolves through a temporary
   // cache, as a dry run does, and writes nothing. A read-only report (#1052) never plans it.
-  const writesCache =
+  const joinsRecords =
     !readOnly &&
     phase.records?.state === true &&
     ["composed", "applied", "drifted"].includes(phase.phase);
   // #1209: the update check fills the registry cache in `.calavera/cache` even when the cache block
   // is already recorded and `commitArtifactCacheBlock` writes nothing, so a linked `.calavera` stops
   // the report and its dry run here, as it stops an install.
-  if (resolvesPackages && writesCache) await refuseLinkedArtifactFolders([dirname(CACHE_ROOT)]);
+  if (resolvesPackages && joinsRecords) await refuseLinkedArtifactFolders([dirname(CACHE_ROOT)]);
+  // ADR-0035, Decision 4: only a project that Calavera manages gets the block and the cache.
+  const writesCache = joinsRecords && phase.mode?.mode === "managed";
   const cacheBlock =
     resolvesPackages && writesCache
       ? await planArtifactCacheBlock(
@@ -1490,6 +1545,7 @@ async function artifactStatus(
         state,
         loadFormatter,
         options.dryRun,
+        MANAGED,
         { reportsFormatFailure: true },
       );
     } catch (error) {
@@ -1532,7 +1588,7 @@ async function artifactStatus(
           tag: entry.tag,
           // `artifacts update` refuses an artifact the recipe does not select.
           followLatestCommand:
-            entry.tag === "next" && selectedIds.has(entry.id)
+            namesWriters && entry.tag === "next" && selectedIds.has(entry.id)
               ? artifactUpdateCommand(recipe, options.config, entry.id, "latest")
               : null,
           retryCommand,
@@ -1557,12 +1613,12 @@ async function artifactStatus(
             : null,
         // `artifacts update` refuses an artifact the recipe does not select.
         updateCommand:
-          updateAvailable && selectedIds.has(entry.id)
+          namesWriters && updateAvailable && selectedIds.has(entry.id)
             ? artifactUpdateCommand(recipe, options.config, entry.id, entry.tag)
             : null,
         // #1111: `artifacts install` drops a leftover lock entry, so it is the entry's remedy.
         installCommand:
-          selected === false && condition.name === "missing" ? command(["install"]) : null,
+          namesWriters && selected === false && condition.name === "missing" ? install : null,
         // #992: without a recipe, status cannot say which lock entries an install would drop.
         selected,
         updateCheckFailure,
@@ -1614,11 +1670,15 @@ async function artifactStatus(
         updateAvailable: false,
         releaseNotesUrl: null,
         updateCommand: null,
-        installCommand: command(["install"]),
+        installCommand: install,
         selected: true,
         updateCheckFailure,
         condition,
-        unrecordedFiles: unrecordedFileEntries(id, unrecordedFiles, recipe, options.config),
+        unrecordedFiles: unrecordedFileEntries(id, unrecordedFiles, {
+          recipe,
+          config: options.config,
+          isModeUnknown,
+        }),
       });
     }
     // `--all` moves every selected artifact to the one channel `--tag` names, so it is offered only
@@ -1646,6 +1706,10 @@ async function artifactStatus(
     return {
       command: `artifacts ${options.artifactAction}`,
       dryRun: options.dryRun,
+      ...reportedMode(
+        /** @type {import("./project-mode.js").ProjectMode} */ (phase.mode),
+        await realpath(process.cwd()),
+      ),
       offline: !options.checkUpdates,
       updateAllCommand: updateAll
         ? command(["update"], ["--all", ...artifactTagFlags(channel)])
@@ -1673,7 +1737,6 @@ async function artifactStatus(
         config: options.config,
         readOnly,
       }),
-      phaseNotes: phaseNotes(phase),
       formatterFailures: phase.formatterFailures,
       managedFilePlanProblem: phase.managedFilePlanProblem,
       cacheBlockProblem,
@@ -2059,6 +2122,7 @@ function refusedRedirect(error, packageName, retryCommand) {
  * @param {ReturnType<typeof createEmptyState>} state
  * @param {() => Promise<ProjectFormatter>} loadFormatter
  * @param {boolean} dryRun
+ * @param {boolean} managed The mode the state records (ADR-0035, Decision 1).
  * @param {{ reportsFormatFailure?: boolean, keepsTransactionRoot?: boolean }} [options] With
  *   `reportsFormatFailure`, as the status report passes it, a formatter that cannot format the
  *   state stops with a `CacheBlockFormatFailure`, so the report can name it and go on (owner
@@ -2074,6 +2138,7 @@ async function commitArtifactCacheBlock(
   state,
   loadFormatter,
   dryRun,
+  managed,
   { reportsFormatFailure = false, keepsTransactionRoot = false } = {},
 ) {
   if (!cacheBlock.writesState) return [];
@@ -2081,7 +2146,7 @@ async function commitArtifactCacheBlock(
   try {
     stateText = await formatRecordText(
       STATE_PATH,
-      { ...state, gitignoreBlocks: cacheBlock.gitignoreBlocks },
+      withManaged({ ...state, gitignoreBlocks: cacheBlock.gitignoreBlocks }, managed),
       loadFormatter,
     );
   } catch (error) {
@@ -2140,13 +2205,20 @@ async function commitArtifactCacheBlock(
  * @param {() => Promise<ProjectFormatter>} loadFormatter
  */
 async function installArtifacts(options, updating, registry, loadFormatter) {
-  const recipe = await readJson(options.config);
+  const recipe = /** @type {any} */ (
+    parseJSON(await readRecipeText(options.config), options.config)
+  );
   // #1137: validated first, as apply validates it, so the command refuses every recipe apply
   // refuses, with apply's message, before anything is written or resolved. That includes an
   // unknown id or legacy src, which the message names by its position, and a legacy entry that
   // selects an artifact needing wiring or inputs (#1125).
-  validateRecipe(recipe);
-  assertNoLegacyEntryNeedsWiring(recipe.ai);
+  validateRecipe(recipe, { artifactsOnly: true });
+  const command = updating ? "artifacts update" : "artifacts install";
+  const legacyRefusal = await legacyEntryRefusalHere(
+    recipe.ai,
+    "Calavera stopped before writing anything",
+  );
+  if (legacyRefusal !== undefined) throw new Error(legacyRefusal);
   const selections = normalizeSelections(recipe.ai);
   const currentLock = await readLock();
   const lockedById = new Map(currentLock.artifacts.map((entry) => [entry.id, entry]));
@@ -2168,7 +2240,6 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
   // for `artifacts install` or `artifacts update --all`, which request every selection.
   // `normalizeSelections` maps the recipe's `ai` items one to one, so an index marks both.
   const staged = selections.map(({ id }) => requestedIds.has(id) || lockedById.has(id));
-  const command = updating ? "artifacts update" : "artifacts install";
   const stagedRecipe = Array.isArray(recipe.ai)
     ? {
         ...recipe,
@@ -2180,6 +2251,8 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
   const stagedSelections = selections.filter((_selection, index) => staged[index]);
   // #1193: a linked folder stops the command before the cache block below writes anything.
   await refuseLinkedArtifactFolders(artifactInstallFolders(stagedRecipe, stagedSelections));
+  await refuseDanglingLink(STATE_PATH);
+  await requireManagedProject(command, recipe, options.config);
   // #960: the cache block is planned and committed before anything resolves, so an edited block
   // stops the command before the registry fills the cache, and a cache the registry fills is
   // ignored even when the install fails afterwards. The install then reads the recorded block
@@ -2195,6 +2268,7 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
     state,
     loadFormatter,
     options.dryRun,
+    MANAGED,
     { keepsTransactionRoot: true },
   );
   const result = await stageArtifactInstall(
@@ -2210,6 +2284,7 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
       advanceIds: updating ? requestedIds : new Set(),
       artifactTag: options.artifactTag,
       dryRun: options.dryRun,
+      managed: MANAGED,
       keptEntries: [],
       loadFormatter,
     },
@@ -2236,9 +2311,45 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
     ignoreChanges: cacheBlock.changes,
     pointers: artifactCachePointers(cacheBlock.changes),
     registries: result.registries,
-    warnings: result.warnings,
+    warnings: [
+      ...result.warnings,
+      ...requiredIntegrationWarnings(recipe, options.config, [...requestedIds], state.integrations),
+    ],
     temporaryFolderLeftovers: leftoverFolders,
   };
+}
+
+/**
+ * ADR-0036, Decision 6: `artifacts install` and `artifacts update` install an artifact whose
+ * required integration is missing, and say how to add it. It is missing until apply has added it to
+ * the project, which the state records, and until the recipe selects it, because apply refuses the
+ * recipe without it.
+ *
+ * @param {any} recipe
+ * @param {string} config
+ * @param {string[]} artifactIds The artifacts this run was asked to install.
+ * @param {string[]} applied The integrations the state records.
+ */
+function requiredIntegrationWarnings(recipe, config, artifactIds, applied) {
+  const ids = (/** @type {string[]} */ integrations) =>
+    new Set(resolveRecipeIntegrations({ integrations }).map(({ id }) => id));
+  const inProject = ids(applied);
+  const inRecipe = ids(recipe.integrations);
+
+  return missingRequiredIntegrations([], artifactIds).flatMap(({ artifactId, integrationId }) => {
+    const selected = inRecipe.has(integrationId);
+    if (selected && inProject.has(integrationId)) return [];
+    const command = calaveraCommand(
+      recipe,
+      config,
+      ["apply"],
+      selected ? [] : ["--tool", integrationId],
+    );
+    const problem = inProject.has(integrationId)
+      ? "which this project has and the recipe does not select, so apply refuses the recipe. To add it to the recipe"
+      : "which this project does not have yet. To add it";
+    return [`${artifactId} needs the ${integrationId} integration, ${problem}, run: ${command}`];
+  });
 }
 
 /**
@@ -2255,12 +2366,13 @@ async function installArtifacts(options, updating, registry, loadFormatter) {
  *
  * @param {{ ai?: unknown }} recipe
  * @param {ArtifactSelection[]} selections
- * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, approvedCopies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
+ * @param {{ locked?: LockedSelections, approvedById?: Map<string, ArtifactLockEntry>, approvedCopies?: Map<string, string>, dryRunCommand?: string, afterCommit?: () => Promise<void>, wrote?: WroteText, checkRecords?: () => Promise<void>, overwrites?: import("./overwrites.js").AiOverwritePolicy, advanceIds: Set<string>, artifactTag?: "latest" | "next", dryRun: boolean, managed: boolean, keptEntries: ArtifactLockEntry[], loadFormatter: () => Promise<ProjectFormatter>, preflight?: (sources: Map<string, string>) => Promise<void> }} plan
  *   `loadFormatter` formats the state and the lock the transaction commits (#838), and, in a Vite+
  *   project, the package copies, whose payload hash the lock records as formatted (ADR-0029).
  *   `approvedCopies` holds the hash of each copy the approving dry run computed, which each staged
  *   copy must match before anything is committed (Decision 6). `afterCommit` runs right after the
- *   commit, before anything else, and only apply's install passes it.
+ *   commit, before anything else, and only apply's install passes it. `managed` is the mode the state
+ *   records (ADR-0035, Decision 1).
  * @param {ArtifactRegistry} registry
  * @returns {Promise<{ entries: ArtifactLockEntry[], changes: AiChange[], sourcePaths: Map<string, string>, copies: PackageCopyPlan, dispose: () => Promise<void> } & ArtifactRegistryNotes>}
  */
@@ -2390,13 +2502,18 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
 
     const state = await readState();
     const outputRoot = join(stagingRoot, "outputs");
-    const applied = await buildAiApplyResult(recipe, { dryRun, outputRoot }, state, sourcePaths);
+    const applied = await buildAiApplyResult(
+      recipe,
+      { dryRun, outputRoot, overwrites: plan.overwrites },
+      state,
+      sourcePaths,
+    );
     // #838: formatted in the dry run as well, so the dry run stops where the install would.
     const stateText = await formatRecordText(
       STATE_PATH,
       withCodeRabbitFilters(
         {
-          ...state,
+          ...withManaged(state, plan.managed),
           // #1139: the order apply writes, so a run that changes nothing leaves the state unchanged.
           aiArtifacts: mergeInstalledAiArtifacts(state.aiArtifacts, applied.artifacts),
         },
@@ -2411,7 +2528,6 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
       loadFormatter,
     );
     if (!dryRun) {
-      if (plan.preflight) await plan.preflight(sourcePaths);
       const stagedState = join(stagingRoot, "records", "state.json");
       const stagedLock = join(stagingRoot, "records", "artifacts.lock.json");
       await mkdir(dirname(stagedState), { recursive: true });
@@ -2446,9 +2562,17 @@ async function stageArtifactInstall(recipe, selections, plan, registry) {
         { staged: stagedState, target: resolve(STATE_PATH) },
         { staged: stagedLock, target: resolve(LOCK_PATH) },
       );
+      // Last before the commit, because it checks each item the commit replaces (ADR-0031).
+      if (plan.preflight) await plan.preflight(sourcePaths);
       commitStarted = true;
-      await commitArtifactTransaction(stagingRoot, operations);
+      await commitArtifactTransaction(stagingRoot, operations, plan.checkRecords);
       commitStarted = false;
+      plan.wrote?.(STATE_PATH, stateText);
+      plan.wrote?.(LOCK_PATH, lockText);
+      if (applied.codeRabbitWrite !== undefined) {
+        const { text, original } = applied.codeRabbitWrite;
+        plan.wrote?.(CODE_RABBIT_CONFIG_PATH, text, original);
+      }
       // ADR-0024, Decision 4: apply deletes its plan here, so no later step can fail between the
       // commit and the deletion. It reports a plan it cannot delete instead of throwing.
       await plan.afterCommit?.();
@@ -2571,31 +2695,24 @@ function normalizeSelections(ai) {
 }
 
 /** @returns {Promise<{ schemaVersion: number, artifacts: ArtifactLockEntry[] }>} */
-export async function readLock() {
-  if (!(await fileExists(LOCK_PATH))) return { schemaVersion: 1, artifacts: [] };
-  const lock = await readJson(LOCK_PATH);
+/** @param {string} [root] The project folder. */
+export async function readLock(root = ".") {
+  const path = join(root, LOCK_PATH);
+  if (!(await fileExists(path))) return { schemaVersion: 1, artifacts: [] };
+  const lock = await readJson(path);
   if (!Array.isArray(lock.artifacts)) throw new Error("Invalid artifact lockfile.");
   return /** @type {{ schemaVersion: number, artifacts: ArtifactLockEntry[] }} */ (lock);
 }
 
-export async function readState() {
-  return (await fileExists(STATE_PATH))
-    ? normalizeState(await readJson(STATE_PATH))
-    : createEmptyState();
+/** @param {string} [root] The project folder. */
+export async function readState(root = ".") {
+  const path = join(root, STATE_PATH);
+  return (await fileExists(path)) ? normalizeState(await readJson(path)) : createEmptyState();
 }
 
 /** @param {string} path @returns {Promise<Record<string, unknown>>} */
 async function readJson(path) {
   return /** @type {Record<string, unknown>} */ (await readJSON(path));
-}
-
-/** @param {string} path @param {string} text */
-async function writeAtomicText(path, text) {
-  const absolute = resolve(path);
-  await mkdir(dirname(absolute), { recursive: true });
-  const temporary = `${absolute}.${process.pid}.tmp`;
-  await writeFile(temporary, text, { flag: "wx" });
-  await rename(temporary, absolute);
 }
 
 /**
@@ -2675,9 +2792,13 @@ const JOURNAL_REFUSAL_REMEDY = `Calavera does not roll this journal back. Restor
  *
  * @param {string} transactionRoot
  * @param {{ staged: string, target: string }[]} operations
+ * @param {() => Promise<void>} [beforeMoves] Runs right before the first move, because writing the
+ *   staged files to the disk takes time. When it throws, the commit stops and nothing has moved.
  */
-export async function commitArtifactTransaction(transactionRoot, operations) {
-  return withArtifactTransactionLock(() => commitLockedTransaction(transactionRoot, operations));
+export async function commitArtifactTransaction(transactionRoot, operations, beforeMoves) {
+  return withArtifactTransactionLock(() =>
+    commitLockedTransaction(transactionRoot, operations, beforeMoves),
+  );
 }
 
 /**
@@ -2706,8 +2827,9 @@ function stoppedAtForeignJournal(error) {
  *
  * @param {string} transactionRoot
  * @param {{ staged: string, target: string }[]} operations
+ * @param {() => Promise<void>} [beforeMoves]
  */
-async function commitLockedTransaction(transactionRoot, operations) {
+async function commitLockedTransaction(transactionRoot, operations, beforeMoves) {
   const projectRoot = resolve(".");
   const normalizedRoot = resolve(transactionRoot);
   if (!isPathInside(resolve(TRANSACTION_ROOT), normalizedRoot)) {
@@ -2822,6 +2944,14 @@ async function commitLockedTransaction(transactionRoot, operations) {
     ...backupFolders,
   ])) {
     await flushFolder(folder);
+  }
+  try {
+    await beforeMoves?.();
+  } catch (error) {
+    // Nothing has moved, so there is nothing to roll back, and a rollback would refuse a target that
+    // arrived since the journal was written.
+    await rm(TRANSACTION_PATH, { force: true });
+    throw error;
   }
   for (const operation of journalOperations) {
     await mkdir(dirname(operation.target), { recursive: true });
@@ -3006,14 +3136,16 @@ export function rolledBackTransactionClause({ restored, removed }) {
  * journal. With `readOnly`, as in a dry run, it throws instead, because the rollback writes files.
  * Returns what the rollback changed, or null when no transaction was pending.
  *
- * @param {{ readOnly?: boolean }} [options]
+ * @param {{ readOnly?: boolean, root?: string }} [options] `root` is the project folder.
  * @returns {Promise<RolledBackTransaction | null>}
  */
-export async function recoverArtifactTransaction(options = {}) {
-  if (!(await fileExists(TRANSACTION_PATH))) return null;
-  if (options.readOnly) {
+export async function recoverArtifactTransaction({ readOnly = false, root = "." } = {}) {
+  const projectRoot = resolve(root);
+  const journalPath = join(projectRoot, TRANSACTION_PATH);
+  if (!(await fileExists(journalPath))) return null;
+  if (readOnly) {
     // #611: a journal that a running command is committing needs no recovery, only time.
-    const holder = await transactionLockHolder(resolve(TRANSACTION_LOCK_PATH));
+    const holder = await transactionLockHolder(resolve(root, TRANSACTION_LOCK_PATH));
     if (holder?.running) throw new Error(runningLockRefusal(holder));
     throw new Error("A pending artifact transaction requires recovery before a dry run.");
   }
@@ -3022,30 +3154,33 @@ export async function recoverArtifactTransaction(options = {}) {
   return withArtifactTransactionLock(async () => {
     // Another command may have finished its commit, and removed the journal, between this
     // command's check for the journal above and its taking the lock.
-    if (!(await fileExists(TRANSACTION_PATH))) return null;
-    const { transactionRoot, operations, createdFolders } = await readTransactionJournal();
-    await refuseEditedRollbackTargets(resolve("."), operations);
-    const rolledBack = await rollBackArtifactOperations(resolve("."), operations);
-    rolledBack.removed.push(...(await removeEmptyCreatedFolders(createdFolders, transactionRoot)));
+    if (!(await fileExists(journalPath))) return null;
+    const { transactionRoot, operations, createdFolders } =
+      await readTransactionJournal(projectRoot);
+    await refuseEditedRollbackTargets(projectRoot, operations);
+    const rolledBack = await rollBackArtifactOperations(projectRoot, operations);
+    rolledBack.removed.push(
+      ...(await removeEmptyCreatedFolders(projectRoot, createdFolders, transactionRoot)),
+    );
     // #612: the rollback reaches the disk before the journal's removal does, and the removal
     // before the backups' removal, so a power loss never leaves a half-restored project without
     // its journal, or a journal whose backups are gone.
     await flushFolders(movedFolders(operations, createdFolders));
-    await rm(TRANSACTION_PATH, { force: true });
-    await flushFolder(dirname(resolve(TRANSACTION_PATH)));
+    await rm(journalPath, { force: true });
+    await flushFolder(dirname(journalPath));
     // The rollback is complete once the journal is gone, so a transaction folder that stays is
     // reported, not an error, and the report of what the rollback changed is never lost.
     try {
       await rm(transactionRoot, { recursive: true, force: true });
     } catch (error) {
       logger.warn(
-        `Calavera rolled back the interrupted artifact transaction but could not remove its folder ${relative(resolve("."), transactionRoot)}: ${messageOf(error)} The folder holds no state that Calavera reads, so you can remove it.`,
+        `Calavera rolled back the interrupted artifact transaction but could not remove its folder ${relative(projectRoot, transactionRoot)}: ${messageOf(error)} The folder holds no state that Calavera reads, so you can remove it.`,
       );
     }
     // #606: the folder that held the transaction goes too once it is empty.
-    await removeEmptyTransactionRoot();
+    await removeEmptyTransactionRoot(projectRoot);
     return rolledBack;
-  });
+  }, root);
 }
 
 /**
@@ -3058,10 +3193,11 @@ export async function recoverArtifactTransaction(options = {}) {
  * `removedFolderMarker`, whose name reaches the disk first. So a folder that is gone counts as
  * removed only when a rollback found it, never when the stopped commit had not created it yet.
  *
+ * @param {string} projectRoot
  * @param {string[]} folders
  * @param {string} transactionRoot
  */
-async function removeEmptyCreatedFolders(folders, transactionRoot) {
+async function removeEmptyCreatedFolders(projectRoot, folders, transactionRoot) {
   const removed = [];
   for (const [index, folder] of folders.entries()) {
     const marker = removedFolderMarker(transactionRoot, index);
@@ -3077,12 +3213,12 @@ async function removeEmptyCreatedFolders(folders, transactionRoot) {
     }
     try {
       await rmdir(folder);
-      removed.push(relative(resolve("."), folder));
+      removed.push(relative(projectRoot, folder));
     } catch (error) {
       const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "";
       if (!KEPT_FOLDER_CODES.has(code)) throw error;
       if (code === "ENOENT") {
-        if (await pathExists(marker)) removed.push(relative(resolve("."), folder));
+        if (await pathExists(marker)) removed.push(relative(projectRoot, folder));
       } else if (await pathExists(marker)) {
         // The folder stays, so its marker goes: a folder the person removes before a stopped
         // rollback resumes is then not reported as one the rollback removed.
@@ -3142,11 +3278,14 @@ async function removeStagingFolder(stagingRoot) {
  * folder on Windows. A folder that cannot be removed for another reason is named in a warning, not
  * as a leftover: a pending journal can keep its backups in it, so the leftover's remedy, to remove
  * the folder, would not be safe (review of #606).
+ *
+ * @param {string} [projectRoot]
  */
-async function removeEmptyTransactionRoot() {
+async function removeEmptyTransactionRoot(projectRoot = ".") {
+  const path = join(projectRoot, TRANSACTION_ROOT);
   try {
-    if ((await lstat(TRANSACTION_ROOT)).isSymbolicLink()) return;
-    await rmdir(TRANSACTION_ROOT);
+    if ((await lstat(path)).isSymbolicLink()) return;
+    await rmdir(path);
   } catch (error) {
     const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "";
     if (KEPT_FOLDER_CODES.has(code)) return;
@@ -3179,13 +3318,14 @@ const heldTransactionLocks = new AsyncLocalStorage();
  *
  * @template T
  * @param {() => Promise<T>} run
+ * @param {string} [root] The project folder.
  * @returns {Promise<T>}
  */
-export async function withArtifactTransactionLock(run) {
-  const lockPath = resolve(TRANSACTION_LOCK_PATH);
+export async function withArtifactTransactionLock(run, root = ".") {
+  const lockPath = resolve(root, TRANSACTION_LOCK_PATH);
   const held = heldTransactionLocks.getStore() ?? new Map();
   if (held.get(lockPath)?.released === false) return run();
-  const lock = await acquireTransactionLock(lockPath);
+  const lock = await acquireTransactionLock(lockPath, resolve(root));
   const removeExitCallback = onExit(() => releaseTransactionLockSync(lock));
   const hold = { released: false };
   /** @type {T} */
@@ -3241,13 +3381,14 @@ function messageOf(error) {
  * when a running command holds the lock or the lock does not name one.
  *
  * @param {string} lockPath
+ * @param {string} projectRoot
  * @returns {Promise<TransactionLock>}
  */
-async function acquireTransactionLock(lockPath) {
+async function acquireTransactionLock(lockPath, projectRoot) {
   const folder = dirname(lockPath);
   // #1193: the lock is never written through a linked `.calavera`. apply has refused one already
   // (#1258), but the artifacts commands take the lock before they check the folders they write.
-  await refuseLinkedArtifactFolders([folder]);
+  await refuseLinkedArtifactFolders([folder], projectRoot);
   const createdFolder = !(await pathExists(folder));
   const text = `${JSON.stringify({ pid: process.pid, ...processPlace(), startedAt: new Date().toISOString() })}\n`;
   /** @type {TransactionLockHolder | null} */
@@ -3363,8 +3504,8 @@ async function removeEmptyFolder(folder) {
     // rmdir removes only an empty folder, so nothing written by anyone else is lost.
     await rmdir(folder);
   } catch (error) {
-    const code = /** @type {NodeJS.ErrnoException} */ (error).code;
-    if (code !== "ENOENT" && code !== "ENOTEMPTY") throw error;
+    const code = /** @type {NodeJS.ErrnoException} */ (error).code ?? "";
+    if (!KEPT_FOLDER_CODES.has(code)) throw error;
   }
 }
 
@@ -3603,6 +3744,34 @@ export async function takeOverEndedLock(lockPath, holder) {
  */
 function takeoverClaimPath(lockPath, text) {
   return `${lockPath}.${createHash("sha256").update(text).digest("hex")}.takeover`;
+}
+
+/**
+ * Whether `name`, an entry of `.calavera/`, is the temporary file that `writeAtomicText` leaves when the
+ * process is killed while it replaces the state.
+ *
+ * @param {string} name
+ */
+export function isTemporaryStateFile(name) {
+  const prefix = `${basename(STATE_PATH)}.`;
+  return name.startsWith(prefix) && /^\d+\.[0-9a-f-]{36}\.tmp$/.test(name.slice(prefix.length));
+}
+
+/** The names that `createFileExclusively` and `takeoverClaimPath` give the files beside the lock. */
+const LOCK_COMPANION = /^(?:\d+\.[0-9a-f-]{36}\.tmp|[0-9a-f]{64}\.takeover)$/;
+
+/**
+ * Whether `name`, an entry of `.calavera/`, is the transaction lock or a temporary file that taking
+ * it leaves when the command stops (ADR-0033, Decision 7).
+ *
+ * @param {string} name
+ */
+export function isTransactionLockFile(name) {
+  const lock = basename(TRANSACTION_LOCK_PATH);
+  return (
+    name === lock ||
+    (name.startsWith(`${lock}.`) && LOCK_COMPANION.test(name.slice(lock.length + 1)))
+  );
 }
 
 /**
@@ -3883,9 +4052,11 @@ function rollbackStoppedMessage(index, count, reason) {
  * rollback moves anything, and `rollBackArtifactOperations` checks for a symbolic link again before
  * each step; a process that replaces a folder with a link between that check and the step's `rm`
  * or `rename` is not detected.
+ *
+ * @param {string} projectRoot
  */
-async function readTransactionJournal() {
-  const journal = await readJson(TRANSACTION_PATH);
+async function readTransactionJournal(projectRoot) {
+  const journal = await readJson(join(projectRoot, TRANSACTION_PATH));
   if (
     journal.schemaVersion !== 1 ||
     typeof journal.transactionRoot !== "string" ||
@@ -3893,9 +4064,8 @@ async function readTransactionJournal() {
   ) {
     throw new Error("Invalid artifact transaction journal.");
   }
-  const projectRoot = resolve(".");
   const transactionRoot = resolve(journal.transactionRoot);
-  if (!isPathBelow(resolve(TRANSACTION_ROOT), transactionRoot)) {
+  if (!isPathBelow(join(projectRoot, TRANSACTION_ROOT), transactionRoot)) {
     throw new Error("Invalid artifact transaction root.");
   }
   const operations = journal.operations.map((operation, index) => {
@@ -4091,9 +4261,10 @@ async function linkedJournalPath(projectRoot, transactionRoot, operations) {
  * `link` (#1193, owner decision of 2026-11-23).
  *
  * @param {string} link
+ * @param {string} [projectRoot]
  */
-function linkedFolderRefusal(link) {
-  const path = relative(resolve("."), link);
+function linkedFolderRefusal(link, projectRoot = resolve(".")) {
+  const path = relative(projectRoot, link);
   return `Calavera does not write artifacts through the symbolic link ${path}. Replace ${path} with a real folder, then run the command again.`;
 }
 
@@ -4110,10 +4281,11 @@ function linkedFolderRefusal(link) {
  * this check is the only one that stops them from writing it through a linked `.calavera` (#1258).
  *
  * @param {string[]} folders Project paths of the folders the command writes into.
+ * @param {string} [root] The project folder.
  */
-export async function refuseLinkedArtifactFolders(folders) {
-  const link = await firstLinkedFolder(folders);
-  if (link !== null) throw new Error(linkedFolderRefusal(link));
+export async function refuseLinkedArtifactFolders(folders, root = ".") {
+  const link = await firstLinkedFolder(folders, root);
+  if (link !== null) throw new Error(linkedFolderRefusal(link, resolve(root)));
 }
 
 /**
@@ -4122,12 +4294,13 @@ export async function refuseLinkedArtifactFolders(folders) {
  * differs only in capitals on a file system that ignores them is not a link.
  *
  * @param {string[]} folders Project paths of the folders the command writes into.
+ * @param {string} [root] The project folder.
  * @returns {Promise<string | null>}
  */
-export async function firstLinkedFolder(folders) {
-  const projectRoot = resolve(".");
+export async function firstLinkedFolder(folders, root = ".") {
+  const projectRoot = resolve(root);
   for (const folder of folders) {
-    const link = await linkedFolder(projectRoot, resolve(folder));
+    const link = await linkedFolder(projectRoot, resolve(projectRoot, folder));
     if (link !== null) return link;
   }
   return null;

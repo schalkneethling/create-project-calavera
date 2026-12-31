@@ -27,7 +27,7 @@ import { deriveProjectPhase } from "../src/project-phase.js";
 import { buildRecipe } from "../src/recipe.js";
 import { fileExists } from "../src/utils/fs.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 
 const CONFIG = "calavera.config.json";
 const CACHE = ".calavera/cache/npm";
@@ -371,6 +371,7 @@ test("each output of a hook is compared on its own", async () => {
 
 test("an artifact whose outputs are recorded, or that has a lock entry, lists no unrecorded output", async () => {
   await inProject(async () => {
+    await startManaged();
     await writeRecipe([SKILL_ID]);
     await applyRecipeObject(
       recipeWith([SKILL_ID]),
@@ -396,6 +397,7 @@ test("an artifact whose outputs are recorded, or that has a lock entry, lists no
 
 test("a selection without a lock entry whose outputs the state records lists no unrecorded output", async () => {
   await inProject(async () => {
+    await startManaged();
     await writeRecipe([SKILL_ID]);
     await applyRecipeObject(
       recipeWith([SKILL_ID]),

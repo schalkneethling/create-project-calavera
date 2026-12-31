@@ -6,10 +6,8 @@ import test from "node:test";
 
 import {
   classifyPackageScripts,
-  handedBackScriptFinding,
   nextPackageScriptRecords,
   projectOwnedScriptFinding,
-  unknownHandBackFinding,
 } from "../src/package-script-ownership.js";
 
 const lintCommands = new Set(["npm run lint", "pnpm lint", "yarn lint", "bun run lint"]);
@@ -20,7 +18,7 @@ function classify(input) {
     planned: { knip: "knip" },
     current: {},
     records: {},
-    handBacks: new Set(),
+    force: false,
     provenEarlierValue: () => false,
     lintCommands,
     planDefinesLint: false,
@@ -43,7 +41,7 @@ test("a name the project does not define, or that holds Calavera's value, is wri
     assert.deepEqual(result.written, { knip: "knip" });
     assert.deepEqual(result.records, { knip: calavera("knip") });
     assert.deepEqual(result.named, []);
-    assert.deepEqual(result.handedBack, []);
+    assert.deepEqual(result.overwritten, []);
   }
 });
 
@@ -112,24 +110,23 @@ test("a project record stays the person's, named again only when Calavera's valu
   assert.equal(withoutValue.named.length, 1);
 });
 
-test("a hand-back writes Calavera's value over a script that would be kept, and reports it instead of naming it", () => {
-  const handedBack = classify({
-    current: { knip: "own" },
+test("force writes Calavera's value over every script that would be kept, named or not, and reports it instead of naming it", () => {
+  const forced = classify({
+    planned: { knip: "knip", quality: "q" },
+    current: { knip: "own", quality: 42 },
+    // knip is one a plain run keeps without naming it again.
     records: { knip: project("knip") },
-    handBacks: new Set(["knip"]),
+    force: true,
   });
-  assert.deepEqual(handedBack.written, { knip: "knip" });
-  assert.deepEqual(handedBack.records, { knip: calavera("knip") });
-  assert.deepEqual(handedBack.handedBack, [
+  assert.deepEqual(forced.written, { knip: "knip", quality: "q" });
+  assert.deepEqual(forced.records, { knip: calavera("knip"), quality: calavera("q") });
+  assert.deepEqual(forced.overwritten, [
     { script: "knip", value: "own", calaveraValue: "knip" },
+    { script: "quality", value: 42, calaveraValue: "q" },
   ]);
-  assert.deepEqual(handedBack.named, []);
+  assert.deepEqual(forced.named, []);
 
-  const alreadyCalavera = classify({ current: { knip: "knip" }, handBacks: new Set(["knip"]) });
-  assert.deepEqual(alreadyCalavera.handedBack, []);
-  assert.deepEqual(alreadyCalavera.unknownHandBacks, []);
-
-  assert.deepEqual(classify({ handBacks: new Set(["knipp", "knip"]) }).unknownHandBacks, ["knipp"]);
+  assert.deepEqual(classify({ current: { knip: "knip" }, force: true }).overwritten, []);
 });
 
 test("a kept quality that runs lint while the plan defines none says so, and is named again when this run removes lint", () => {
@@ -190,7 +187,7 @@ test("the record after apply keeps the plan's entries, and updates or drops the 
   });
 });
 
-test("the findings quote each value and name the command that hands the script back", () => {
+test("the finding quotes each value and names the dry run that shows the replacement", () => {
   assert.deepEqual(
     projectOwnedScriptFinding(
       { script: "knip", value: "own\u001b", calaveraValue: "knip" },
@@ -203,49 +200,12 @@ test("the findings quote each value and name the command that hands the script b
       path: "package.json",
       script: "knip",
       message:
-        'package.json script knip is "own\\u001b", not Calavera\'s "knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: cmd',
+        'package.json script knip is "own\\u001b", not Calavera\'s "knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: `cmd`. It lists everything `--force` would replace, not only this script.',
     },
   );
   assert.equal(
     projectOwnedScriptFinding({ script: "quality", value: 42, calaveraValue: "q" }, true, "cmd")
       .message,
-    'package.json script quality is 42, not Calavera\'s "q", so Calavera keeps it as your own script. It runs "lint", which package.json no longer defines after this apply, so quality fails until you replace it. To replace it with Calavera\'s value, run: cmd',
-  );
-  assert.deepEqual(
-    handedBackScriptFinding({ script: "knip", value: "own", calaveraValue: "knip" }),
-    {
-      severity: "warning",
-      kind: "package-script-reown",
-      path: "package.json",
-      script: "knip",
-      message:
-        'package.json script knip is "own", not Calavera\'s "knip"; apply will replace it with Calavera\'s value, so your value is lost unless you save a copy first.',
-    },
-  );
-});
-
-test("an unknown hand-back lists the scripts the plan writes, or says why a blocked rename's name is not written", () => {
-  assert.deepEqual(unknownHandBackFinding("knipp", ["knip", "quality"], []), {
-    severity: "error",
-    kind: "package-script-reown-unknown",
-    path: "package.json",
-    script: "knipp",
-    message:
-      'Calavera cannot hand back package.json script "knipp", because this recipe does not write it. The scripts it writes are: knip, quality.',
-  });
-  assert.equal(
-    unknownHandBackFinding("knip", [], []).message,
-    'Calavera cannot hand back package.json script "knip", because this recipe does not write it. It writes no scripts.',
-  );
-  assert.equal(
-    unknownHandBackFinding(
-      "lint:styles",
-      ["knip"],
-      [
-        { from: "lint:fix", to: "lint:styles:fix" },
-        { from: "lint", to: "lint:styles" },
-      ],
-    ).message,
-    'Calavera cannot hand back package.json script "lint:styles", because this recipe does not write lint:styles while package.json defines "lint" with a value Calavera wrote and "lint:styles" with a value of your own. Rename or remove your "lint:styles" and apply again to complete the rename.',
+    'package.json script quality is 42, not Calavera\'s "q", so Calavera keeps it as your own script. It runs "lint", which package.json no longer defines after this apply, so quality fails until you replace it. To replace it with Calavera\'s value, run: `cmd`. It lists everything `--force` would replace, not only this script.',
   );
 });

@@ -1,9 +1,10 @@
 // ADR-0024 (#613): when the recipe selects an artifact, the dry run of `apply` and `update`, and
-// the MCP tool `dry_run_apply`, write exactly one file, `.calavera/apply-plan.json`. It records the
-// hash of the recipe the dry run planned, the digest of `.calavera/artifacts.lock.json`, and the
-// version, tag, and integrity of each unlocked artifact the dry run would install. `apply`,
-// `update`, and `apply_recipe` read the plan, stop and ask for a new dry run when the recipe or the
-// lock changed, install exactly the planned versions, and refuse other bytes for them (#1364).
+// the MCP tool `dry_run_apply`, write the apply plan, `.calavera/tmp/apply-plan.json`, and the
+// `.gitignore` of its folder (ADR-0030, Decision 9). The plan records the hash of the recipe the
+// dry run planned, the digest of `.calavera/artifacts.lock.json`, and the version, tag, and
+// integrity of each unlocked artifact the dry run would install. `apply`, `update`, and
+// `apply_recipe` read the plan, stop and ask for a new dry run when the recipe or the lock changed,
+// install exactly the planned versions, and refuse other bytes for them (#1364).
 // Apply keeps the plan until its artifact transaction commits and deletes it then. These tests run
 // the MCP tools, which pass the plan option to the shared core as the CLI does; the CLI pair runs
 // in apply-plan-cli.test.mjs.
@@ -40,6 +41,7 @@ import {
   expectedApplyPlan,
   payloadOnlyCopyHash,
   snapshotDirectory as snapshot,
+  startManaged,
 } from "./project-snapshot.mjs";
 import { createTemporaryFixture, json, plainViteManifest } from "./vite-plus-fixtures.mjs";
 
@@ -143,8 +145,9 @@ function planned(version, id = GOAL) {
   return { id, version, tag: "latest", integrity: INTEGRITY };
 }
 
-test("dry_run_apply writes only the plan, and apply_recipe installs the planned version after the tag moves and deletes the plan", async () => {
+test("dry_run_apply writes the plan, and apply_recipe installs the planned version after the tag moves and deletes the plan", async () => {
   await inProject(async (project) => {
+    await startManaged();
     const releases = new Map([[GOAL, "0.1.0"]]);
     const registry = movingRegistry(releases);
     const recipe = recipeWith([GOAL]);
@@ -189,12 +192,13 @@ test("dry_run_apply writes only the plan, and apply_recipe installs the planned 
   });
 });
 
-test("a dry run without artifacts writes no plan, and its apply deletes an earlier plan and leftover temporary plan files without checking them", async () => {
+test("a dry run without artifacts writes no plan, deletes an earlier plan and leftover temporary plan files, and writes nothing else", async () => {
   await inProject(async (project) => {
+    await startManaged();
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     await callMcpTool("dry_run_apply", { recipe: recipeWith([GOAL]) }, registry);
-    const leftover = ".calavera/apply-plan.json.4242-deadbeef.tmp";
-    const unrelated = ".calavera/apply-plan.json.keep";
+    const leftover = ".calavera/tmp/apply-plan.json.4242-deadbeef.tmp";
+    const unrelated = ".calavera/tmp/apply-plan.json.keep";
     await writeFile(leftover, "{");
     await writeFile(unrelated, "kept\n");
     const withoutArtifacts = recipeWith([]);
@@ -202,9 +206,14 @@ test("a dry run without artifacts writes no plan, and its apply deletes an earli
 
     const preview = await callMcpTool("dry_run_apply", { recipe: withoutArtifacts }, registry);
 
-    assert.deepEqual(await snapshot(), before, "a dry run without artifacts writes nothing");
+    // ADR-0031, Decision 5: only the earlier plan and what a stopped dry run left of one go.
+    const { [APPLY_PLAN_PATH]: earlierPlan, [leftover]: _leftover, ...others } = before;
+    assert.ok(earlierPlan);
+    assert.deepEqual(await snapshot(), others, "the dry run changed something else");
     assert.equal(preview.result.planPath, undefined);
-    assert.match(preview.approvalBoundary, /No files were changed\./);
+    assert.equal(preview.result.removedPlanPath, join(project, APPLY_PLAN_PATH));
+    assert.match(preview.approvalBoundary, /deleted .*apply-plan\.json/);
+    assert.doesNotMatch(preview.approvalBoundary, /No files were changed/);
 
     const applied = await callMcpTool(
       "apply_recipe",
@@ -212,9 +221,8 @@ test("a dry run without artifacts writes no plan, and its apply deletes an earli
       registry,
     );
 
-    assert.equal(applied.result.removedPlanPath, join(project, APPLY_PLAN_PATH));
+    assert.equal(applied.result.removedPlanPath, undefined);
     assert.equal(applied.result.consumedPlanPath, undefined);
-    assert.equal(await exists(APPLY_PLAN_PATH), false);
     assert.equal(await exists(leftover), false, "a leftover temporary plan file is removed");
     assert.equal(await readFile(unrelated, "utf8"), "kept\n", "a file that does not match stays");
     assert.equal(
@@ -227,6 +235,7 @@ test("a dry run without artifacts writes no plan, and its apply deletes an earli
 
 test("a dry run with every artifact locked writes a plan with no artifacts and the lock's digest, and apply deletes it after its last write", async () => {
   await inProject(async (project) => {
+    await startManaged();
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     const recipe = recipeWith([GOAL]);
     await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry);
@@ -285,6 +294,7 @@ test("a plan for a different recipe stops apply_recipe before it writes anything
 
 test("a plan for a different lock stops apply_recipe before it writes anything, names the causes, and stays", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     const recipe = recipeWith([GOAL]);
     await callMcpTool("dry_run_apply", { recipe }, registry);
@@ -311,9 +321,9 @@ for (const [name, damage, reason] of /** @type {const} */ ([
     "another schema version",
     async (/** @type {string} */ path) => {
       const plan = JSON.parse(await readFile(path, "utf8"));
-      await writeFile(path, JSON.stringify({ ...plan, schemaVersion: 3 }));
+      await writeFile(path, JSON.stringify({ ...plan, schemaVersion: 5 }));
     },
-    /schemaVersion 3/,
+    /schemaVersion 5/,
   ],
   [
     "artifacts other than the recipe's unlocked selections",
@@ -322,14 +332,6 @@ for (const [name, damage, reason] of /** @type {const} */ ([
       await writeFile(path, JSON.stringify({ ...plan, artifacts: [] }));
     },
     /skill-project-goal/,
-  ],
-  [
-    "a folder at its path",
-    async (/** @type {string} */ path) => {
-      await rm(path);
-      await mkdir(path);
-    },
-    /not a regular file/,
   ],
 ]))
   test(`a plan with ${name} stops apply_recipe before it writes anything and stays`, async () => {
@@ -350,9 +352,9 @@ test("a symbolic link at the plan's path is replaced by the dry run, and refused
   await inProject(async () => {
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     const recipe = recipeWith([GOAL]);
-    await mkdir(".calavera");
+    await mkdir(".calavera/tmp", { recursive: true });
     await writeFile("target.json", "the link's target\n");
-    await symlink("../target.json", APPLY_PLAN_PATH);
+    await symlink("../../target.json", APPLY_PLAN_PATH);
 
     await callMcpTool("dry_run_apply", { recipe }, registry);
 
@@ -360,12 +362,12 @@ test("a symbolic link at the plan's path is replaced by the dry run, and refused
     assert.equal(await readFile("target.json", "utf8"), "the link's target\n");
 
     await rm(APPLY_PLAN_PATH);
-    await symlink("../target.json", APPLY_PLAN_PATH);
+    await symlink("../../target.json", APPLY_PLAN_PATH);
     await assertStopsOnPlan(
       () => callMcpTool("apply_recipe", { recipe, noInstall: true }, registry),
       [/symbolic link/],
     );
-    assert.equal(await readlink(APPLY_PLAN_PATH), "../target.json", "a link stays a link");
+    assert.equal(await readlink(APPLY_PLAN_PATH), "../../target.json", "a link stays a link");
     assert.equal(await readFile("target.json", "utf8"), "the link's target\n");
   });
 });
@@ -474,6 +476,7 @@ test("apply_recipe deletes the plan right after its artifact transaction commits
 
 test("apply_recipe leaves a plan whose bytes changed after it read them", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     const recipe = recipeWith([GOAL]);
     await callMcpTool("dry_run_apply", { recipe }, registry);
@@ -492,12 +495,14 @@ test("apply_recipe leaves a plan whose bytes changed after it read them", async 
 
 test("a plan left by an apply stopped between its commit and the deletion stops the next apply_recipe", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     const recipe = recipeWith([GOAL]);
     await callMcpTool("dry_run_apply", { recipe }, registry);
     const plan = await planBytes();
     await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry);
     // As if the process had been killed after the commit and before the deletion.
+    await mkdir(".calavera/tmp", { recursive: true });
     await writeFile(APPLY_PLAN_PATH, plan);
 
     await assertStopsOnPlan(
@@ -534,6 +539,7 @@ function leaveTransactionPending(t) {
 
 test("apply_recipe rolls back a transaction interrupted during its commit before the plan check, and the plan then matches", async (t) => {
   await inProject(async () => {
+    await startManaged();
     const releases = new Map([["skill-code-review", "0.3.0"]]);
     const registry = movingRegistry(releases);
     const recipe = recipeWith(["skill-code-review"]);
@@ -546,7 +552,7 @@ test("apply_recipe rolls back a transaction interrupted during its commit before
 
     const applied = await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry);
 
-    assert.deepEqual(idsAndVersions((await readLock()).artifacts), [
+    assert.deepEqual(idsAndVersions(applied.result.autoInstalledArtifacts), [
       { id: "skill-code-review", version: "0.3.0" },
     ]);
     assert.equal(typeof applied.result.consumedPlanPath, "string");
@@ -610,6 +616,7 @@ test("a refusal after a rollback keeps the refusal, with its code, as its cause"
 
 test("a plan an apply without artifacts cannot read is reported as a leftover and kept, and never stops it", async () => {
   await inProject(async (project) => {
+    await startManaged();
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     await callMcpTool("dry_run_apply", { recipe: recipeWith([GOAL]) }, registry);
     await fsPromises.chmod(APPLY_PLAN_PATH, 0o000);
@@ -691,7 +698,7 @@ test("a dry run that cannot write its plan, or that stops, leaves an earlier pla
     await assert.rejects(() => callMcpTool("dry_run_apply", { recipe }, registry), /EACCES/);
     assert.deepEqual(await planBytes(), plan);
     assert.deepEqual(
-      (await readdir(".calavera")).filter((name) => name.endsWith(".tmp")),
+      (await readdir(".calavera/tmp")).filter((name) => name.endsWith(".tmp")),
       [],
       "no temporary plan file is left",
     );
@@ -700,22 +707,23 @@ test("a dry run that cannot write its plan, or that stops, leaves an earlier pla
 
 test("the next dry run and apply_recipe remove leftover temporary plan files and leave anything else", async () => {
   await inProject(async () => {
+    await startManaged();
     const registry = movingRegistry(new Map([[GOAL, "0.1.0"]]));
     const recipe = recipeWith([GOAL]);
-    await mkdir(".calavera");
-    await writeFile(".calavera/apply-plan.json.1-00000000.tmp", "{");
-    await writeFile(".calavera/apply-plan.json.keep", "kept\n");
-    await mkdir(".calavera/apply-plan.json.folder.tmp");
+    await mkdir(".calavera/tmp", { recursive: true });
+    await writeFile(".calavera/tmp/apply-plan.json.1-00000000.tmp", "{");
+    await writeFile(".calavera/tmp/apply-plan.json.keep", "kept\n");
+    await mkdir(".calavera/tmp/apply-plan.json.folder.tmp");
 
     await callMcpTool("dry_run_apply", { recipe }, registry);
-    assert.equal(await exists(".calavera/apply-plan.json.1-00000000.tmp"), false);
+    assert.equal(await exists(".calavera/tmp/apply-plan.json.1-00000000.tmp"), false);
 
-    await writeFile(".calavera/apply-plan.json.2-00000000.tmp", "{");
+    await writeFile(".calavera/tmp/apply-plan.json.2-00000000.tmp", "{");
     await callMcpTool("apply_recipe", { recipe, noInstall: true }, registry);
-    assert.equal(await exists(".calavera/apply-plan.json.2-00000000.tmp"), false);
-    assert.equal(await readFile(".calavera/apply-plan.json.keep", "utf8"), "kept\n");
+    assert.equal(await exists(".calavera/tmp/apply-plan.json.2-00000000.tmp"), false);
+    assert.equal(await readFile(".calavera/tmp/apply-plan.json.keep", "utf8"), "kept\n");
     assert.equal(
-      (await stat(".calavera/apply-plan.json.folder.tmp")).isDirectory(),
+      (await stat(".calavera/tmp/apply-plan.json.folder.tmp")).isDirectory(),
       true,
       "only regular files are removed",
     );
@@ -853,7 +861,7 @@ test("dry_run_apply advertises that it can write a file and contacts the registr
       idempotentHint: false,
       openWorldHint: true,
     });
-    assert.match(dryRun?.description ?? "", /\.calavera\/apply-plan\.json/);
+    assert.match(dryRun?.description ?? "", /\.calavera\/tmp\/apply-plan\.json/);
     const apply = tools.find(({ name }) => name === "apply_recipe");
     assert.match(apply?.description ?? "", /last dry_run_apply recorded/);
   } finally {

@@ -20,7 +20,7 @@ import {
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 import { createTemporaryFixture } from "./vite-plus-fixtures.mjs";
 
 const binPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -69,12 +69,17 @@ async function succeed(cwd, args) {
   return result.stdout;
 }
 
-/** A project with a package.json and the given recipe, removed when the handle is disposed. */
-function project(recipe = leavesSkillOut) {
-  return createTemporaryFixture("apply-kept-base-skill", {
+/**
+ * A managed project with a package.json and the given recipe, removed when the handle is disposed.
+ * It is managed because apply keeps the base skill and its record only there.
+ */
+async function project(recipe = leavesSkillOut) {
+  const fixture = await createTemporaryFixture("apply-kept-base-skill", {
     "package.json": json({ name: "kept-base-skill" }),
     "calavera.config.json": json(recipe),
   });
+  await startManaged(fixture.root);
+  return fixture;
 }
 
 /** @param {string} root */

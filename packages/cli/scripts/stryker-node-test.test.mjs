@@ -19,6 +19,7 @@ import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { integrationDependencies, selectedTestRunner } from "../src/stryker-options.js";
 import { textHash } from "../src/utils/hash.js";
+import { startManaged } from "./project-snapshot.mjs";
 import {
   copyReleaseFixture,
   createTemporaryFixture,
@@ -221,6 +222,7 @@ test("integrationOptions.stryker records only a runner other than Vitest, in the
 
 test("vp create library with node:test tests: the dry run names the tap runner and its config, apply writes it, and a second dry run reports no drift", async () => {
   await using fixture = await copyReleaseFixture("library");
+  await startManaged(fixture.root);
   await mkdir(join(fixture.root, "tests"));
   await writeFile(join(fixture.root, "tests/index.test.ts"), nodeTestIndex);
 
@@ -555,6 +557,7 @@ test("vp create library: a folder that matches the default node:test files warns
 
 test("vp create library: switching the runner back to Vitest rewrites the managed config and installs the Vitest runner", async () => {
   await using fixture = await copyReleaseFixture("library");
+  await startManaged(fixture.root);
   await mkdir(join(fixture.root, "tests"));
   await writeFile(join(fixture.root, "tests/index.test.ts"), nodeTestIndex);
 
@@ -611,7 +614,7 @@ test("a project that Vite+ does not manage stops on stryker with node:test, says
   await inDirectory(fixture.root, async () => {
     const recipe = await composeRecipe(["editorconfig", "stryker"]);
     const refusal =
-      "stryker needs a project that Vite+ manages, because Calavera provides no JavaScript or TypeScript tooling to a project that has not adopted Vite+, and Vite+ does not manage this project. The dry run and apply stop before writing anything. Run vp create or vp migrate to adopt Vite+, then apply again, or remove stryker from this recipe.";
+      "stryker needs a project that Vite+ manages, because Calavera provides no JavaScript or TypeScript test tooling to a project that has not adopted Vite+, and Vite+ does not manage this project. The dry run and apply stop before writing anything. Run vp create or vp migrate to adopt Vite+, then apply again, or remove stryker from this recipe.";
 
     assert.deepEqual(
       findingsOf((await callMcpTool("inspect_project", { recipe })).findings, "vite-plus-required"),

@@ -22,6 +22,7 @@ import { promisify } from "node:util";
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe, composeRecipe, validateRecipe } from "../src/recipe.js";
 import { packageDirectory } from "./installed-package.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 const execFileAsync = promisify(execFile);
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -90,6 +91,7 @@ test("lint:styles and lint:styles:fix pass --allow-empty-input to Stylelint", as
 
 test("lint:html runs the HTML Validate wrapper, which apply writes and records as managed", async () => {
   await inProject(async () => {
+    await startManaged();
     const result = await applyRecipeObject(recipeFor(), applyOptions);
     const scripts = await packageScripts();
     const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
@@ -110,6 +112,7 @@ test("lint:html runs the HTML Validate wrapper, which apply writes and records a
 
 test("doctor reports a missing HTML Validate wrapper", async () => {
   await inProject(async () => {
+    await startManaged();
     await applyRecipeObject(recipeFor(), applyOptions);
     await rm("scripts/lint-html.mjs");
 
@@ -170,6 +173,7 @@ test("quality keeps lint:html when the html-validate quality option is true or a
 
 test("a second apply and dry run keep both settings and report nothing to change", async () => {
   await inProject(async () => {
+    await startManaged();
     await applyRecipeObject(recipeFor({ quality: false }), applyOptions);
     const firstScripts = await packageScripts();
 
@@ -235,7 +239,7 @@ async function writeStateAs410Left(extraFiles = []) {
 
 /** @param {string} script @param {string} value @param {string} calaveraValue */
 const keptLine = (script, value, calaveraValue) =>
-  `Inspection warning: package.json script ${script} is ${JSON.stringify(value)}, not Calavera's ${JSON.stringify(calaveraValue)}, so Calavera keeps it as your own script. To replace it with Calavera's value, run: npm create project-calavera apply -- --reown-package-script ${script}`;
+  `Inspection warning: package.json script ${script} is ${JSON.stringify(value)}, not Calavera's ${JSON.stringify(calaveraValue)}, so Calavera keeps it as your own script. To replace it with Calavera's value, run: \`npm create project-calavera apply -- --dry-run --force\`. It lists everything \`--force\` would replace, not only this script.`;
 
 // ADR-0025, Decision 11: the project gains the state file 4.1.0 wrote. lint:html passes the proof
 // of Decision 3, so it changes; the lint:styles scripts hold values a recipe flag gates, which no
@@ -325,6 +329,7 @@ test('with only lint:html left out, a first apply keeps the project\'s own quali
 
   await inProject(
     async () => {
+      await startManaged();
       await writeFile("calavera.config.json", `${JSON.stringify(htmlOnlyRecipe, null, 2)}\n`);
       const dryRunLines = await runCli(["apply", "--dry-run"]);
 
@@ -364,6 +369,7 @@ test("with only lint:html left out, apply removes a quality the state records it
   const recordedQuality = "npm run lint:html && npm run knip";
 
   await inProject(async () => {
+    await startManaged();
     // The first recipe runs two scripts, so apply writes quality and records it.
     await applyRecipeObject(buildRecipe("minimal", ["html-validate", "knip"], "npm"), applyOptions);
     assert.equal((await packageScripts()).quality, recordedQuality);
@@ -407,6 +413,7 @@ test("with only lint:html left out, apply removes a quality the state records it
 test("with only lint:html left out, apply keeps a quality an earlier release wrote and names the match", async () => {
   await inProject(
     async () => {
+      await startManaged();
       await applyRecipeObject(htmlOnlyRecipe, applyOptions);
       // A state file from a release before #230 has no qualityScript record, and none of
       // packageScripts, which replaced it (ADR-0025).

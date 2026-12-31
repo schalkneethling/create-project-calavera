@@ -6,7 +6,7 @@
 // which must pass the #918 rehearsal's listing check, as `clean`'s does (#331).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
+import fsPromises, {
   chmod,
   lstat,
   mkdir,
@@ -15,8 +15,9 @@ import {
   realpath,
   writeFile,
 } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -31,7 +32,8 @@ import {
   parseArgs,
 } from "../src/index.js";
 import { formatErrorChain } from "../src/utils/error-chain.js";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { onlyFolder } from "./eject-one-folder.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 
 const cliPath = fileURLToPath(new URL("../bin/create-project-calavera.js", import.meta.url));
 
@@ -128,6 +130,7 @@ const INIT_FOOTPRINT = [
   ".agents/skills/calavera",
   ".coderabbit.yaml",
   "AGENTS.md",
+  "CALAVERA.md",
   "calavera.config.json",
 ];
 
@@ -137,14 +140,14 @@ test("eject is a command, listed in the help text", () => {
   assert.match(formatHelp(), /^ {2}eject {2,}\S/m);
 });
 
-test("eject --dry-run lists every footprint item, marks what --yes leaves, and changes nothing", async () => {
+test("eject --dry-run lists every footprint item, marks each one, and changes nothing", async () => {
   await inProject(async () => {
     await initProject();
     const before = await snapshotDirectory();
     const result = await eject(["--dry-run"]);
     assert.deepEqual(await snapshotDirectory(), before);
     assert.equal(result.status, "dry-run");
-    const paths = result.items.map(({ path }) => path);
+    const paths = onlyFolder(result).items.map(({ path }) => path);
     for (const path of [
       ".calavera/state.json",
       ".agents/skills/calavera",
@@ -155,13 +158,11 @@ test("eject --dry-run lists every footprint item, marks what --yes leaves, and c
     ]) {
       assert.ok(paths.includes(path), `the dry run names ${path}: ${paths.join(", ")}`);
     }
-    assert.ok(result.items.every(({ outcome }) => outcome === "planned"));
-    const recipe = result.items.find(({ kind }) => kind === "recipe");
-    assert.equal(recipe?.matchesRecords, false);
+    assert.ok(onlyFolder(result).items.every(({ outcome }) => outcome === "planned"));
 
     const output = human(result);
     assert.match(output, /^Would remove:$/m);
-    assert.match(output, /calavera\.config\.json \(edits cannot be detected; --yes leaves it\)/);
+    assert.match(output, /calavera\.config\.json \(edits cannot be detected\)/);
     assert.match(output, /\.calavera\/state\.json \(Calavera's own record\)/);
     assert.match(output, /AGENTS\.md \(unedited\)/);
     // An edit shows the exact text it removes and the text the file holds afterward.
@@ -212,19 +213,22 @@ test("an interactive run marks each item, shows notes and reports, and removes e
     await writeFile(".agents/skills/calavera/SKILL.md", "# Edited\n");
     const mcp = JSON.parse(await readFile(".mcp.json", "utf8"));
     await writeFile(".mcp.json", `${JSON.stringify({ ...mcp, other: { a: 1 } })}\n`);
-    await writeFile("AGENTS.calavera.md", `${await readFile("AGENTS.md", "utf8")}\nMy own line.\n`);
+    await writeFile(
+      "AGENTS.calavera.md",
+      `${await readFile("CALAVERA.md", "utf8")}\nMy own line.\n`,
+    );
 
     const { result, shown, asked } = await ejectInteractively([], true);
     assert.equal(asked.length, 1);
-    assert.match(shown, /\.agents\/skills\/calavera \(edited; --yes leaves it\)/);
+    assert.match(shown, /\.agents\/skills\/calavera \(edited\)/);
     assert.match(shown, /calavera\.config\.json \(edits cannot be detected/);
-    assert.match(shown, /AGENTS\.calavera\.md \(edited; --yes leaves it\)/);
+    assert.match(shown, /AGENTS\.calavera\.md \(edited\)/);
     // Layer 3's note about the formatter changing the rest of the file.
     assert.match(shown, /layout/);
     assert.equal(result.status, "ejected");
     assert.ok(
-      result.items.every(({ outcome }) => outcome === "removed"),
-      JSON.stringify(result.items),
+      onlyFolder(result).items.every(({ outcome }) => outcome === "removed"),
+      JSON.stringify(onlyFolder(result).items),
     );
     for (const path of [...INIT_FOOTPRINT, "AGENTS.calavera.md"]) {
       assert.equal(await exists(path), false, `${path} is gone`);
@@ -240,18 +244,11 @@ test("an interactive run marks each item, shows notes and reports, and removes e
 
 test("an interactive run that keeps and reports guidance shows each report", async () => {
   await inProject(async () => {
-    await writeFile("AGENTS.md", "# Mine\n");
-    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm", agentsMd: "append" });
-    const text = await readFile("AGENTS.md", "utf8");
-    await writeFile(
-      "AGENTS.md",
-      text.replace(
-        "<!-- calavera-agent-bootstrap:end -->",
-        "Edited.\n<!-- calavera-agent-bootstrap:end -->",
-      ),
-    );
+    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm" });
+    // Guidance the person merged by hand has only the marker, so eject cannot tell where it ends.
+    await writeFile("AGENTS.md", "# Mine\n\n<!-- calavera-agent-bootstrap -->\nEdited.\n");
     const { result, shown } = await ejectInteractively([], true);
-    assert.equal(result.reported.length, 1);
+    assert.equal(onlyFolder(result).reported.length, 1);
     assert.match(shown, /^Left for you:$/m);
     assert.match(shown, /AGENTS\.md/);
     assert.ok((await readFile("AGENTS.md", "utf8")).includes("Edited."));
@@ -268,32 +265,55 @@ test("declining the approval changes nothing", async () => {
   });
 });
 
-test("--yes removes only items that match Calavera's records, lists what it left, and a second run says only approvals remain", async () => {
+test("--yes removes everything the dry run lists, edited items included, and a second run has nothing to do", async () => {
   await inProject(async () => {
     await initProject();
+    await writeFile(".agents/skills/calavera/SKILL.md", "# Edited\n");
+    const listed = onlyFolder(await eject(["--dry-run"])).items;
+    assert.equal(listed.find(({ kind }) => kind === "base-skill")?.edits, "edited");
     const result = await eject(["--yes"]);
     assert.equal(result.status, "ejected");
-    const left = result.items.filter(({ outcome }) => outcome === "left").map(({ path }) => path);
-    assert.deepEqual(left, ["calavera.config.json"]);
-    for (const path of [".calavera", ".agents/skills/calavera", ".coderabbit.yaml", "AGENTS.md"]) {
+    assert.deepEqual(
+      onlyFolder(result).items.map(({ path, outcome }) => `${path} ${outcome}`),
+      listed.map(({ path }) => `${path} removed`),
+    );
+    for (const path of INIT_FOOTPRINT) {
       assert.equal(await exists(path), false, `${path} is gone`);
     }
-    assert.equal(await exists("calavera.config.json"), true);
     const output = human(result);
-    assert.match(output, /^Left for an interactive run:$/m);
     assert.deepEqual(listingViolations(output, namedItems(result)), []);
 
+    const before = await snapshotDirectory(".");
     const second = await eject(["--yes"]);
-    assert.equal(second.status, "ejected");
-    assert.deepEqual(
-      second.items.map(({ outcome }) => outcome),
-      ["left"],
-    );
-    assert.equal(
-      second.message,
-      "Removed 0 items; --yes left 1 item for an interactive approval. Run eject in a terminal to review and approve what is left.",
-    );
+    assert.equal(second.status, "nothing-to-do");
+    assert.deepEqual(second.folders, []);
+    assert.deepEqual(await snapshotDirectory("."), before);
   });
+});
+
+test("eject --yes and an approved interactive run leave the same project", async () => {
+  /** @param {() => Promise<unknown>} run */
+  const projectAfter = async (run) => {
+    /** @type {Record<string, string>} */
+    let after = {};
+    await inProject(async () => {
+      await initProject();
+      await writeFile(".agents/skills/calavera/SKILL.md", "# Edited\n");
+      await writeFile("CALAVERA.md", `${await readFile("CALAVERA.md", "utf8")}- Mine.\n`);
+      await write(".calavera/tmp/notes.md", "mine\n");
+      await write(".calavera/packages/skill-project-goal/0.1.0/notes.md", "mine\n");
+      await write(".gitignore", "a\n# calavera:x:start\nb\n# calavera:x:end\n");
+      await run();
+      after = await snapshotDirectory(".");
+    });
+    return after;
+  };
+  const approved = await projectAfter(() => ejectInteractively([], true));
+  assert.deepEqual(await projectAfter(() => eject(["--yes"])), approved);
+  assert.deepEqual(
+    Object.keys(approved).filter((path) => /calavera/i.test(path)),
+    [],
+  );
 });
 
 test("a second run after an approved eject reports nothing to do", async () => {
@@ -303,7 +323,7 @@ test("a second run after an approved eject reports nothing to do", async () => {
     const before = await snapshotDirectory();
     const result = await eject(["--dry-run"]);
     assert.equal(result.status, "nothing-to-do");
-    assert.deepEqual(result.items, []);
+    assert.deepEqual(onlyFolder(result).items, []);
     const { result: interactive, asked } = await ejectInteractively([], true);
     assert.equal(interactive.status, "nothing-to-do");
     assert.deepEqual(asked, []);
@@ -336,11 +356,11 @@ test("--json without --yes refuses with a structured result, and --json --yes ej
     assert.equal(parsed.command, "eject");
     assert.equal(parsed.status, "refused");
     assert.ok(
-      parsed.items.some(
+      parsed.folders[0].items.some(
         (/** @type {{ path: string }} */ { path }) => path === ".calavera/state.json",
       ),
     );
-    assert.equal(parsed.items[0].seen, undefined, "the check values stay internal");
+    assert.equal(parsed.folders[0].items[0].seen, undefined, "the check values stay internal");
     assert.deepEqual(await snapshotDirectory(), before);
 
     const done = runWithoutTerminal(root, ["eject", "--json", "--yes"]);
@@ -377,14 +397,14 @@ test("package.json is reported, never written: scripts that run Calavera and the
     const manifest = await readFile("package.json", "utf8");
     const result = await eject(["--yes"]);
     assert.equal(await readFile("package.json", "utf8"), manifest);
-    assert.deepEqual(result.packageJson.scripts, [
+    assert.deepEqual(onlyFolder(result).packageJson.scripts, [
       { name: "calavera", value: "create-project-calavera apply" },
       {
         name: "mcp",
         value: "pnpm dlx --package create-project-calavera@6.2.1 create-project-calavera-mcp",
       },
     ]);
-    assert.deepEqual(result.packageJson.devDependency, {
+    assert.deepEqual(onlyFolder(result).packageJson.devDependency, {
       name: "create-project-calavera",
       removeCommand: "pnpm remove create-project-calavera",
     });
@@ -399,7 +419,7 @@ test("a project without a Calavera dependency or script gets no package.json rep
   await inProject(async () => {
     await initProject();
     const result = await eject(["--dry-run"]);
-    assert.deepEqual(result.packageJson, { scripts: [] });
+    assert.deepEqual(onlyFolder(result).packageJson, { scripts: [] });
     assert.doesNotMatch(human(result), /package\.json/);
   });
 });
@@ -488,7 +508,7 @@ test("run in a workspace package, eject removes only its own footprint and names
   });
 });
 
-test("run at a workspace root, eject names a footprint in a workspace package", async () => {
+test("run at a workspace root, eject lists the footprint of a workspace package too", async () => {
   await inProject(
     async () => {
       await initProject();
@@ -496,9 +516,16 @@ test("run at a workspace root, eject names a footprint in a workspace package", 
       await write("packages/app/calavera.config.json", "{}\n");
       await write("packages/lib/package.json", '{ "name": "lib" }\n');
       const result = await eject(["--dry-run"]);
-      assert.deepEqual(result.elsewhere, [
-        { directory: "packages/app", paths: ["calavera.config.json"] },
-      ]);
+      assert.deepEqual(result.elsewhere, []);
+      assert.deepEqual(
+        result.folders.map(({ directory }) => directory),
+        ["packages/app", "."],
+      );
+      assert.deepEqual(
+        result.folders[0]?.items.map(({ path }) => path),
+        ["calavera.config.json"],
+      );
+      assert.match(human(result), /^Would remove in packages\/app:\n {2}calavera\.config\.json/m);
     },
     { workspaces: ["packages/*"] },
   );
@@ -523,6 +550,7 @@ test("footprintIn names every kind of footprint item in another directory", asyn
       ".agents/skills/calavera",
       ".coderabbit.yaml",
       "AGENTS.md",
+      "CALAVERA.md",
       "AGENTS.calavera.md",
       ".agents/calavera/mcp.md",
       ".mcp.json",
@@ -551,7 +579,7 @@ test("a removal that fails is reported with its cause and remedy, and the rest s
     try {
       const result = await eject(["--yes"]);
       assert.equal(result.status, "failed");
-      const failed = result.items.filter(({ outcome }) => outcome === "failed");
+      const failed = onlyFolder(result).items.filter(({ outcome }) => outcome === "failed");
       assert.deepEqual(
         failed.map(({ path }) => path),
         [".agents/calavera/mcp.md"],
@@ -574,7 +602,6 @@ const STATE_ITEM = {
   path: ".calavera/state.json",
   action: "delete",
   edits: "not-checked",
-  matchesRecords: true,
   outcome: "planned",
 };
 
@@ -585,69 +612,81 @@ test("the summary prints each group, label, and detail exactly", () => {
     dryRun: true,
     status: "dry-run",
     message: "Headline.",
-    items: [
-      STATE_ITEM,
-      { ...STATE_ITEM, kind: "lock", path: ".calavera/artifacts.lock.json" },
-      { ...STATE_ITEM, kind: "cache", path: ".calavera/cache" },
+    folders: [
       {
-        kind: "mcp-entry",
-        path: ".mcp.json",
-        action: "edit",
-        edits: "unedited",
-        matchesRecords: false,
-        note: "The formatter also changes the layout of .mcp.json.",
-        removedLines: ['"calavera": {}'],
-        around: { line: 2, before: '"mcpServers": {', after: '"other": {' },
-        outcome: "planned",
-      },
-      {
-        kind: "recipe",
-        path: "calavera.config.json",
-        action: "delete",
-        edits: "cannot-detect",
-        matchesRecords: false,
-        reason: "The recipe at calavera.config.json; edits cannot be detected.",
-        outcome: "removed",
-      },
-      {
-        kind: "guidance-file",
-        path: "AGENTS.md",
-        action: "delete",
-        edits: "edited",
-        matchesRecords: false,
-        removedLines: ["removed"],
-        contents: "no final line break",
-        outcome: "left",
-      },
-      {
-        ...STATE_ITEM,
-        path: ".calavera/x",
-        outcome: "failed",
-        error: "EACCES on .calavera/x",
-        removedLines: ["not shown"],
-      },
-      {
-        ...STATE_ITEM,
-        path: ".calavera/y",
-        outcome: "skipped",
-        error: "Kept for .calavera/x.",
-        contents: "not shown",
+        directory: ".",
+        items: [
+          STATE_ITEM,
+          { ...STATE_ITEM, kind: "lock", path: ".calavera/artifacts.lock.json" },
+          { ...STATE_ITEM, kind: "cache", path: ".calavera/cache" },
+          {
+            kind: "mcp-entry",
+            path: ".mcp.json",
+            action: "edit",
+            edits: "unedited",
+            note: "The formatter also changes the layout of .mcp.json.",
+            removedLines: ['"calavera": {}'],
+            around: { line: 2, before: '"mcpServers": {', after: '"other": {' },
+            outcome: "planned",
+          },
+          {
+            kind: "recipe",
+            path: "calavera.config.json",
+            action: "delete",
+            edits: "cannot-detect",
+            reason: "The recipe at calavera.config.json; edits cannot be detected.",
+            outcome: "removed",
+          },
+          {
+            kind: "guidance-section",
+            path: "AGENTS.md",
+            action: "edit",
+            edits: "edited",
+            removedLines: ["removed"],
+            contents: "no final line break",
+            outcome: "planned",
+          },
+          {
+            ...STATE_ITEM,
+            path: ".calavera/x",
+            outcome: "failed",
+            error: "EACCES on .calavera/x",
+            removedLines: ["not shown"],
+          },
+          {
+            ...STATE_ITEM,
+            path: ".calavera/y",
+            outcome: "skipped",
+            error: "Kept for .calavera/x.",
+            contents: "not shown",
+          },
+        ],
+        reported: [
+          {
+            path: "AGENTS.md",
+            reason: "AGENTS.md holds guidance marked by hand. Remove AGENTS.md's marker.",
+          },
+          { path: "AGENTS.calavera.md", reason: "First reason about AGENTS.calavera.md." },
+          { path: "AGENTS.calavera.md", reason: "Second reason." },
+        ],
+        kept: [".calavera/notes.txt"],
+        packageJson: {
+          scripts: [{ name: "go", value: "create-project-calavera apply" }],
+          devDependency: { name: "create-project-calavera", removeCommand: "npm uninstall x" },
+        },
       },
     ],
-    reported: [
+    elsewhere: [
       {
-        path: "AGENTS.md",
-        reason: "AGENTS.md holds guidance marked by hand. Remove AGENTS.md's marker.",
+        directory: "../..",
+        reason: "it is another project",
+        paths: ["AGENTS.md", ".calavera/state.json"],
       },
-      { path: "AGENTS.calavera.md", reason: "First reason about AGENTS.calavera.md." },
-      { path: "AGENTS.calavera.md", reason: "Second reason." },
     ],
-    kept: [".calavera/notes.txt"],
-    packageJson: {
-      scripts: [{ name: "go", value: "create-project-calavera apply" }],
-      devDependency: { name: "create-project-calavera", removeCommand: "npm uninstall x" },
-    },
-    elsewhere: [{ directory: "../..", paths: ["AGENTS.md", ".calavera/state.json"] }],
+    keptFolders: [
+      { directory: "packages/b", reason: "it cannot be read: EACCES" },
+      { directory: ".", reason: "it cannot be read: EPERM" },
+    ],
   };
   assert.deepEqual(human(result).split("\n"), [
     "Headline.",
@@ -655,8 +694,8 @@ test("the summary prints each group, label, and detail exactly", () => {
     "Would remove:",
     "  .calavera/state.json (Calavera's own record)",
     "  .calavera/artifacts.lock.json (Calavera's own record)",
-    "  .calavera/cache (Calavera's own files)",
-    "  .mcp.json (unedited; --yes leaves it)",
+    "  .calavera/cache (Calavera's own files; edits cannot be detected)",
+    "  .mcp.json (unedited)",
     "    eject removes only Calavera's text from this file and keeps the file.",
     "    The formatter also changes the layout of this item.",
     "    Removes, from line 2:",
@@ -664,18 +703,17 @@ test("the summary prints each group, label, and detail exactly", () => {
     "    Around it, with values hidden:",
     '      Before: "\\"mcpServers\\": {"',
     '      After: "\\"other\\": {"',
-    "",
-    "Removed:",
-    "  calavera.config.json (edits cannot be detected)",
-    "    The recipe at this item; edits cannot be detected.",
-    "",
-    "Left for an interactive run:",
     "  AGENTS.md (edited)",
+    "    eject removes only Calavera's text from this file and keeps the file.",
     "    This item holds guidance marked by hand. Remove this item's marker.",
     "    Removes:",
     '      "removed"',
     "    Afterward:",
     '      "no final line break"',
+    "",
+    "Removed:",
+    "  calavera.config.json (edits cannot be detected)",
+    "    The recipe at this item; edits cannot be detected.",
     "",
     "Failed:",
     "  .calavera/x: EACCES on this item",
@@ -698,77 +736,39 @@ test("the summary prints each group, label, and detail exactly", () => {
     "    npm uninstall x",
     "",
     "Elsewhere in the workspace:",
-    "  ../.. also holds Calavera's footprint: ../../AGENTS.md, ../../.calavera/state.json. Run eject there too if you want Calavera gone from it.",
+    "  ../.. also holds Calavera's footprint: ../../AGENTS.md, ../../.calavera/state.json. eject leaves it, because it is another project. Run eject there too if you want Calavera gone from it.",
+    "",
+    "Kept, because eject cannot read it:",
+    "  packages/b: Calavera's files can still be in it or below it, because it cannot be read: EACCES. Fix that, then run eject again.",
+    "  The workspace root: Calavera's files can still be in it or below it, because it cannot be read: EPERM. Fix that, then run eject again.",
   ]);
 });
 
-test("the headline counts what a run removes and what --yes leaves", async () => {
+test("the headline counts what a run removes", async () => {
   await inProject(async () => {
     await initProject();
     const dryRun = await eject(["--dry-run"]);
-    const count = dryRun.items.length;
+    const count = onlyFolder(dryRun).items.length;
     assert.equal(
       dryRun.message,
-      `Dry run complete. Nothing was changed. eject would remove ${count} items and then add the block that marks the project as ejected; --yes would leave 1 item for an interactive approval.`,
+      `Dry run complete. Nothing was changed. eject would remove ${count} items.`,
     );
     const { asked, result: cancelled } = await ejectInteractively([], false);
     assert.deepEqual(asked, [
-      `Remove the ${count} items listed above, including any marked edited, and add the block that marks the project as ejected?`,
+      `Remove the ${count} items listed above, including any marked edited?`,
     ]);
     assert.equal(cancelled.message, "eject cancelled. Nothing was changed.");
-
-    // An edited skill is left for an approval, and the state is kept because it records the skill.
-    // The dry run says so before --yes runs (Decision 5).
-    await writeFile(".agents/skills/calavera/SKILL.md", "# Edited\n");
-    const edited = await eject(["--dry-run"]);
-    assert.equal(
-      edited.message,
-      `Dry run complete. Nothing was changed. eject would remove ${count} items and then add the block that marks the project as ejected; --yes would leave 2 items for an interactive approval, and would keep 1 record that the items it leaves need.`,
-    );
-    assert.match(
-      human(edited),
-      /^ {2}\.calavera\/state\.json \(Calavera's own record; --yes keeps it while an item it leaves needs it\)$/m,
-    );
     const yes = await eject(["--yes"]);
-    assert.equal(
-      yes.message,
-      `Removed ${count - 3} items; --yes left 2 items for an interactive approval, and kept 1 record that the items it left need. Run eject in a terminal to review and approve what is left.`,
-    );
-    assert.match(
-      human(yes),
-      /^Left for an interactive run:\n(?:.*\n)*? {2}\.calavera\/state\.json \(Calavera's own record; --yes keeps it while an item it leaves needs it\)$/m,
-    );
-    const state = yes.items.find(({ kind }) => kind === "state");
-    assert.equal(state?.outcome, "left");
-    assert.equal(state?.keptRecord, true);
-    for (const item of yes.items) assert.equal("error" in item, false);
+    assert.equal(yes.message, `Removed ${count} items.`);
+    for (const item of onlyFolder(yes).items) assert.equal("error" in item, false);
   });
 });
 
-test("a dry run with nothing --yes would leave says only what it would remove", async () => {
+test("one item is worded in the singular", async () => {
   await inProject(async () => {
-    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm" });
-    const result = await eject(["--dry-run"]);
-    assert.equal(
-      result.message,
-      `Dry run complete. Nothing was changed. eject would remove ${result.items.length} items and then add the block that marks the project as ejected.`,
-    );
-    const yes = await eject(["--yes"]);
-    assert.equal(
-      yes.message,
-      `Removed ${yes.items.length} items and added the block that marks the project as ejected.`,
-    );
-  });
-});
-
-test("one item left by --yes is worded in the singular", async () => {
-  await inProject(async () => {
-    await initProject();
-    const result = await eject(["--yes"]);
-    assert.match(
-      result.message,
-      /; --yes left 1 item for an interactive approval\. Run eject in a terminal to review and approve what is left\.$/,
-    );
+    await writeFile("calavera.config.json", "{}\n");
+    assert.match((await eject(["--dry-run"])).message, /eject would remove 1 item\.$/);
+    assert.equal((await eject(["--yes"])).message, "Removed 1 item.");
   });
 });
 
@@ -782,7 +782,7 @@ test("a refused run names each reason it cannot ask, and a pending transaction i
       : "--json is set and stdin is not a terminal";
     assert.equal(
       refused.message,
-      `eject cannot ask for confirmation because ${reasons}, so it changed nothing. Run eject in a terminal to review and approve the list, or pass --yes to remove only the items that match Calavera's records exactly.`,
+      `eject cannot ask for confirmation because ${reasons}, so it changed nothing. Run eject in a terminal to review and approve the list, or pass --yes to remove everything on the list, including files you edited.`,
     );
 
     await write(
@@ -792,9 +792,7 @@ test("a refused run names each reason it cannot ask, and a pending transaction i
     const before = await snapshotDirectory();
     const pending = await ejectProject(parseArgs(["eject", "--json"]), { interactive: false });
     assert.equal(pending.status, "refused");
-    assert.deepEqual(pending.items, []);
-    assert.deepEqual(pending.reported, []);
-    assert.deepEqual(pending.kept, []);
+    assert.deepEqual(pending.folders, []);
     assert.equal(
       pending.message,
       `${refused.message} .calavera/artifact-transaction.json also records a pending artifact transaction, which eject recovers before it lists anything; a run in a terminal or with --yes recovers it first.`,
@@ -832,15 +830,19 @@ test("a failed removal skips the items that depend on it and counts both", async
     await chmod(".calavera", 0o555);
     try {
       const { result } = await ejectInteractively([], true);
-      const outcomes = Object.fromEntries(result.items.map(({ kind, outcome }) => [kind, outcome]));
+      const outcomes = Object.fromEntries(
+        onlyFolder(result).items.map(({ kind, outcome }) => [kind, outcome]),
+      );
       assert.equal(outcomes.cache, "failed");
-      assert.equal(outcomes["artifact-cache-block"], "skipped");
+      assert.equal(outcomes.gitignore, "skipped");
       assert.equal(outcomes.state, "skipped");
-      const removed = result.items.filter(({ outcome }) => outcome === "removed").length;
+      const removed = onlyFolder(result).items.filter(
+        ({ outcome }) => outcome === "removed",
+      ).length;
       assert.equal(result.status, "failed");
       assert.equal(
         result.message,
-        `Removed ${removed} items. 3 items could not be removed, and eject could not add the ejected block; each one says why below. Fix the cause, then run eject again.`,
+        `Removed ${removed} items. 3 items could not be removed; each one says why below. Fix the cause, then run eject again.`,
       );
     } finally {
       await chmod(".calavera", 0o755);
@@ -858,8 +860,8 @@ test("workspace patterns follow the package managers: pnpm, exclusions, and path
     await writeFile("calavera.config.json", "{}\n");
     const result = await eject(["--dry-run"]);
     assert.deepEqual(
-      result.elsewhere.map(({ directory }) => directory),
-      ["packages/a", "packages/b"],
+      result.folders.map(({ directory }) => directory),
+      ["packages/a", "packages/b", "."],
     );
   });
 });
@@ -878,7 +880,7 @@ test("a script value that is not a string is not reported", async () => {
     async () => {
       await initProject();
       const result = await eject(["--dry-run"]);
-      assert.deepEqual(result.packageJson, { scripts: [] });
+      assert.deepEqual(onlyFolder(result).packageJson, { scripts: [] });
     },
     { scripts: { odd: ["create-project-calavera"] } },
   );
@@ -907,7 +909,7 @@ test("a project that names no package manager gets npm's remove command", async 
       await initProject();
       const result = await eject(["--dry-run"]);
       assert.equal(
-        result.packageJson.devDependency?.removeCommand,
+        onlyFolder(result).packageJson.devDependency?.removeCommand,
         "npm uninstall create-project-calavera",
       );
     },
@@ -948,19 +950,31 @@ test("a workspace that lists its own root among its packages names no other loca
   });
 });
 
-test("a package.json that cannot be read stops nothing and says why it is not reported", async () => {
-  /** @type {[string, RegExp][]} */
+test("a package.json that cannot be parsed stops eject, because it can list other folders", async () => {
+  await inProject(async () => {
+    await initProject();
+    await writeFile("package.json", "{bad");
+    const before = await snapshotDirectory(".");
+    await assert.rejects(eject(["--yes"]), /package\.json/);
+    assert.deepEqual(await snapshotDirectory("."), before);
+  });
+});
+
+test("a package.json that eject does not need stops nothing, and the report says why it is missing", async () => {
+  /** @type {[string, RegExp, string?][]} */
   const cases = [
-    ["{bad", /^package\.json could not be read \(/],
     ["null", /^package\.json does not hold a JSON object,/],
+    // pnpm-workspace.yaml already says which folders belong to the project.
+    ["{bad", /^package\.json could not be read \(/, 'packages:\n  - "."\n'],
   ];
-  for (const [text, problem] of cases) {
+  for (const [text, problem, workspace] of cases) {
     await inProject(async () => {
       await initProject();
       await writeFile("package.json", text);
+      if (workspace !== undefined) await writeFile("pnpm-workspace.yaml", workspace);
       const result = await eject(["--yes"]);
       assert.equal(result.status, "ejected");
-      assert.match(result.packageJson.problem ?? "", problem);
+      assert.match(onlyFolder(result).packageJson.problem ?? "", problem);
       assert.match(human(result), /eject never changes package\.json/);
       assert.equal(await readFile("package.json", "utf8"), text);
     });
@@ -970,7 +984,7 @@ test("a package.json that cannot be read stops nothing and says why it is not re
 test("--help says what --yes means for eject", () => {
   assert.match(
     formatHelp(),
-    /--yes {16}Use defaults and skip prompts; with eject, remove only the\n {23}items that match Calavera's records exactly/,
+    /--yes {16}Use defaults and skip prompts; eject --yes removes\n {23}everything eject --dry-run lists, edited files\n {23}included, in every folder of the workspace/,
   );
 });
 
@@ -989,9 +1003,10 @@ test("after an approved run, the summary lists each removed item without its tex
   });
 });
 
-test("after --init and apply, an approved eject leaves no footprint and changes nothing but the ejected block", async () => {
+test("after --init and apply, an approved eject leaves no footprint and changes nothing outside it", async () => {
   await inProject(
     async (root) => {
+      await startManaged();
       for (const args of [
         ["--init", "--yes", "--mcp-harness", "claude-code"],
         ["init", "--yes"],
@@ -1005,7 +1020,7 @@ test("after --init and apply, an approved eject leaves no footprint and changes 
       // Every file outside the footprint, managed files and package.json included, which the
       // generated scripts and vp check read.
       const footprint =
-        /^\.\/(?:\.calavera|\.agents\/skills\/calavera|AGENTS\.md|\.coderabbit\.yaml|calavera\.config\.json|\.mcp\.json)/;
+        /^\.\/(?:\.calavera|\.agents\/skills\/calavera|AGENTS\.md|CALAVERA\.md|\.coderabbit\.yaml|calavera\.config\.json|\.mcp\.json)/;
       const outside = async () =>
         Object.fromEntries(
           Object.entries(await snapshotDirectory(".")).filter(
@@ -1014,40 +1029,16 @@ test("after --init and apply, an approved eject leaves no footprint and changes 
         );
       const before = await outside();
       assert.ok(Object.keys(before).includes(".editorconfig"));
-      // This recipe adds no .gitignore lines, so eject creates the file for its block.
-      assert.equal(await exists(".gitignore"), false);
 
       const { result } = await ejectInteractively([], true);
       assert.equal(result.status, "ejected");
-      // ADR-0017, Amendment 5: the one change outside the footprint is the ejected block, in the
-      // .gitignore eject creates for it.
-      const { ".gitignore": _gitignore, ...rest } = await outside();
-      const { ".gitignore": _before, ...restBefore } = before;
-      assert.deepEqual(rest, restBefore);
-      assert.equal(
-        await readFile(".gitignore", "utf8"),
-        `# calavera:ejected:start\n# create-project-calavera eject removed Calavera's records from this project.\n# calavera:ejected:end\n`,
-      );
+      assert.deepEqual(await outside(), before);
       for (const path of INIT_FOOTPRINT) assert.equal(await exists(path), false, `${path} is gone`);
       assert.deepEqual(JSON.parse(await readFile(".mcp.json", "utf8")), {});
       assert.equal((await eject(["--dry-run"])).status, "nothing-to-do");
     },
     { name: "plain", packageManager: "npm@11.0.0" },
   );
-});
-
-test("--yes keeps the state and the lock together while it leaves the skill and a package folder", async () => {
-  await inProject(async () => {
-    await initProject();
-    await writeFile(".agents/skills/calavera/SKILL.md", "# Edited\n");
-    await write(".calavera/artifacts.lock.json", '{ "schemaVersion": 1, "artifacts": [] }\n');
-    await write(".calavera/packages/skill-project-goal/0.1.0/package.json", "{}\n");
-    const result = await eject(["--dry-run"]);
-    assert.match(
-      result.message,
-      /--yes would leave 3 items for an interactive approval, and would keep 2 records that the items it leaves need\.$/,
-    );
-  });
 });
 
 test("a run whose only footprint was a pending transaction says that it recovered it", async () => {
@@ -1060,8 +1051,10 @@ test("a run whose only footprint was a pending transaction says that it recovere
     const result = await eject(["--yes"]);
     assert.equal(
       result.message,
-      "eject first rolled back an interrupted artifact transaction, which changed no project file. eject found no Calavera footprint to remove here.",
+      // The rollback leaves an empty .calavera/, which goes too (ADR-0033, Decision 5).
+      "eject first rolled back an interrupted artifact transaction, which changed no project file. Removed 1 item.",
     );
+    assert.equal(await exists(".calavera"), false);
   });
 });
 
@@ -1093,13 +1086,8 @@ test("a recipe path that names package.json stops eject before a refusal or a re
   });
 });
 
-test("an approved run marks no removed item as a kept record, and --yes says that it recovered a transaction", async () => {
+test("--yes says that it recovered a transaction", async () => {
   await inProject(async (root) => {
-    await initProject();
-    await writeFile(".agents/skills/calavera/SKILL.md", "# Edited\n");
-    const { result } = await ejectInteractively([], true);
-    for (const item of result.items) assert.equal("keptRecord" in item, false, item.path);
-
     await initProject();
     await write(
       ".calavera/artifact-transaction.json",
@@ -1108,12 +1096,12 @@ test("an approved run marks no removed item as a kept record, and --yes says tha
     const yes = await eject(["--yes"]);
     assert.match(
       yes.message,
-      /^eject first rolled back an interrupted artifact transaction, which changed no project file\. Removed \d+ items; --yes left 1 item/,
+      /^eject first rolled back an interrupted artifact transaction, which changed no project file\. Removed \d+ items\.$/,
     );
   });
 });
 
-test("a failed run also says what --yes left", async (t) => {
+test("a failed run counts what it could not remove", async (t) => {
   if (process.getuid?.() === 0) {
     t.skip("root ignores folder permissions");
     return;
@@ -1126,23 +1114,11 @@ test("a failed run also says what --yes left", async (t) => {
       assert.equal(result.status, "failed");
       assert.match(
         result.message,
-        /^Removed \d+ items; --yes left 1 item for an interactive approval\. 2 items could not be removed; each one says why below\. Fix the cause, then run eject again\. Run eject in a terminal to review and approve what is left\.$/,
+        /^Removed \d+ items\. 2 items could not be removed; each one says why below\. Fix the cause, then run eject again\.$/,
       );
     } finally {
       await chmod(".agents/skills", 0o755);
     }
-  });
-});
-
-test("one item left with one kept record is worded in the singular", async () => {
-  await inProject(async () => {
-    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm" });
-    await writeFile(".agents/skills/calavera/SKILL.md", "# Edited\n");
-    const result = await eject(["--dry-run"]);
-    assert.match(
-      result.message,
-      /; --yes would leave 1 item for an interactive approval, and would keep 1 record that the item it leaves needs\.$/,
-    );
   });
 });
 
@@ -1164,7 +1140,7 @@ test("an MCP harness edit shows only the lines around Calavera's text, with valu
       await eject(["--dry-run"]),
       (await ejectInteractively([], false)).result,
     ]) {
-      const items = result.items.filter(({ kind }) => kind === "mcp-entry");
+      const items = onlyFolder(result).items.filter(({ kind }) => kind === "mcp-entry");
       assert.deepEqual(
         items.map(({ path }) => path),
         [".mcp.json", ".codex/config.toml"],
@@ -1195,7 +1171,7 @@ test("an MCP harness edit shows only the lines around Calavera's text, with valu
 test("an AGENTS.md with a section to remove and a bare marker prints once, with the report under it", async () => {
   await inProject(async () => {
     await writeFile("AGENTS.md", "# Mine\n");
-    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm", agentsMd: "append" });
+    await agentBootstrap({ mcpHarness: "skip", packageManager: "npm" });
     // A hand merge above the section, which the bootstrap would not append to.
     const withSection = await readFile("AGENTS.md", "utf8");
     await writeFile(
@@ -1207,9 +1183,11 @@ test("an AGENTS.md with a section to remove and a bare marker prints once, with 
     );
     const result = await eject(["--dry-run"]);
     assert.ok(
-      result.items.some(({ path, kind }) => path === "AGENTS.md" && kind === "guidance-section"),
+      onlyFolder(result).items.some(
+        ({ path, kind }) => path === "AGENTS.md" && kind === "guidance-section",
+      ),
     );
-    assert.ok(result.reported.some(({ path }) => path === "AGENTS.md"));
+    assert.ok(onlyFolder(result).reported.some(({ path }) => path === "AGENTS.md"));
     const output = human(result);
     assert.deepEqual(listingViolations(output, namedItems(result)), []);
     assert.match(
@@ -1227,16 +1205,23 @@ test("a reason that starts with the item's own path starts with a capital", () =
     dryRun: true,
     status: "dry-run",
     message: "Headline.",
-    items: [],
-    reported: [
+    folders: [
       {
-        path: "AGENTS.md",
-        reason: "AGENTS.md is kept. Then AGENTS.md again. Edit AGENTS.md. Done? AGENTS.md stays.",
+        directory: ".",
+        items: [],
+        reported: [
+          {
+            path: "AGENTS.md",
+            reason:
+              "AGENTS.md is kept. Then AGENTS.md again. Edit AGENTS.md. Done? AGENTS.md stays.",
+          },
+        ],
+        kept: [],
+        packageJson: { scripts: [] },
       },
     ],
-    kept: [],
-    packageJson: { scripts: [] },
     elsewhere: [],
+    keptFolders: [],
   };
   assert.match(
     human(result),
@@ -1299,7 +1284,7 @@ test("the reported Yarn command is the same whatever Yarn the project pins, at a
         if (yarnrc !== undefined) await writeFile(".yarnrc.yml", yarnrc);
         const result = await eject(["--dry-run"]);
         assert.equal(
-          result.packageJson.devDependency?.removeCommand,
+          onlyFolder(result).packageJson.devDependency?.removeCommand,
           "yarn remove create-project-calavera",
           JSON.stringify(manifest),
         );
@@ -1317,7 +1302,7 @@ test("the reported Yarn command is the same whatever Yarn the project pins, at a
     async () => {
       const result = await eject(["--dry-run"]);
       assert.equal(
-        result.packageJson.devDependency?.removeCommand,
+        onlyFolder(result).packageJson.devDependency?.removeCommand,
         "yarn remove create-project-calavera",
       );
     },
@@ -1471,11 +1456,11 @@ for (const harness of HARNESSES) {
       await inProject(async () => {
         await writeHarnessAround(harness, before?.(secret), after?.(secret));
         const dryRun = await eject(["--dry-run"]);
-        const item = dryRun.items.find(({ path }) => path === harness.path);
+        const item = onlyFolder(dryRun).items.find(({ path }) => path === harness.path);
         assert.equal(
           item?.kind,
           "mcp-entry",
-          `${harness.path} is an item: ${JSON.stringify(dryRun.reported)}`,
+          `${harness.path} is an item: ${JSON.stringify(onlyFolder(dryRun).reported)}`,
         );
         assert.ok(item?.around?.before !== undefined || item?.around?.after !== undefined);
         const refused = await ejectProject(parseArgs(["eject", "--json"]), { interactive: false });
@@ -1530,7 +1515,9 @@ test("the JSON neighbor line keeps its keys and punctuation and hides every valu
       undefined,
       `    "github": { "command": "gh-mcp", "port": 4242, "on": true, "off": null, "args": ["a", 1], "x": {}, "env": { "GITHUB_TOKEN": "x" } },\n    "last": {}`,
     );
-    const item = (await eject(["--dry-run"])).items.find(({ path }) => path === ".mcp.json");
+    const item = onlyFolder(await eject(["--dry-run"])).items.find(
+      ({ path }) => path === ".mcp.json",
+    );
     assert.equal(
       item?.around?.after,
       '"github": { "command": …, "port": …, "on": …, "off": …, "args": […, …], "x": {}, "env": { "GITHUB_TOKEN": … } },',
@@ -1547,7 +1534,7 @@ test("a TOML neighbor header prints without its comment, and a header-shaped lin
       `[mcp_servers.b]\nnote = """\n[looks.like.header]"""\n`,
       `[mcp_servers."z.q"] # comment\n`,
     );
-    const item = (await eject(["--dry-run"])).items.find(
+    const item = onlyFolder(await eject(["--dry-run"])).items.find(
       ({ path }) => path === ".codex/config.toml",
     );
     assert.deepEqual(item?.around, {
@@ -1565,31 +1552,37 @@ test("a report about the same path prints under a failed or skipped item too", (
     dryRun: false,
     status: "failed",
     message: "Headline.",
-    items: [
+    folders: [
       {
-        ...STATE_ITEM,
-        kind: "guidance-section",
-        path: "AGENTS.md",
-        action: "edit",
-        outcome: "failed",
-        error: "EACCES",
-      },
-      {
-        ...STATE_ITEM,
-        kind: "mcp-entry",
-        path: ".mcp.json",
-        action: "edit",
-        outcome: "skipped",
-        error: "Kept.",
+        directory: ".",
+        items: [
+          {
+            ...STATE_ITEM,
+            kind: "guidance-section",
+            path: "AGENTS.md",
+            action: "edit",
+            outcome: "failed",
+            error: "EACCES",
+          },
+          {
+            ...STATE_ITEM,
+            kind: "mcp-entry",
+            path: ".mcp.json",
+            action: "edit",
+            outcome: "skipped",
+            error: "Kept.",
+          },
+        ],
+        reported: [
+          { path: "AGENTS.md", reason: "AGENTS.md holds a hand merge." },
+          { path: ".mcp.json", reason: "Another note." },
+        ],
+        kept: [],
+        packageJson: { scripts: [] },
       },
     ],
-    reported: [
-      { path: "AGENTS.md", reason: "AGENTS.md holds a hand merge." },
-      { path: ".mcp.json", reason: "Another note." },
-    ],
-    kept: [],
-    packageJson: { scripts: [] },
     elsewhere: [],
+    keptFolders: [],
   };
   assert.deepEqual(human(result).split("\n"), [
     "Headline.",
@@ -1672,7 +1665,7 @@ for (const { name, secret, stops, cause, write: writeLeak } of ERROR_AND_REPORT_
         });
       } else {
         const dryRun = await eject(["--dry-run"]);
-        assert.ok(dryRun.reported.some(({ path }) => path === ".mcp.json"));
+        assert.ok(onlyFolder(dryRun).reported.some(({ path }) => path === ".mcp.json"));
         assertClean("the human dry run", human(dryRun));
         assertClean("--json", JSON.stringify(dryRun));
         const refused = await ejectProject(parseArgs(["eject", "--json"]), { interactive: false });
@@ -1691,3 +1684,95 @@ for (const { name, secret, stops, cause, write: writeLeak } of ERROR_AND_REPORT_
     });
   });
 }
+
+// Before #1601 this C8 test (ADR-0024, Decision 8, Group 3) used the `ejected` block, which apply no
+// longer reads. The artifact-cache block guards the same property (ADR-0032).
+test("an edited block or a broken marker stops apply before it writes anything", async () => {
+  const start = "# calavera:artifact-cache:start";
+  const end = "# calavera:artifact-cache:end";
+  for (const { gitignore, problem } of [
+    {
+      gitignore: `node_modules/\n${start}\n.calavera/cache/\nmine/\n${end}\n`,
+      problem: /\.gitignore: the Calavera block for artifact-cache /,
+    },
+    {
+      gitignore: `node_modules/\n${start}\n.calavera/cache/\n`,
+      problem: /\.gitignore: [^\n]*artifact-cache/,
+    },
+  ]) {
+    await inProject(async (root) => {
+      const init = runWithoutTerminal(root, ["init", "--yes"]);
+      assert.equal(init.status, 0, init.stderr);
+      // The cache folder makes apply declare the block.
+      await write(".calavera/cache/npm/index", "x\n");
+      await writeFile(".gitignore", gitignore);
+      const before = await snapshotDirectory(".");
+      for (const args of [
+        ["apply", "--dry-run", "--no-install"],
+        ["apply", "--yes", "--no-install"],
+      ]) {
+        const run = runWithoutTerminal(root, args);
+        const output = `${run.stdout}\n${run.stderr}`;
+        assert.equal(run.status, 1, output);
+        assert.match(output, /Calavera stopped before writing anything/);
+        assert.match(output, problem);
+      }
+      assert.deepEqual(await snapshotDirectory("."), before);
+    });
+  }
+});
+
+/** @param {import("../src/index.js").EjectResult} result */
+function assertCountsWhatItLists(result) {
+  const listed = onlyFolder(result).items.filter(
+    ({ outcome }) => outcome === "failed" || outcome === "skipped",
+  );
+  assert.match(result.message, new RegExp(`\\b${listed.length} items? could not be removed`));
+  const transient = onlyFolder(result).items.filter(({ path }) => path === ".calavera/tmp");
+  assert.deepEqual(
+    transient.map(({ outcome }) => outcome),
+    ["failed"],
+  );
+}
+
+test("eject lists an unreadable .calavera/tmp it could not remove once", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    t.skip("needs POSIX modes");
+    return;
+  }
+  await inProject(async () => {
+    await initProject();
+    await write(".calavera/packages/skill-project-goal/0.1.0/SKILL.md", "# Goal\n");
+    await write(".calavera/tmp/notes.md", "mine\n");
+    await chmod(".calavera/tmp", 0o333);
+    try {
+      const { result } = await ejectInteractively([], true);
+
+      assertCountsWhatItLists(result);
+    } finally {
+      await chmod(".calavera/tmp", 0o755);
+    }
+  });
+});
+
+test("eject lists a .calavera/tmp it created to stage a folder and could not remove", async (t) => {
+  await inProject(async () => {
+    await initProject();
+    await write(".calavera/packages/skill-project-goal/0.1.0/SKILL.md", "# Goal\n");
+    const rmdir = fsPromises.rmdir;
+    t.mock.method(fsPromises, "rmdir", (/** @type {any[]} */ ...args) =>
+      resolve(args[0]) === resolve(".calavera/tmp")
+        ? Promise.reject(Object.assign(new Error("EPERM: not permitted"), { code: "EPERM" }))
+        : rmdir(args[0]),
+    );
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+
+    const { result } = await ejectInteractively([], true);
+
+    assertCountsWhatItLists(result);
+  });
+});

@@ -1,22 +1,23 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { access, cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  assertNothingToVersion,
   defaultViewNpm,
   discoverPublicPackages,
   fledglingArgs,
   fledglingCommand,
-  hasPendingVersionBumps,
   isExplicitRegistryNotFound,
   npmViewArgs,
   npxSmokeArgs,
   npmViewWithRetry,
   packagesFromReleaseNotes,
   parseOptions,
+  pendingReleases,
   prepareRelease,
   publishRelease,
   publishSkipLine,
@@ -26,6 +27,7 @@ import {
   releaseTag,
   reportNextTags,
   runGate,
+  runGates,
   checkNextTags,
   staleNextTags,
   validateReleaseMetadata,
@@ -831,19 +833,203 @@ test("a gate passes its command and arguments to the runner", () => {
   assert.deepEqual(calls, [["pnpm", ["browsers:install"]]]);
 });
 
-test("Changesets status distinguishes pending bumps from NO-package summaries", () => {
-  assert.equal(
-    hasPendingVersionBumps(
-      "🦋  info NO packages to be bumped at patch\n🦋  info NO packages to be bumped at minor",
+/**
+ * Creates a repository with one public package and one ignored application, commits it on `main`,
+ * and gives it the changesets in `changesets`, whose keys are file names.
+ */
+async function changesetsFixture(t, changesets, { mode } = {}) {
+  const directory = await temporaryFolder(t, "calavera-pending-changesets-");
+  const files = {
+    "package.json": JSON.stringify({ name: "release-fixture", private: true }),
+    "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n  - "apps/*"\n',
+    "packages/fixture/package.json": JSON.stringify({ name: "fixture-package", version: "1.0.0" }),
+    "apps/private/package.json": JSON.stringify({
+      name: "private-app",
+      version: "0.1.0",
+      private: true,
+    }),
+    ".changeset/config.json": JSON.stringify({
+      $schema: "https://unpkg.com/@changesets/config@4.0.0/schema.json",
+      changelog: false,
+      baseBranch: "main",
+      ignore: ["private-app"],
+      format: false,
+    }),
+    ...(mode && { ".changeset/pre.json": JSON.stringify({ mode, tag: "next" }) }),
+    ...Object.fromEntries(
+      Object.entries(changesets).map(([name, text]) => [`.changeset/${name}`, text]),
     ),
-    false,
+  };
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(directory, path)), { recursive: true });
+    await writeFile(join(directory, path), text);
+  }
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: directory });
+  execFileSync("git", ["add", "."], { cwd: directory });
+  execFileSync(
+    "git",
+    [
+      "-c",
+      "user.name=Calavera Test",
+      "-c",
+      "user.email=calavera@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-q",
+      "-m",
+      "fixture",
+    ],
+    { cwd: directory },
   );
-  assert.equal(
-    hasPendingVersionBumps(
-      "🦋  info NO packages to be bumped at patch\n🦋  info Packages to be bumped at minor:",
-    ),
-    true,
+  return directory;
+}
+
+const minorChangeset = '---\n"fixture-package": minor\n---\n\nAdd a fixture feature.\n';
+
+// These tests run the installed Changesets, because the check once read a message whose wording a
+// new major version changed, and then never reported anything (#1617).
+test("a pending changeset stops the release and names the package and its next version", async (t) => {
+  const directory = await changesetsFixture(t, { "one-change.md": minorChangeset });
+  await assert.rejects(assertNothingToVersion({ rootDir: directory }), (error) => {
+    assert.ok(error instanceof ReleaseError);
+    assert.match(error.message, /- fixture-package 1\.0\.0 -> 1\.1\.0 \(minor\)/);
+    assert.match(error.message, /merge the generated version PR/i);
+    return true;
+  });
+});
+
+test("a pending changeset stops the release in prerelease mode", async (t) => {
+  const directory = await changesetsFixture(
+    t,
+    { "one-change.md": minorChangeset },
+    { mode: "pre" },
   );
+  await assert.rejects(
+    assertNothingToVersion({ rootDir: directory }),
+    /- fixture-package 1\.0\.0 -> 1\.1\.0-next\.0 \(minor\)/,
+  );
+});
+
+for (const [label, changesets, options] of [
+  ["no changeset is left", {}],
+  ["a changeset names no package", { "empty.md": "---\n---\n\nNothing to release.\n" }],
+  [
+    "a changeset names only an ignored application",
+    { "app.md": '---\n"private-app": minor\n---\n\nChange the application.\n' },
+  ],
+  [
+    "prerelease mode already turned the changeset into a version",
+    { "pre/one-change.md": minorChangeset },
+    { mode: "pre" },
+  ],
+]) {
+  test(`the release goes on when ${label}`, async (t) => {
+    const directory = await changesetsFixture(t, changesets, options);
+    await assertNothingToVersion({ rootDir: directory });
+  });
+}
+
+test("the release stops with the output of Changesets when its status fails", async (t) => {
+  const directory = await changesetsFixture(t, {
+    "unknown.md": '---\n"no-such-package": minor\n---\n\nChange nothing.\n',
+  });
+  await assert.rejects(assertNothingToVersion({ rootDir: directory }), (error) => {
+    assert.ok(error instanceof ReleaseError);
+    assert.match(error.message, /no-such-package/);
+    return true;
+  });
+});
+
+for (const [label, script, expected] of [
+  ["writes no plan", "exit 0", /ENOENT/],
+  ["writes a plan that is not JSON", 'printf "{" > "$3"', /JSON/],
+]) {
+  test(`the release stops and names Changesets when its status ${label}`, async (t) => {
+    const directory = await temporaryFolder(t, "calavera-changeset-stub-");
+    const changesetBin = join(directory, "changeset");
+    await writeFile(changesetBin, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    await assert.rejects(assertNothingToVersion({ rootDir: directory, changesetBin }), (error) => {
+      assert.ok(error instanceof ReleaseError);
+      assert.match(error.message, /changeset status did not write a readable release plan/);
+      assert.match(error.message, expected);
+      assert.ok(error.cause instanceof Error);
+      return true;
+    });
+  });
+}
+
+test("the reason for a Changesets failure stays when stderr holds a warning too", async (t) => {
+  const directory = await temporaryFolder(t, "calavera-changeset-stub-");
+  const changesetBin = join(directory, "changeset");
+  await writeFile(
+    changesetBin,
+    '#!/bin/sh\necho "a warning" >&2\necho "Found mixed changeset"\nexit 1\n',
+    { mode: 0o755 },
+  );
+  await assert.rejects(assertNothingToVersion({ rootDir: directory, changesetBin }), (error) => {
+    assert.match(error.message, /a warning/);
+    assert.match(error.message, /Found mixed changeset/);
+    return true;
+  });
+});
+
+test("a release of the type none is not pending", () => {
+  const release = { name: "a", type: "none", oldVersion: "1.0.0", newVersion: "1.0.0" };
+  const patch = { name: "b", type: "patch", oldVersion: "1.0.0", newVersion: "1.0.1" };
+  assert.deepEqual(pendingReleases({ releases: [release, patch] }), [patch]);
+});
+
+test("a release plan of another shape stops the release instead of passing as empty", () => {
+  for (const plan of [null, [], {}, { releases: {} }, { releases: [{ name: "x" }] }]) {
+    assert.throws(() => pendingReleases(plan), ReleaseError, JSON.stringify(plan));
+  }
+});
+
+test("the candidate is checked after every gate and after the check for pending changesets", async (t) => {
+  const directory = await changesetsFixture(t, {});
+  const events = [];
+  await runGates("abc123", {
+    rootDir: directory,
+    run: () => events.push("gate"),
+    assertCandidateUnchanged: (sha) => events.push(sha),
+  });
+  assert.deepEqual(events, [...releaseGates.flatMap(() => ["gate", "abc123"]), "abc123"]);
+});
+
+test("prepareRelease waits for the gates and stops when they fail", async () => {
+  await assert.rejects(
+    prepareRelease({
+      assertCleanCandidate: () => candidateSha,
+      planPackages: async () => [packagePlan({})],
+      runGates: async () => {
+        throw new ReleaseError("a changeset is pending");
+      },
+    }),
+    /a changeset is pending/,
+  );
+});
+
+test("the release gates end with the check for pending changesets", async (t) => {
+  const directory = await changesetsFixture(t, { "one-change.md": minorChangeset });
+  const commands = [];
+  let candidateChecks = 0;
+  await assert.rejects(
+    runGates("abc123", {
+      rootDir: directory,
+      run: (command, args) => commands.push([command, args]),
+      assertCandidateUnchanged: () => {
+        candidateChecks += 1;
+      },
+    }),
+    /fixture-package/,
+  );
+  assert.deepEqual(
+    commands,
+    releaseGates.map(([command, args]) => [command, args]),
+  );
+  // The last candidate check comes after the check that stopped here, so it did not run.
+  assert.equal(candidateChecks, releaseGates.length);
 });
 
 test("release metadata must identify the exact candidate transition", () => {
@@ -1524,3 +1710,113 @@ for (const rerun of [false, true]) {
     assert.ok(events.some((line) => /could not check next dist-tags/.test(line)));
   });
 }
+
+const guidanceTableFiles = [
+  "packages/cli/src/utils/earlier-guidance.js",
+  "packages/cli/fixtures/agent-guidance/epochs.json",
+];
+
+/**
+ * Runs the version script in a repository that holds this checkout's earlier-guidance table, with a
+ * stand-in for Changesets that gives the CLI `version`.
+ */
+async function versionGuidanceTable(directory, { version, edit = (contents) => contents }) {
+  const before = {};
+  for (const file of guidanceTableFiles) {
+    before[file] = edit(await readFile(join(root, file), "utf8"), file);
+    await mkdir(dirname(join(directory, file)), { recursive: true });
+    await writeFile(join(directory, file), before[file]);
+  }
+  await mkdir(join(directory, ".changeset"));
+  await writeFile(join(directory, ".changeset", "config.json"), "{}\n");
+  const manifest = join(directory, "packages/cli/package.json");
+  await writeFile(manifest, '{ "name": "create-project-calavera", "version": "0.0.1" }\n');
+  execFileSync("git", ["init", "--quiet", "-b", "main"], { cwd: directory });
+  execFileSync("git", ["add", "."], { cwd: directory });
+
+  const changesetBin = join(directory, "changeset-stand-in.mjs");
+  await writeFile(
+    changesetBin,
+    `#!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(manifest)}, ${JSON.stringify(
+      `${JSON.stringify({ name: "create-project-calavera", version }, null, 2)}\n`,
+    )});
+`,
+    { mode: 0o755 },
+  );
+  versionPackages({ rootDir: directory, changesetBin, commandStdio: "pipe" });
+
+  const [table, epochs] = await Promise.all(
+    guidanceTableFiles.map((file) => readFile(join(directory, file), "utf8")),
+  );
+  return { before, table, epochs };
+}
+
+/** The `releases` lists of each kind in earlier-guidance.js, read from the module itself. */
+async function tableReleases(source) {
+  // The module imports semver, which a data: URL cannot resolve, and the lists do not need it.
+  const module = await import(
+    `data:text/javascript,${encodeURIComponent(source.replace('import semver from "semver";', ""))}`
+  );
+  return releasesOf(module.EARLIER_TEMPLATES);
+}
+
+function releasesOf(templates) {
+  return Object.fromEntries(
+    ["guidance", "section", "mcp"].map((kind) => [
+      kind,
+      templates[kind].map(({ releases }) => releases),
+    ]),
+  );
+}
+
+test("versioning lists a new CLI version in the last template of each kind (#1405)", async (t) => {
+  // Longer than one line of the source file, so the result also has to be formatted.
+  const version = `99.0.0-next.${"1".repeat(90)}`;
+  const onSeveralLines = (contents) =>
+    contents.replaceAll(/releases: \["([\d.]+)"\],/g, 'releases: [\n      "$1",\n    ],');
+  for (const edit of [undefined, onSeveralLines]) {
+    const directory = await temporaryFolder(t, "calavera-version-guidance-");
+    const { before, table, epochs } = await versionGuidanceTable(directory, { version, edit });
+
+    const expected = releasesOf(JSON.parse(before[guidanceTableFiles[1]]));
+    for (const templates of Object.values(expected)) templates.at(-1).push(version);
+    assert.deepEqual(releasesOf(JSON.parse(epochs)), expected);
+    assert.deepEqual(await tableReleases(table), expected);
+    execFileSync(join(root, "node_modules", ".bin", "oxfmt"), ["--check", guidanceTableFiles[0]], {
+      cwd: directory,
+      stdio: "pipe",
+    });
+  }
+});
+
+test("versioning leaves the table alone when a template lists the CLI version (#1405)", async (t) => {
+  const { guidance } = JSON.parse(await readFile(join(root, guidanceTableFiles[1]), "utf8"));
+  // The last template: a pull request that changed the text listed the release ahead of time.
+  // An earlier template: the text changed, and this run does not release the CLI.
+  for (const version of [guidance.at(-1).releases.at(-1), guidance.at(-2).releases.at(-1)]) {
+    const { before, table, epochs } = await versionGuidanceTable(
+      await temporaryFolder(t, "calavera-version-guidance-"),
+      { version },
+    );
+    assert.equal(table, before[guidanceTableFiles[0]], version);
+    assert.equal(epochs, before[guidanceTableFiles[1]], version);
+  }
+});
+
+test("versioning fails, naming the file, when it cannot find a kind's templates (#1405)", async (t) => {
+  const directory = await temporaryFolder(t, "calavera-version-guidance-");
+  await assert.rejects(
+    versionGuidanceTable(directory, {
+      version: "99.0.0",
+      edit: (contents) => contents.replace("const SECTION = [", "const SECTIONS = ["),
+    }),
+    /earlier-guidance\.js.*SECTION/,
+  );
+  // The other file could have been listed, and is left alone too.
+  assert.equal(
+    await readFile(join(directory, guidanceTableFiles[1]), "utf8"),
+    await readFile(join(root, guidanceTableFiles[1]), "utf8"),
+  );
+});

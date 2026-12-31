@@ -3,7 +3,7 @@
 // tests need neither network access nor vite-plus.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmod, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -1488,6 +1488,7 @@ test("--new --config --dry-run validates the recipe and names the planned copy",
     result.stdout.includes(
       [
         "- After a successful scaffold, Calavera runs the --init agent bootstrap in the new directory.",
+        "- The first apply installs the tooling and then removes Calavera's own files, including the recipe. To have Calavera manage the project, put --managed before --new. In a workspace that Calavera manages, apply keeps them.",
         "- The bootstrap does not install the Calavera skill, because the recipe does not select skill-calavera.",
       ].join("\n"),
     ),
@@ -1528,6 +1529,7 @@ test("--new --config copies the recipe byte for byte after the managed check and
   assert.deepEqual((await readdir(target)).sort(), [
     ".agents",
     "AGENTS.md",
+    "CALAVERA.md",
     "calavera.config.json",
     "node_modules",
     "package.json",
@@ -1718,19 +1720,21 @@ test("--new --config names --config calavera.config.json in the remedy when the 
  *
  * @param {{ work: string }} workspace
  * @param {string[]} args
+ * @param {{ folder?: string, afterScaffold?: (target: string) => Promise<unknown> }} [scaffold]
  */
-async function newProjectInProcess(workspace, args) {
+async function newProjectInProcess(workspace, args, { folder = "my-lib", afterScaffold } = {}) {
   const previousCwd = process.cwd();
   process.chdir(workspace.work);
   try {
     return await newProject(parseArgs(args), {
       env: {},
       spawnRunner: async () => {
-        const target = join(workspace.work, "my-lib");
+        const target = join(workspace.work, folder);
         await mkdir(target, { recursive: true });
         await writeFile(join(target, "package.json"), json(libraryManifest));
         await writeFile(join(target, "vite.config.ts"), vitePlusConfig);
         await writeVitePlusFormatter(target);
+        await afterScaffold?.(target);
         return { exitCode: 0, signal: null };
       },
     });
@@ -1790,9 +1794,9 @@ test("in-process: --new --config names the skill outcome in the confirmation and
 test("in-process: --new without --config adds no skill line to the confirmation (ADR-0026)", async () => {
   await using workspace = await createTemporaryWorkspace("in-process-no-config");
   const preview = await newProjectInProcess(workspace, ["--dry-run", "--new", "vite"]);
-  assert.equal(
-    preview.confirmation.at(-1),
-    "- After a successful scaffold, Calavera runs the --init agent bootstrap in the new directory.",
+  assert.deepEqual(
+    preview.confirmation.filter((/** @type {string} */ line) => /Calavera skill/.test(line)),
+    [],
   );
 });
 
@@ -1846,6 +1850,7 @@ test("--new prints the bootstrap summary in labeled groups, with the prompt as i
       "Changes:",
       "  Wrote .agents/skills/calavera",
       "  Wrote .coderabbit.yaml",
+      "  Wrote CALAVERA.md",
       "  Wrote AGENTS.md",
       "  Wrote .agents/calavera/mcp.md",
       "  Wrote .calavera/state.json",
@@ -1887,6 +1892,7 @@ test("--init in a project --new made lists every file it leaves unchanged once, 
   const unchanged = [
     ".agents/skills/calavera",
     ".coderabbit.yaml",
+    "CALAVERA.md",
     "AGENTS.md",
     ".agents/calavera/mcp.md",
   ];
@@ -1899,7 +1905,8 @@ test("--init in a project --new made lists every file it leaves unchanged once, 
       "Changes:",
       "  Skipped .agents/skills/calavera: Already up to date.",
       "  Skipped .coderabbit.yaml: Already up to date.",
-      "  Skipped AGENTS.md: Already up to date.",
+      "  Skipped CALAVERA.md: Already up to date.",
+      "  Skipped AGENTS.md: Calavera guidance section already up to date.",
       "  Skipped .agents/calavera/mcp.md: Already up to date.",
       "",
       "Notes:",
@@ -1909,4 +1916,276 @@ test("--init in a project --new made lists every file it leaves unchanged once, 
       "",
     ].join("\n"),
   );
+});
+
+// ADR-0035, Decision 3 (#1604): only `--managed --new` creates a project that Calavera manages.
+const STATE = ".calavera/state.json";
+const FIRST_APPLY_REMOVES =
+  "- The first apply installs the tooling and then removes Calavera's own files, including the recipe. To have Calavera manage the project, put --managed before --new. In a workspace that Calavera manages, apply keeps them.";
+
+const CALAVERA_MANAGES =
+  "- Calavera keeps its recipe and its records in the project and manages its tooling.";
+
+/** The mode a state records. @param {string} folder */
+const recordedMode = async (folder) =>
+  JSON.parse(await readFile(join(folder, STATE), "utf8")).managed;
+
+/**
+ * Asserts that `run` stops with every sentence in `parts`, and that no bootstrap ran in `target`.
+ *
+ * @param {() => Promise<unknown>} run
+ * @param {string} target
+ * @param {string[]} parts
+ */
+async function assertStopsAfterScaffold(run, target, parts) {
+  await assert.rejects(run, (/** @type {Error} */ error) => {
+    for (const part of parts) assert.ok(error.message.includes(part), error.message);
+    return true;
+  });
+  assert.equal(await exists(join(target, "CALAVERA.md")), false);
+  assert.equal(await exists(join(target, "calavera.config.json")), false);
+}
+
+test("in-process: --managed --new records that Calavera manages the project, and --new records no mode", async () => {
+  await using workspace = await createTemporaryWorkspace("managed");
+  const recipe = join(workspace.root, "recipe.json");
+  await writeFile(recipe, recipeSource);
+  for (const managed of [true, false]) {
+    const folder = managed ? "managed" : "plain";
+    const target = join(workspace.work, folder);
+    const flags = managed ? ["--managed"] : [];
+    const args = ["--yes", "--config", recipe, ...flags, "--new", "vite:library"];
+    const result = await newProjectInProcess(workspace, args, { folder });
+    assert.equal(await exists(join(target, STATE)), managed);
+    if (managed) assert.equal(await recordedMode(target), true);
+    assert.equal(result.confirmation.includes(FIRST_APPLY_REMOVES), !managed);
+    assert.equal(result.confirmation.includes(CALAVERA_MANAGES), managed);
+    assert.equal(await readFile(join(target, "calavera.config.json"), "utf8"), recipeSource);
+  }
+});
+
+test("the CLI runs --managed --new, and its dry run says that Calavera manages the project", async () => {
+  await using workspace = await createTemporaryWorkspace("managed-cli");
+  const preview = await runCli(workspace, ["--dry-run", "--managed", "--new", "vite:library"]);
+  assert.equal(preview.code, 0, preview.stderr);
+  assert.ok(preview.stdout.includes(CALAVERA_MANAGES), preview.stdout);
+  assert.ok(!preview.stdout.includes(FIRST_APPLY_REMOVES));
+  assert.deepEqual(await readdir(workspace.work), []);
+
+  const run = await runCli(workspace, ["--yes", "--managed", "--new", "vite:library"], {
+    STUB_MODE: "scaffold",
+  });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(await recordedMode(join(workspace.work, "my-lib")), true);
+  // Vite+ never receives Calavera's flag.
+  const [{ argv }] = await readInvocations(workspace.log);
+  assert.ok(!argv.includes("--managed"), argv.join(" "));
+});
+
+test("--managed after --new, and without --new, stop before anything runs", async () => {
+  await using workspace = await createTemporaryWorkspace("managed-refusals");
+  for (const [args, message] of /** @type {[string[], string][]} */ ([
+    [
+      ["--yes", "--new", "vite:library", "--managed", "--directory", "my app"],
+      "--managed goes before --new, because Vite+ gets everything after --new. Nothing ran. Run: npm create project-calavera -- --yes --managed --new vite:library --directory 'my app'",
+    ],
+    [
+      ["--managed", "--new", "vite:library", "--managed"],
+      "Run: npm create project-calavera -- --managed --new vite:library",
+    ],
+    [
+      ["--new", "vite", "--managed", "--", "--managed"],
+      "Run: npm create project-calavera -- --managed --new vite -- --managed",
+    ],
+    ...["apply", "init", "update"].map((command) => [
+      [command, "--managed"],
+      "--managed works only before --new, because only --managed --new creates a project that Calavera manages. Remove --managed.",
+    ]),
+    [["--init", "--managed"], "--managed works only before --new"],
+  ])) {
+    const result = await runCli(workspace, args);
+    assert.equal(result.code, 1, args.join(" "));
+    assert.ok(result.stderr.includes(message), result.stderr);
+  }
+  // Everything after a separator belongs to the template, not to Vite+ or Calavera.
+  assert.deepEqual(parseArgs(["--new", "vite", "--", "--managed"]).newArgs, [
+    "vite",
+    "--",
+    "--managed",
+  ]);
+  assert.deepEqual(await readInvocations(workspace.log), []);
+  assert.deepEqual(await readdir(workspace.work), []);
+});
+
+test("--managed after --new prints a command that the launcher that started Calavera can run", async () => {
+  await using workspace = await createTemporaryWorkspace("managed-refusal-launcher");
+  for (const [userAgent, command] of [
+    [
+      "npm/11.6.0 node/v24.24.0 darwin arm64",
+      "npm create project-calavera -- --managed --new vite",
+    ],
+    [
+      "pnpm/12.9.1 npm/? node/? darwin arm64",
+      "pnpm dlx create-project-calavera --managed --new vite",
+    ],
+    [
+      "yarn/4.18.1 npm/? node/? darwin arm64",
+      "yarn dlx create-project-calavera --managed --new vite",
+    ],
+    ["bun/1.3.0 npm/? node/? darwin arm64", "bunx create-project-calavera --managed --new vite"],
+  ]) {
+    const result = await runCli(workspace, ["--new", "vite", "--managed"], {
+      npm_config_user_agent: userAgent,
+    });
+    assert.equal(result.code, 1);
+    assert.ok(result.stderr.includes(`Nothing ran. Run: ${command}\n`), result.stderr);
+  }
+  assert.deepEqual(await readInvocations(workspace.log), []);
+});
+
+test("--managed --new in a folder that holds a project says that --init does not manage it", async () => {
+  await using workspace = await createTemporaryWorkspace("managed-existing");
+  await writeFile(join(workspace.work, "package.json"), json({ name: "existing" }));
+  const result = await runCli(workspace, ["--managed", "--new", "vite"]);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /--new refused:.*exists/);
+  assert.match(result.stderr, /--init sets the project up without management/);
+});
+
+test("--managed --new --directory stops before vp create when the folder holds a state", async () => {
+  await using workspace = await createTemporaryWorkspace("managed-state");
+  const state = join(workspace.work, "taken", STATE);
+  await mkdir(join(workspace.work, "taken/.calavera"), { recursive: true });
+  await writeFile(state, json({ version: 1, managed: false }));
+  const args = ["--yes", "--managed", "--new", "vite:library", "--directory", "taken"];
+  const result = await runCli(workspace, args, { STUB_MODE: "scaffold" });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /--new refused: .*taken\/\.calavera\/state\.json/);
+  assert.deepEqual(await readInvocations(workspace.log), []);
+  assert.equal(await readFile(state, "utf8"), json({ version: 1, managed: false }));
+
+  // Another folder is free, so the run goes on.
+  const free = ["--dry-run", "--managed", "--new", "vite:library", "--directory", "free"];
+  const { code, stderr } = await runCli(workspace, free);
+  assert.equal(code, 0, stderr);
+});
+
+test("in-process: --managed --new stops when the scaffold brings a state, or the state cannot be written", async () => {
+  await using workspace = await createTemporaryWorkspace("managed-no-write");
+  const args = ["--yes", "--managed", "--new", "vite:library"];
+  const target = join(workspace.work, "my-lib");
+  const bringsState = async () => {
+    await mkdir(join(target, ".calavera"));
+    await writeFile(join(target, STATE), json({ version: 1, managed: false }));
+  };
+  await assertStopsAfterScaffold(
+    () => newProjectInProcess(workspace, args, { afterScaffold: bringsState }),
+    target,
+    [
+      `Vite+ scaffolded ${target}, but Calavera stopped`,
+      `${join(target, STATE)} already exists`,
+      "Choose another folder.",
+    ],
+  );
+  assert.equal(await recordedMode(target), false, "the state stays as it was");
+
+  const other = join(workspace.work, "other");
+  await assertStopsAfterScaffold(
+    () =>
+      newProjectInProcess(workspace, args, {
+        folder: "other",
+        afterScaffold: () => writeFile(join(other, ".calavera"), "a file\n"),
+      }),
+    other,
+    [
+      `Vite+ scaffolded ${other}, but Calavera stopped`,
+      `it could not record in ${join(other, STATE)} that it manages the project`,
+      `remove ${other} and run --managed --new again`,
+    ],
+  );
+});
+
+test("in-process: a scaffold in a workspace takes the mode of the workspace", async () => {
+  await using workspace = await createTemporaryWorkspace("managed-workspace");
+  // The person runs --new in packages/, below the root of the workspace.
+  const below = { work: join(workspace.work, "packages") };
+  const target = join(below.work, "my-lib");
+  await mkdir(below.work);
+  await writeFile(
+    join(workspace.work, "package.json"),
+    json({ name: "root", workspaces: ["packages/*"] }),
+  );
+  await writeFile(join(workspace.root, "recipe.json"), recipeSource);
+  const args = (/** @type {string[]} */ ...flags) => [
+    "--yes",
+    "--config",
+    join(workspace.root, "recipe.json"),
+    ...flags,
+    "--new",
+    "vite:library",
+  ];
+
+  await assertStopsAfterScaffold(() => newProjectInProcess(below, args("--managed")), target, [
+    `the scaffold belongs to the workspace ${workspace.work}, which Calavera does not manage`,
+    `run --init in ${target}`,
+    `remove ${target}, and run --managed --new outside the workspace`,
+  ]);
+  assert.equal(await exists(join(target, ".calavera")), false);
+
+  // Each run needs a new folder, so the one before it goes.
+  await rm(target, { recursive: true });
+  await mkdir(join(workspace.work, ".calavera"));
+  await writeFile(join(workspace.work, STATE), "{ cut off");
+  for (const flags of [[], ["--managed"]]) {
+    await assertStopsAfterScaffold(() => newProjectInProcess(below, args(...flags)), target, [
+      join(workspace.work, STATE),
+      `remove ${target} and run ${flags.length > 0 ? "--managed --new" : "--new"} again`,
+    ]);
+    await rm(target, { recursive: true });
+  }
+
+  await writeFile(join(workspace.work, STATE), json({ version: 1, managed: true }));
+  // --managed changes nothing here, because a workspace has one mode.
+  await newProjectInProcess(below, args());
+  assert.equal(await recordedMode(target), true);
+});
+
+test("in-process: a recipe that cannot be copied after --managed --new leaves the mode, and names what is left to do", async () => {
+  await using workspace = await createTemporaryWorkspace("managed-recipe-copy");
+  await writeFile(join(workspace.root, "recipe.json"), recipeSource);
+  const target = join(workspace.work, "my-lib");
+  await assert.rejects(
+    newProjectInProcess(
+      workspace,
+      ["--yes", "--config", join(workspace.root, "recipe.json"), "--managed", "--new", "vite"],
+      { afterScaffold: () => writeFile(join(target, "calavera.config.json"), "{}\n") },
+    ),
+    (/** @type {Error} */ error) => {
+      assert.match(error.message, /Calavera recorded that it manages the project/);
+      assert.match(error.message, /run --init --config calavera\.config\.json in /);
+      assert.doesNotMatch(error.message, /Calavera wrote nothing further/);
+      return true;
+    },
+  );
+  assert.equal(await recordedMode(target), true);
+  assert.equal(await readFile(join(target, "calavera.config.json"), "utf8"), "{}\n");
+
+  // Without --managed, nothing was recorded, and the message says so.
+  const plain = join(workspace.work, "plain");
+  await assert.rejects(
+    newProjectInProcess(
+      workspace,
+      ["--yes", "--config", join(workspace.root, "recipe.json"), "--new", "vite"],
+      {
+        folder: "plain",
+        afterScaffold: () => writeFile(join(plain, "calavera.config.json"), "{}\n"),
+      },
+    ),
+    (/** @type {Error} */ error) => {
+      assert.match(error.message, /Calavera wrote nothing further/);
+      assert.doesNotMatch(error.message, /manages the project/);
+      return true;
+    },
+  );
+  assert.equal(await exists(join(plain, STATE)), false);
 });

@@ -17,6 +17,7 @@ import {
   initRecipeSummary,
   initSummaryLines,
 } from "../src/init-summary.js";
+import { startManaged } from "./project-snapshot.mjs";
 import { copyReleaseFixture, writeVitePlusStub } from "./vite-plus-fixtures.mjs";
 
 const cliPath = fileURLToPath(new URL("../bin/create-project-calavera.js", import.meta.url));
@@ -97,13 +98,16 @@ test("init --apply prints the grouped apply summary, and the lines around it rep
       "",
       "Files:",
       "  Would update package.json",
-      "  Would write and own .editorconfig",
-      "  Would write and own .stylelintrc.json",
+      "  Would write .editorconfig",
+      "  Would write .stylelintrc.json",
       "",
       "Scripts:",
       '  Would add script lint:styles: "stylelint \\"**/*.{css,scss}\\" --allow-empty-input"',
       '  Would add script lint:styles:fix: "stylelint \\"**/*.{css,scss}\\" --allow-empty-input --fix"',
       '  Would add script quality: "vp check && vp test --passWithNoTests && pnpm lint:styles"',
+      "",
+      "Cleanup:",
+      "  Calavera does not manage this project, so apply removes its own files at its end, those it writes in this run included.",
       "│",
       "└  Calavera recipe previewed.",
       "",
@@ -137,6 +141,7 @@ test("init without --apply still lists the whole recipe in its summary (#1022)",
 
 test("init --apply prints a pointer the dry run already printed once, not again after applying (#1022)", async () => {
   await inManagedProject(async (root) => {
+    await startManaged(root);
     const varlockArguments = [
       "init",
       "--apply",
@@ -175,9 +180,10 @@ test("init --apply prints a pointer the dry run already printed once, not again 
 });
 
 // ADR-0025, Decision 6: a kept script is named once in the dry run and once in the summary of the
-// apply that follows, each time with the command that hands it back.
+// apply that follows, each time with the dry run that shows its replacement.
 test("init --apply names a kept script once in its dry run and once after applying", async () => {
   await inManagedProject(async (root) => {
+    await startManaged(root);
     const manifestPath = join(root, "package.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     manifest.scripts = { ...manifest.scripts, knip: "knip --strict" };
@@ -197,7 +203,7 @@ test("init --apply names a kept script once in its dry run and once after applyi
     ]);
 
     const kept =
-      'Inspection warning: package.json script knip is "knip --strict", not Calavera\'s "knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: pnpm dlx create-project-calavera apply --reown-package-script knip --package-manager pnpm';
+      'Inspection warning: package.json script knip is "knip --strict", not Calavera\'s "knip", so Calavera keeps it as your own script. To replace it with Calavera\'s value, run: `pnpm dlx create-project-calavera apply --dry-run --force --package-manager pnpm`. It lists everything `--force` would replace, not only this script.';
     const [, afterApply = ""] = output.split("Calavera apply complete.");
     assert.equal(output.split(kept).length - 1, 2, output);
     assert.equal(afterApply.split(kept).length - 1, 1, output);
@@ -232,6 +238,7 @@ function applyResult(pointers, temporaryFolderLeftovers = []) {
   return /** @type {import("../src/index.js").ApplyResult} */ ({
     pointers,
     temporaryFolderLeftovers,
+    overwrites: [],
     projectInspection: { findings: [] },
   });
 }
@@ -404,6 +411,7 @@ test("init --apply says in the dry run headline whether it has written the recip
     ignoreChanges: [],
     wiringChanges: [],
     scriptChanges: [],
+    overwrites: [],
     stagingLeftovers: [],
     packageCopies: [],
     uncheckedPackageFiles: [],
@@ -452,37 +460,32 @@ test("with --no-install, the apply dry run and init --apply say the packages wil
       "  Install them later with: vp add -D stylelint stylelint-config-standard",
       "",
     ].join("\n");
+    const withoutDryRun = initArguments.filter((argument) => argument !== "--dry-run");
 
-    const init = runCli(root, [
-      "init",
-      "--apply",
-      "--yes",
-      "--no-install",
-      "--profile",
-      "minimal",
-      "--package-manager",
-      "pnpm",
-      "--integrations",
-      "editorconfig,stylelint,stylelint-standard",
-    ]);
-    assert.ok(
-      init.includes(`  stylelint-standard (stylelint-config-standard)\n${notInstalled}`),
-      init,
+    // init alone writes the recipe that apply reads.
+    runCli(
+      root,
+      withoutDryRun.filter((argument) => argument !== "--apply"),
     );
-    assert.doesNotMatch(init, /Install command:/);
-
-    // init wrote the recipe above, so apply plans nothing new but still names the packages.
     const apply = runCli(root, ["apply", "--dry-run", "--no-install"]);
     assert.ok(
       apply.includes(`  stylelint-standard (stylelint-config-standard)\n${notInstalled}`),
       apply,
     );
     assert.doesNotMatch(apply, /Install command:/);
+
+    const init = runCli(root, [...withoutDryRun, "--no-install"]);
+    assert.ok(
+      init.includes(`  stylelint-standard (stylelint-config-standard)\n${notInstalled}`),
+      init,
+    );
+    assert.doesNotMatch(init, /Install command:/);
   });
 });
 
 test("a real run with --no-install gives the command to install the packages later, in its own field (#1022)", async () => {
   await inManagedProject(async (root) => {
+    await startManaged(root);
     const later = "  Install them later with: vp add -D stylelint stylelint-config-standard\n";
     const count = (/** @type {string} */ output) => output.split(later).length - 1;
 

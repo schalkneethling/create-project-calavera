@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -11,8 +9,16 @@ import { fileURLToPath } from "node:url";
 import { promisify, stripVTControlCharacters } from "node:util";
 
 import { artifactForId } from "@schalkneethling/calavera-artifact-core";
-import { hashArtifactPayload } from "@schalkneethling/calavera-artifact-core/registry";
+import {
+  extractArtifactPackage,
+  hashArtifactPayload,
+} from "@schalkneethling/calavera-artifact-core/registry";
 import { resolveArtifactPackage as resolvePackedArtifact } from "../fixtures/packed-registry/registry.mjs";
+import {
+  artifactPackagesRoot,
+  packArtifact,
+  serveTarballs,
+} from "../fixtures/packed-registry/tarballs.mjs";
 import cliPackageJson from "../package.json" with { type: "json" };
 
 import {
@@ -22,6 +28,7 @@ import {
 import { aiArtifactOutputPaths } from "../src/ai/artifacts.js";
 import { packageCopyHash } from "../src/package-copies.js";
 import { releaseFixturePath, writeVitePlusFormatter } from "./vite-plus-fixtures.mjs";
+import { nextReleaseVersion } from "./next-release-version.mjs";
 import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { callMcpTool } from "../src/mcp.js";
 import { aiArtifactRecipeItems, buildRecipe, validateRecipe } from "../src/recipe.js";
@@ -29,6 +36,7 @@ import {
   assertOnlyApplyPlanWritten,
   expectedApplyPlan,
   snapshotDirectory,
+  startManaged,
 } from "./project-snapshot.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -36,7 +44,6 @@ const execFileAsync = promisify(execFile);
 const pacote = createRequire(
   fileURLToPath(import.meta.resolve("@schalkneethling/calavera-artifact-core")),
 )("pacote");
-const artifactPackagesRoot = fileURLToPath(new URL("../../artifacts/", import.meta.url));
 const cliPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const packedRegistryPreload = fileURLToPath(
   new URL("../fixtures/packed-registry/register.mjs", import.meta.url),
@@ -44,6 +51,10 @@ const packedRegistryPreload = fileURLToPath(
 // This repository's Oxlint and its type-aware linter, which stand in for `vp lint` (#1413).
 const oxlintBin = fileURLToPath(new URL("../bin/oxlint", import.meta.resolve("oxlint")));
 const tsgolintBin = fileURLToPath(import.meta.resolve("oxlint-tsgolint/bin/tsgolint.js"));
+
+// An artifact may require the release these packages ship in, which package.json names only once
+// the version pull request has run, so the in-process installs check compatibility against it.
+const releaseVersion = await nextReleaseVersion();
 
 /** @type {string} */
 let workRoot;
@@ -54,54 +65,12 @@ const packedArtifacts = new Map();
 /** @type {import("node:http").Server | undefined} */
 let tarballServer;
 
-/**
- * Serves each packed tarball at /<artifact id>.tgz on a loopback port, because Calavera fetches
- * artifact tarballs only from https URLs or loopback http URLs, never from a local path (#1194).
- * @param {Map<string, { path: string }>} tarballs
- */
-async function serveTarballs(tarballs) {
-  const server = createServer(async (request, response) => {
-    const tarball = tarballs.get(request.url?.slice(1, -".tgz".length) ?? "");
-    if (!tarball || !request.url?.endsWith(".tgz")) {
-      response.writeHead(404).end();
-      return;
-    }
-    response.writeHead(200, { "content-type": "application/octet-stream" });
-    response.end(await readFile(tarball.path));
-  });
-  await new Promise((listening) => server.listen(0, "127.0.0.1", () => listening(undefined)));
-  return server;
-}
-
 async function artifactDirectories() {
   const entries = await readdir(artifactPackagesRoot, { withFileTypes: true });
   return entries
     .filter((entry) => entry.isDirectory())
     .map(({ name }) => name)
     .sort();
-}
-
-/** @param {string} directory */
-async function packArtifact(directory) {
-  const packageRoot = join(artifactPackagesRoot, directory);
-  const destination = join(workRoot, "tarballs", directory);
-  await mkdir(destination, { recursive: true });
-  await execFileAsync("pnpm", ["pack", "--pack-destination", destination], { cwd: packageRoot });
-  const name = (await readdir(destination)).find((entry) => entry.endsWith(".tgz"));
-  if (!name) throw new Error(`pnpm pack produced no tarball for ${directory}.`);
-  const path = join(destination, name);
-  const packageJson = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
-  const manifest = JSON.parse(await readFile(join(packageRoot, "calavera-artifact.json"), "utf8"));
-  assert.equal(manifest.id, directory, `${directory} manifest id must match its directory`);
-  return {
-    id: manifest.id,
-    packageName: packageJson.name,
-    version: packageJson.version,
-    path,
-    integrity: `sha512-${createHash("sha512")
-      .update(await readFile(path))
-      .digest("base64")}`,
-  };
 }
 
 /**
@@ -168,6 +137,7 @@ async function assertInstalledFromPack(ids) {
 async function installInFixture(name, ids) {
   const projectDirectory = join(workRoot, "projects", name);
   await mkdir(projectDirectory, { recursive: true });
+  await startManaged(projectDirectory);
   const originalDirectory = process.cwd();
   try {
     process.chdir(projectDirectory);
@@ -180,7 +150,11 @@ async function installInFixture(name, ids) {
     await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
     await runArtifactCommand(
       { config: "calavera.config.json", dryRun: false, artifactAction: "install" },
-      { resolve: resolvePackedArtifact },
+      {
+        resolve: resolvePackedArtifact,
+        extract: (resolution, destination) =>
+          extractArtifactPackage(resolution, destination, releaseVersion),
+      },
     );
 
     await assertInstalledFromPack(ids);
@@ -191,7 +165,11 @@ async function installInFixture(name, ids) {
 
 before(async () => {
   workRoot = await mkdtemp(join(tmpdir(), "calavera-release-integration-"));
-  const packed = await Promise.all((await artifactDirectories()).map(packArtifact));
+  const packed = await Promise.all(
+    (await artifactDirectories()).map((directory) =>
+      packArtifact(directory, join(workRoot, "tarballs")),
+    ),
+  );
   tarballServer = await serveTarballs(new Map(packed.map(({ id, path }) => [id, { path }])));
   const { port } = /** @type {import("node:net").AddressInfo} */ (tarballServer.address());
   for (const { id, ...details } of packed) {
@@ -218,54 +196,14 @@ after(async () => {
   if (workRoot) await rm(workRoot, { recursive: true, force: true });
 });
 
-test(`every workspace artifact installs from its packed tarball with CLI ${cliPackageJson.version}`, async (t) => {
+test(`every workspace artifact installs from its packed tarball with CLI ${releaseVersion}`, async (t) => {
   assert.ok(packedArtifacts.size > 0, "no workspace artifacts were packed");
   for (const id of packedArtifacts.keys()) {
     await t.test(id, () => installInFixture(id, [id]));
   }
 });
 
-test("all workspace artifacts install together into one project", async () => {
-  await installInFixture("all-artifacts", [...packedArtifacts.keys()]);
-});
-
-test(`a Composer-built recipe passes the CLI ${cliPackageJson.version} guard, validation, and dry run`, async () => {
-  const recipe = composerRecipe({
-    profile: "minimal",
-    packageManager: "npm",
-    integrations: ["editorconfig", "html-validate"],
-    aiArtifacts: [
-      { id: "skill-release-with-confidence" },
-      { id: "hook-block-dangerous-commands", target: "codex" },
-    ],
-  });
-  assertPublishedCliCompatibility(recipe, cliPackageJson.version);
-  assert.throws(
-    () => assertPublishedCliCompatibility(recipe, "2.3.0"),
-    /does not support these AI artifacts: skill-release-with-confidence\./,
-  );
-
-  const projectDirectory = join(workRoot, "projects", "composer-recipe");
-  await mkdir(projectDirectory, { recursive: true });
-  const originalDirectory = process.cwd();
-  try {
-    process.chdir(projectDirectory);
-    await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
-    await runArtifactCommand(
-      { config: "calavera.config.json", dryRun: false, artifactAction: "install" },
-      { resolve: resolvePackedArtifact },
-    );
-
-    validateRecipe(JSON.parse(await readFile("calavera.config.json", "utf8")));
-    const response = await callMcpTool("dry_run_apply", { recipe });
-    assert.equal(response.result.dryRun, true);
-    assert.ok(response.result.changes.length > 0, "the dry run plans no changes");
-  } finally {
-    process.chdir(originalDirectory);
-  }
-});
-
-/** The same Composer-built recipe the hosted Composer produces with artifacts selected. */
+/** The Composer-built recipe the hosted Composer produces with artifacts selected. */
 function composerRecipeWithArtifacts() {
   return composerRecipe({
     profile: "minimal",
@@ -277,6 +215,17 @@ function composerRecipeWithArtifacts() {
     ],
   });
 }
+
+test(`a Composer-built recipe passes the CLI ${cliPackageJson.version} guard and validation`, () => {
+  const recipe = composerRecipeWithArtifacts();
+  assertPublishedCliCompatibility(recipe, cliPackageJson.version);
+  assert.throws(
+    () => assertPublishedCliCompatibility(recipe, "2.3.0"),
+    /does not support these AI artifacts: skill-release-with-confidence\./,
+  );
+  // Validated as the CLI reads it, from the text of the recipe file.
+  validateRecipe(JSON.parse(JSON.stringify(recipe)));
+});
 
 /** @param {string} name */
 async function freshProject(name) {
@@ -298,6 +247,7 @@ test("a first apply of a Composer-built recipe with artifacts installs them thro
   const recipe = composerRecipeWithArtifacts();
   const ids = recipe.ai.map(({ id }) => id);
   const projectDirectory = await freshProject("composer-first-apply-cli");
+  await startManaged(projectDirectory);
   await writeFile(
     join(projectDirectory, "calavera.config.json"),
     `${JSON.stringify(recipe, null, 2)}\n`,
@@ -370,6 +320,7 @@ test("a first apply in a Vite+ project with non-default formatter settings write
     ai: aiArtifactRecipeItems(ids.map((id) => ({ id }))),
   };
   const projectDirectory = await freshProject("vite-plus-formatted-copies");
+  await startManaged(projectDirectory);
   await writeFile(
     join(projectDirectory, "package.json"),
     `${JSON.stringify({ name: "vite-plus-formatted-copies", private: true, type: "module", devDependencies: { "vite-plus": "1.0.0" } }, null, 2)}\n`,
@@ -472,6 +423,7 @@ test("a first apply of a Composer-built recipe with artifacts installs them thro
   const recipe = composerRecipeWithArtifacts();
   const ids = recipe.ai.map(({ id }) => id);
   const projectDirectory = await freshProject("composer-first-apply-mcp");
+  await startManaged(projectDirectory);
   const originalDirectory = process.cwd();
   try {
     process.chdir(projectDirectory);

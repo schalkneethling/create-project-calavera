@@ -24,11 +24,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { runArtifactCommand } from "../src/artifact-lifecycle.js";
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { snapshotDirectory as snapshot } from "./project-snapshot.mjs";
+import { snapshotDirectory as snapshot, startManaged } from "./project-snapshot.mjs";
 
 const binPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const stubRegistryPreload = fileURLToPath(
@@ -222,6 +221,7 @@ test("apply stops on an approved version that can no longer be resolved, naming 
 for (const dryRun of [false, true]) {
   test(`${dryRun ? "apply --dry-run" : "apply"} refuses to rebuild a locked package that the cache serves with other bytes than the lock records (#1364)`, async () => {
     await inProject(async () => {
+      await startManaged();
       await applyRecipeObject(recipe, applyOptions, mirrorRegistry("0.1.0"));
       await rm(".calavera/packages", { recursive: true });
       const before = await snapshot();
@@ -250,6 +250,7 @@ for (const dryRun of [false, true]) {
 
 test("apply rebuilds a locked package that the cache serves with the locked bytes (#1364)", async () => {
   await inProject(async () => {
+    await startManaged();
     await applyRecipeObject(recipe, applyOptions, mirrorRegistry("0.1.0"));
     const installed = await snapshot();
     await rm(".calavera/packages", { recursive: true });
@@ -261,30 +262,6 @@ test("apply rebuilds a locked package that the cache serves with the locked byte
     );
 
     assert.deepEqual(await snapshot(), installed);
-  });
-});
-
-test("artifacts install keeps naming the integrity the artifact lock records when it refuses other bytes (#655, #1364)", async () => {
-  await inProject(async () => {
-    await applyRecipeObject(recipe, applyOptions, mirrorRegistry("0.1.0"));
-    await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
-
-    await assert.rejects(
-      () =>
-        runArtifactCommand(
-          { config: "calavera.config.json", dryRun: false, artifactAction: "install" },
-          mirrorRegistry("0.1.0", { pinnedIntegrity: CHANGED_INTEGRITY }),
-        ),
-      (/** @type {Error} */ error) => {
-        assertNamesTheMismatch(error.message, APPROVED_INTEGRITY);
-        assert.ok(
-          error.message.includes(
-            `but the artifact lock records ${APPROVED_INTEGRITY} for that version`,
-          ),
-        );
-        return true;
-      },
-    );
   });
 });
 

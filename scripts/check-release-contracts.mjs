@@ -100,6 +100,8 @@ assert.equal(
 assert.match(rootPackage.scripts["release:contracts"], /release-orchestrator\.test\.mjs/);
 assert.match(rootPackage.scripts["release:contracts"], /move-next-tag\.test\.mjs/);
 assert.match(rootPackage.scripts["release:contracts"], /publish-workflow\.test\.mjs/);
+// Without this test, the smoke test runs only after a publish and goes out of date (#1661).
+assert.match(rootPackage.scripts["release:contracts"], /scripts\/release-smoke\.test\.mjs/);
 assert.equal(
   semver.valid(rootPackage.devDependencies.fledgling),
   rootPackage.devDependencies.fledgling,

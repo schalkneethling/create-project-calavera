@@ -37,7 +37,7 @@ test("the note keeps the person's file in every case and names the artifact only
     unrecordedFileNote(
       ID,
       { path: SKILL, comparedVersion, matches, notCompared },
-      { recipe, config: CONFIG },
+      { recipe, config: CONFIG, isModeUnknown: false },
     );
   const keep = (/** @type {string} */ name) =>
     `To keep your file, rename or move it, deselect ${name}, or move its contents into a file of your own.`;
@@ -75,7 +75,7 @@ test("the note keeps the person's file in every case and names the artifact only
       /** @type {string | null} */ (why),
     );
     assert.ok(!detail.includes(ID), detail);
-    assert.ok(!message.includes("--reown-managed-file"), message);
+    assert.ok(!message.includes("--force"), message);
   }
   // A recipe saved elsewhere is named in the dry-run command.
   assert.match(
@@ -87,7 +87,7 @@ test("the note keeps the person's file in every case and names the artifact only
         matches: null,
         notCompared: "there is no artifact cache",
       },
-      { recipe, config: "c/r.json" },
+      { recipe, config: "c/r.json", isModeUnknown: false },
     ).message,
     /Run npm create project-calavera apply -- --dry-run --config c\/r\.json to see/,
   );
@@ -162,7 +162,7 @@ test("both doctors print the same note for an unrecorded file, offline, and writ
       matches: null,
       notCompared: "the artifact cache cannot supply it offline (ENOTCACHED)",
     },
-    { recipe: { packageManager: "npm" }, config: CONFIG },
+    { recipe: { packageManager: "npm" }, config: CONFIG, isModeUnknown: false },
   );
 
   const artifactsDoctor = await runCli(directory, ["artifacts", "doctor", "--json"], registry.url);

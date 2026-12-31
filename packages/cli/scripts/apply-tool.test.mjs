@@ -22,6 +22,7 @@ import {
   expectedApplyPlan,
   payloadOnlyCopyHash,
   snapshotDirectory,
+  startManaged,
 } from "./project-snapshot.mjs";
 import {
   copyReleaseFixture,
@@ -109,6 +110,7 @@ async function recipeOn(root) {
 
 test("the dry run of apply --tool changes no file and shows the recipe change with every other planned write", async () => {
   await inProject(recipeText(), async ({ root, cli }) => {
+    await startManaged(root);
     const before = await snapshotDirectory(root);
 
     const preview = await cli(["apply", "--tool", "html-validate", "--dry-run", "--yes"]);
@@ -142,6 +144,7 @@ test("the dry run of apply --tool changes no file and shows the recipe change wi
 
 test("apply --tool adds the ids to the recipe, keeping the rest of its text as written, and applies them", async () => {
   await inProject(recipeText(), async ({ root, cli }) => {
+    await startManaged(root);
     const label = integrationCatalog.find(({ id }) => id === "knip")?.label;
     assert.ok(label);
 
@@ -181,6 +184,7 @@ test("apply --tool adds the ids to the recipe, keeping the rest of its text as w
 
 test("an id the recipe already selects changes no file: apply --tool plans and writes what apply does", async () => {
   await inProject(recipeText(), async ({ root, cli }) => {
+    await startManaged(root);
     const plain = JSON.parse((await cli(["apply", "--dry-run", "--yes", "--json"])).stdout);
     const withTool = JSON.parse(
       (
@@ -231,16 +235,32 @@ test("an id the catalog refuses for this project stops before anything is writte
     const before = await snapshotDirectory(root);
 
     for (const args of [["--dry-run"], []]) {
-      const stopped = await cli(["apply", "--tool", "fast-check", "--yes", ...args]);
+      const stopped = await cli(["apply", "--tool", "stryker", "--yes", ...args]);
       assert.notEqual(stopped.code, 0);
-      assert.match(stopped.stderr, /fast-check needs a project that Vite\+ manages/);
+      assert.match(stopped.stderr, /stryker needs a project that Vite\+ manages/);
       assert.deepEqual(await snapshotDirectory(root), before);
     }
   });
 });
 
+// #1659: fast-check needs no Vite+, so a managed project without it takes the id.
+test("apply --tool fast-check in a project that Vite+ does not manage passes the dry run and apply", async () => {
+  await inProject(recipeText(), async ({ root, cli }) => {
+    await startManaged(root);
+
+    const preview = await cli(["apply", "--tool", "fast-check", "--dry-run", "--yes"]);
+    assert.equal(preview.code, 0, preview.stderr);
+    assert.ok(preview.stdout.includes("npm install --save-dev fast-check"), preview.stdout);
+
+    const applied = await cli(["apply", "--tool", "fast-check", "--yes", "--no-install"]);
+    assert.equal(applied.code, 0, applied.stderr);
+    assert.deepEqual(JSON.parse(await recipeOn(root)).integrations, ["editorconfig", "fast-check"]);
+  });
+});
+
 test("apply --tool with a recipe from outside the project stops before anything is written", async () => {
   await inProject(recipeText(), async ({ root, outer, cli }) => {
+    await startManaged(root);
     await rm(join(root, "calavera.config.json"));
     const outside = join(outer, "recipe.json");
     await writeFile(outside, recipeText());
@@ -259,6 +279,7 @@ test("apply --tool with a recipe from outside the project stops before anything 
 test("the dry run's apply plan covers the added ids, and an apply whose --tool list differs stops", async () => {
   const text = recipeText(`,\n    "ai": [{ "id": "${GOAL}" }]`);
   await inProject(text, async ({ root, cli }) => {
+    await startManaged(root);
     const before = await snapshotDirectory(root);
 
     const preview = await cli(["apply", "--tool", "knip", "--dry-run", "--yes", "--no-install"]);
@@ -314,6 +335,7 @@ test("the dry run's apply plan covers the added ids, and an apply whose --tool l
 
 test("vp create application that already uses Calavera: apply --tool adds Bombadil and fast-check and keeps every integration it had", async () => {
   await using fixture = await copyReleaseFixture("application");
+  await startManaged(fixture.root);
   await using logs = await createTemporaryFixture("apply-tool-install", {});
   const logPath = join(logs.root, "vp.log");
   await writeVitePlusStub(fixture.root, { logPath });
@@ -404,13 +426,13 @@ function cliOptions(
     json: true,
     noInstall: true,
     assumeYes: true,
-    reownManagedFiles: [],
     integrations,
   };
 }
 
 test("in process: apply --tool plans and writes the added ids, deduplicated, in catalog order", async () => {
   await inProject(recipeText(), async ({ root }) => {
+    await startManaged(root);
     await inDirectory(root, async () => {
       const before = await snapshotDirectory(root);
       const preview = await applyRecipe(
@@ -444,6 +466,7 @@ test("in process: apply --tool plans and writes the added ids, deduplicated, in 
 
 test("in process: update ignores --tool, and apply without it plans no recipe change", async () => {
   await inProject(recipeText(), async ({ root }) => {
+    await startManaged(root);
     await inDirectory(root, async () => {
       for (const options of [cliOptions(["knip"], { command: "update" }), cliOptions([])]) {
         const result = await applyRecipe(options);
@@ -460,6 +483,7 @@ test("in process: update ignores --tool, and apply without it plans no recipe ch
 
 test("in process: apply --tool with a recipe from outside the project names the two commands to run instead", async () => {
   await inProject(recipeText(), async ({ root, outer }) => {
+    await startManaged(root);
     await rm(join(root, "calavera.config.json"));
     const outside = join(outer, "recipe.json");
     await writeFile(outside, recipeText());
@@ -512,6 +536,7 @@ test("in process: an id another selected integration already includes changes no
 test("in process: a value typed during apply --tool changes only its own member of the recipe's text", async () => {
   await using fixture = await copyReleaseFixture("library");
   const root = fixture.root;
+  await startManaged(root);
   const text = recipeText().replace('"packageManager": "npm"', '"packageManager": "pnpm"');
   await writeFile(join(root, "calavera.config.json"), text);
   const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
@@ -635,6 +660,7 @@ for (const [name, integrations, tools] of [
 ]) {
   test(`in process: an edit saved to the recipe while ${name} waits at a prompt is kept, and apply stops before writing the recipe (#1568)`, async () => {
     await using fixture = await copyReleaseFixture("library");
+    await startManaged(fixture.root);
     const path = join(fixture.root, "calavera.config.json");
     const text = recipeText()
       .replace('"packageManager": "npm"', '"packageManager": "pnpm"')

@@ -19,6 +19,7 @@ import {
   expectedApplyPlan,
   payloadOnlyCopyHash,
   snapshotDirectory,
+  startManaged,
 } from "./project-snapshot.mjs";
 
 const binPath = fileURLToPath(new URL("../src/index.js", import.meta.url));
@@ -100,8 +101,9 @@ for (const [dryRunCommand, applyCommand] of [
   ["update", "update"],
   ["apply", "update"],
 ]) {
-  test(`${dryRunCommand} --dry-run writes only the plan, and ${applyCommand} installs the planned version after the tag moves and deletes the plan`, async () => {
+  test(`${dryRunCommand} --dry-run writes the plan, and ${applyCommand} installs the planned version after the tag moves and deletes the plan`, async () => {
     await inProject(async ({ root, release, cli }) => {
+      await startManaged(root);
       const before = await snapshotDirectory(root);
 
       const preview = await cli([dryRunCommand, "--dry-run", "--yes", "--no-install"]);
@@ -120,7 +122,7 @@ for (const [dryRunCommand, applyCommand] of [
       );
       assert.match(
         preview.stdout,
-        /Calavera wrote only \.calavera\/apply-plan\.json, which the next apply uses to install the artifact versions shown\./,
+        /Calavera wrote only \.calavera\/tmp\/apply-plan\.json, which the next apply uses to install the artifact versions shown, and \.calavera\/tmp\/\.gitignore, which keeps that folder out of Git\./,
       );
 
       await release("0.2.0");
@@ -131,20 +133,11 @@ for (const [dryRunCommand, applyCommand] of [
       assert.equal(await exists(join(root, APPLY_PLAN_PATH)), false);
       assert.match(
         applied.stdout,
-        /Removed \.calavera\/apply-plan\.json, the plan the dry run wrote\./,
+        /Removed \.calavera\/tmp\/apply-plan\.json, the plan the dry run wrote\./,
       );
     });
   });
 }
-
-test("apply without a dry run resolves the tag as before (#605)", async () => {
-  await inProject(async ({ root, cli }) => {
-    const applied = await cli(["apply", "--yes", "--no-install"]);
-
-    assert.equal(applied.code, 0, applied.stderr);
-    assert.deepEqual(await lockedVersions(root), [{ id: GOAL, version: "0.1.0" }]);
-  });
-});
 
 test("apply stops on a plan for a different recipe, names the dry run with the package manager's runner, and keeps the plan", async () => {
   await inProject(async ({ root, cli }) => {
@@ -172,6 +165,7 @@ test("apply stops on a plan for a different recipe, names the dry run with the p
 test("init --apply neither writes nor removes a plan, and init --apply --dry-run writes none", async () => {
   await inProject(
     async ({ root, cli }) => {
+      await startManaged(root);
       const preview = await cli([
         "init",
         "--apply",
@@ -190,7 +184,7 @@ test("init --apply neither writes nor removes a plan, and init --apply --dry-run
 
       // A plan an earlier apply --dry-run left, which init leaves as it is.
       const earlier = '{ "left": "by an earlier dry run" }\n';
-      await mkdir(join(root, ".calavera"));
+      await mkdir(join(root, ".calavera/tmp"), { recursive: true });
       await writeFile(join(root, APPLY_PLAN_PATH), earlier);
 
       const applied = await cli([

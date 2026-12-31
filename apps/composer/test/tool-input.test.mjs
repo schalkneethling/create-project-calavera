@@ -60,6 +60,7 @@ const VALID = {
       "stylelint-baseline": { available: "widely", severity: "error" },
       "html-validate": { quality: false },
       stryker: { testRunner: "node:test", testFiles: ["test/*.test.mjs"] },
+      bombadil: { build: ["next", "build"], serve: ["next", "start", "-p", "{port}"], path: "/a" },
       "github-repository-controls": {
         repository: "owner/name",
         defaultBranch: "main",

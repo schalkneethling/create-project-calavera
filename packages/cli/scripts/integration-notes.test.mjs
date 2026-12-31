@@ -1,7 +1,7 @@
 // Issue #735: the Composer and the MCP server say where an integration works. The notes come
-// from catalog metadata (`appliesAt`, `requiresVitePlus`, `standaloneScript`), so a client that
-// lists or describes an integration reads the Vite+ requirement, the `test:mutation` script, and
-// the workspace-member scope without reading the README.
+// from catalog metadata (`appliesAt`, `requiresVitePlus`, `requiresVitePlusOrServeCommand`,
+// `standaloneScript`, `existingCodeScript`), so a client that lists or describes an integration reads the Vite+
+// requirement, the `test:mutation` script, and the workspace-member scope without the README.
 import assert from "node:assert/strict";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -47,8 +47,8 @@ test("github-repository-controls keeps only its repository-root note", () => {
 
 test("an integration without placement metadata has no notes", () => {
   const withoutMetadata = integrationCatalog.filter(
-    ({ appliesAt, requiresVitePlus, standaloneScript }) =>
-      !appliesAt && !requiresVitePlus && !standaloneScript,
+    ({ appliesAt, requiresVitePlus, standaloneScript, existingCodeScript }) =>
+      !appliesAt && !requiresVitePlus && !standaloneScript && !existingCodeScript,
   );
 
   assert.ok(withoutMetadata.length > 0);
@@ -57,6 +57,18 @@ test("an integration without placement metadata has no notes", () => {
     assert.deepEqual(integration?.notes, [], id);
     assert.equal(integration?.description.includes("Applies"), false, id);
   }
+});
+
+test("typescript-types-rules says that its script also checks existing files, and explain_recipe repeats it", async () => {
+  const note =
+    "Adds a lint:types script, which also checks existing files, so it, and quality with it, may fail until their findings are addressed.";
+  assert.deepEqual(describeIntegrationResponse("typescript-types-rules").notes, [note]);
+
+  const explained = await callMcpTool("explain_recipe", {
+    recipe: buildRecipe("minimal", ["typescript-types-rules"], "npm"),
+  });
+  const { reason } = explained.integrations.find(({ id }) => id === "typescript-types-rules");
+  assert.ok(reason.includes(note), reason);
 });
 
 test("list_integrations, describe_integration, and explain_recipe carry the stryker notes", async () => {
@@ -103,6 +115,9 @@ test("the script the note names is the script apply plans", async () => {
 // Issue #1498: the Bombadil integration reaches people and agents through the same notes. The
 // platforms note reads the catalog entry's `platforms`, named as the dry run names them.
 const bombadil = integrationCatalog.find(({ id }) => id === "bombadil");
+// ADR-0037 Decision 2: without Vite+, the recipe records the command that serves the app.
+const serveNote =
+  "Needs a project that Vite+ manages, or the command that serves the app, recorded in integrationOptions.bombadil.serve.";
 const exploreNote = "Adds a test:explore script, which quality does not run.";
 const platformNote =
   "Its tool runs only on macOS on Apple silicon, Linux on x64, and Linux on arm64.";
@@ -110,7 +125,7 @@ const platformNote =
 test("bombadil lists its conditions as notes, with the platforms after the script", () => {
   const { notes, description } = describeIntegrationResponse("bombadil");
 
-  assert.deepEqual(notes, [viteNote, exploreNote, platformNote, packageNote]);
+  assert.deepEqual(notes, [serveNote, exploreNote, platformNote, packageNote]);
   assert.ok(description.includes("Status: experimental."), description);
   assert.ok(description.endsWith(` ${notes.join(" ")}`), description);
 });
@@ -125,8 +140,16 @@ test("the Composer's bombadil row reads Experimental from the catalog status", (
 test("list_integrations tells an agent to show the notes and the experimental status", () => {
   const description = recipeToolDescriptions.list_integrations;
 
-  for (const phrase of ["status and notes", "experimental", "platforms"]) {
+  for (const phrase of ["status and notes", "experimental", "platforms", "serves the app"]) {
     assert.ok(description.includes(phrase), `list_integrations does not mention ${phrase}`);
+  }
+});
+
+test("the integrationOptions input tells an agent what bombadil records", () => {
+  const description = recipeToolInputDescriptions.integrationOptions;
+
+  for (const phrase of ["Bombadil", "serve", "build", "path", "{port}", "confirm"]) {
+    assert.ok(description.includes(phrase), `integrationOptions does not mention ${phrase}`);
   }
 });
 
@@ -436,16 +459,24 @@ for (const { source, url } of bundledSkillCopies) {
     ]) {
       assert.ok(guidance[0].includes(fact), `${source} does not name ${fact} for bombadil`);
     }
+    // ADR-0037 Decision 2: the agent proposes the commands, and the person confirms them.
+    const commands = skill
+      .split("\n")
+      .filter((line) => line.includes("integrationOptions.bombadil"));
+    assert.equal(commands.length, 1, `${source} has no single line about bombadil's commands`);
+    for (const fact of ["`serve`", "`build`", "`path`", "`{port}`", "confirm", "scripts"]) {
+      assert.ok(commands[0].includes(fact), `${source} does not name ${fact} for the commands`);
+    }
   });
 }
 
-// Issue #1504: fast-check reaches the same surfaces through its catalog entry alone. It needs
-// Vite+, applies at the package level, adds no script, and lists no test runners, because one
+// Issue #1504: fast-check reaches the same surfaces through its catalog entry alone. It
+// applies at the package level, adds no script, and lists no test runners, because one
 // package serves every runner (ADR-0028 Decision 3).
 test("fast-check lists its conditions as notes, with no script, platforms, or runner choice", () => {
   const { notes, description, testRunners } = describeIntegrationResponse("fast-check");
 
-  assert.deepEqual(notes, [viteNote, packageNote]);
+  assert.deepEqual(notes, [packageNote]);
   assert.equal(testRunners, undefined);
   assert.ok(description.includes("Status: optional."), description);
   assert.ok(description.endsWith(` ${notes.join(" ")}`), description);
@@ -461,9 +492,9 @@ test("list_integrations, describe_integration, and explain_recipe carry the fast
   const reason = explained.integrations.find(({ id }) => id === "fast-check").reason;
 
   for (const text of [fromList.description, described.description, reason]) {
-    assert.ok(text.includes(`${viteNote} ${packageNote}`), text);
+    assert.ok(text.includes(packageNote), text);
   }
-  assert.deepEqual(fromList.notes, [viteNote, packageNote]);
+  assert.deepEqual(fromList.notes, [packageNote]);
   assert.equal(fromList.testRunners, undefined);
   assert.deepEqual(described.dependencies, fastCheck?.dependencies);
 });

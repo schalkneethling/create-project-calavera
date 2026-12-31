@@ -1,3 +1,8 @@
 # The agent guidance fixtures are byte-exact texts that earlier releases wrote.
 # Checking them out with other line endings would change their digests.
 packages/cli/fixtures/agent-guidance/** -text
+# The static rules are byte-exact copies, and a test compares their hashes with source.json.
+packages/cli/src/templates/static-rules/** -text
+
+# A byte-exact copy of the source repository's skill, which a test holds to its hash.
+packages/artifacts/skill-typescript-types/payload/typescript-types/SKILL.md -text

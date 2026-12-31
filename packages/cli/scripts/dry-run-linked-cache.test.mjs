@@ -40,6 +40,7 @@ import {
   assertOnlyApplyPlanWritten,
   expectedApplyPlan,
   snapshotDirectory,
+  startManaged,
 } from "./project-snapshot.mjs";
 import { STAGING_ROOT } from "../src/staging-leftovers.js";
 
@@ -51,8 +52,9 @@ const recipe = { ...buildRecipe("minimal", [], "npm"), ai: [{ id: ID }] };
 const isRoot = process.getuid?.() === 0;
 
 /**
- * Runs `callback` in a new project that holds only a package.json and a recipe selecting `ID`,
- * with a separate folder outside the project for the cache link to point to.
+ * Runs `callback` in a new managed project that holds a package.json and a recipe selecting `ID`,
+ * with a separate folder outside the project for the cache link to point to. Only a managed project
+ * keeps the lock, the package copies, and the cache that every test here needs.
  *
  * @param {(paths: { project: string, outside: string }) => Promise<void>} callback
  */
@@ -64,6 +66,7 @@ async function inProject(callback) {
   try {
     await writeFile("package.json", `${JSON.stringify({ name: "fixture", scripts: {} })}\n`);
     await writeFile(CONFIG, `${JSON.stringify(recipe, null, 2)}\n`);
+    await startManaged();
     await callback({
       project: await realpath(project.path),
       outside: await realpath(outside.path),
@@ -91,7 +94,7 @@ async function installArtifact() {
 /**
  * Replaces the project's artifact cache with one whose folder `link` is a symbolic link to
  * `outside`, and removes `.calavera/packages`, so the next apply rebuilds the locked package
- * through the cache. `.calavera/cache/npm` is a real folder unless `link` is it or its parent.
+ * through the cache. `.calavera/cache/npm` is a real folder unless `link` is it.
  *
  * @param {string} link
  * @param {string} outside
@@ -104,20 +107,19 @@ async function linkCacheAndRemovePackages(link, outside) {
   await rm(".calavera/packages", { recursive: true });
 }
 
-// Each linked folder, the folder of the dry run's cache copy that it becomes, and the folder of the
-// link target that holds the cached file.
+// Each linked folder, and the folder of the dry run's cache copy that it becomes: the root of the
+// copy, and a folder inside it. A link at `.calavera/cache` needs no case, because the root of the
+// copy is then a real folder.
 const CASES = [
-  { link: CACHE_PATH, inCopy: "", inTarget: "" },
-  { link: ".calavera/cache", inCopy: "", inTarget: "npm" },
-  { link: `${CACHE_PATH}/nested`, inCopy: "nested", inTarget: "" },
+  { link: CACHE_PATH, inCopy: "" },
+  { link: `${CACHE_PATH}/nested`, inCopy: "nested" },
 ];
 
-for (const { link, inCopy, inTarget } of CASES) {
+for (const { link, inCopy } of CASES) {
   test(`apply --dry-run copies the files of a linked ${link} into its cache, so the lookup never reads or writes through the link`, async () => {
     await inProject(async ({ project, outside }) => {
       await installArtifact();
-      await mkdir(join(outside, inTarget), { recursive: true });
-      await writeFile(join(outside, inTarget, "index-v5"), "cached\n");
+      await writeFile(join(outside, "index-v5"), "cached\n");
       await linkCacheAndRemovePackages(link, outside);
       const projectBefore = await snapshotDirectory(project);
       const outsideBefore = await snapshotDirectory(outside);
@@ -155,18 +157,14 @@ for (const { link, inCopy, inTarget } of CASES) {
 // whole cache. The dry run's copy leaves each out, so it decides as apply does, which never reads
 // them. The last two are entries the copy keeps but must still remove afterward, or must not copy
 // into itself. `make` adds the entry to `folder`, the cache folder, and returns how to undo what it
-// changed outside the cache, or a permission change, so the temporary folders can be removed.
+// changed outside the cache, or a permission change, so the temporary folders can be removed. Each
+// entry stands for one check of the copy. A link to itself has no case, because it fails the check a
+// link that leads nowhere fails, and the test of `cacheCopyLeavesOut` covers its code.
 const CACHE_ENTRIES = [
   {
     entry: "a link that leads nowhere",
     make: async (/** @type {string} */ folder) => {
       await symlink(join(folder, "missing"), join(folder, "dangling"));
-    },
-  },
-  {
-    entry: "a link to itself",
-    make: async (/** @type {string} */ folder) => {
-      await symlink(join(folder, "self"), join(folder, "self"));
     },
   },
   {
@@ -249,99 +247,78 @@ async function outcomeOf(run) {
 
 /**
  * Makes `.calavera/cache/npm` hold the entry npm reads for the locked package, `index-v5`, and
- * `make`'s entry. When `linked`, the cache is a symbolic link to `outside`, which holds both.
+ * `make`'s entry.
  *
- * @param {{ linked: boolean, outside: string, make: (folder: string) => Promise<(() => Promise<void>) | void> }} options
+ * @param {(folder: string) => Promise<(() => Promise<void>) | void>} make
  */
-async function prepareCache({ linked, outside, make }) {
+async function prepareCache(make) {
   await rm(".calavera/cache", { recursive: true, force: true });
-  await mkdir(dirname(CACHE_PATH), { recursive: true });
-  if (linked) {
-    await symlink(outside, CACHE_PATH, "dir");
-  } else {
-    await mkdir(CACHE_PATH);
-  }
-  const folder = linked ? outside : resolve(CACHE_PATH);
+  await mkdir(CACHE_PATH, { recursive: true });
+  const folder = resolve(CACHE_PATH);
   await writeFile(join(folder, "index-v5"), "cached\n");
   return await make(folder);
 }
 
 for (const { entry, skip, make } of CACHE_ENTRIES) {
-  for (const linked of [false, true]) {
-    const cache = linked ? "a linked cache" : "a cache";
-    test(
-      `apply --dry-run and apply both rebuild a locked package from ${cache} that holds ${entry}`,
-      { skip, timeout: 60_000 },
-      async (t) => {
-        await inProject(async ({ outside }) => {
-          await installArtifact();
-          const undo = await prepareCache({ linked, outside, make });
-          try {
-            await rm(".calavera/packages", { recursive: true });
-            const folders = recordTemporaryFolders(t, "calavera-locked-artifact-");
-            const stub = stubRegistry(new Map());
-            /** @type {string[]} */
-            const cached = [];
-            const registry = {
-              ...stub,
-              // Reads only the entry it needs, as npm's offline lookup does.
-              resolve: async (/** @type {Parameters<typeof stub.resolve>[0]} */ request) => {
-                cached.push(await readFile(join(request.cache, "index-v5"), "utf8"));
-                return stub.resolve(request);
-              },
-            };
+  test(
+    `apply --dry-run and apply both rebuild a locked package from a cache that holds ${entry}`,
+    { skip, timeout: 60_000 },
+    async (t) => {
+      await inProject(async () => {
+        await installArtifact();
+        const undo = await prepareCache(make);
+        try {
+          await rm(".calavera/packages", { recursive: true });
+          const folders = recordTemporaryFolders(t, "calavera-locked-artifact-");
+          const stub = stubRegistry(new Map());
+          /** @type {string[]} */
+          const cached = [];
+          const registry = {
+            ...stub,
+            // Reads only the entry it needs, as npm's offline lookup does.
+            resolve: async (/** @type {Parameters<typeof stub.resolve>[0]} */ request) => {
+              cached.push(await readFile(join(request.cache, "index-v5"), "utf8"));
+              return stub.resolve(request);
+            },
+          };
 
-            const dryRun = await outcomeOf(() =>
-              applyRecipeObject(recipe, dryRunOptions, registry),
-            );
-            const applied = await outcomeOf(() =>
-              applyRecipeObject(recipe, applyOptions, registry),
-            );
+          const dryRun = await outcomeOf(() => applyRecipeObject(recipe, dryRunOptions, registry));
+          const applied = await outcomeOf(() => applyRecipeObject(recipe, applyOptions, registry));
 
-            assert.deepEqual({ dryRun, applied }, { dryRun: "done", applied: "done" });
-            assert.deepEqual(cached, ["cached\n", "cached\n"]);
-            await assertRemoved(folders, 2);
-          } finally {
-            await undo?.();
-          }
-        });
-      },
-    );
-
-    test(
-      `apply --dry-run lists the same .calavera/.staging decision as apply for ${cache} that holds ${entry}`,
-      { skip, timeout: 60_000 },
-      async (t) => {
-        await inProject(async ({ outside }) => {
-          await installArtifact();
-          await mkdir(STAGING_ROOT, { recursive: true });
-          await cp(`.calavera/packages/${ID}/0.1.0`, `${STAGING_ROOT}/${ID}`, { recursive: true });
-          const undo = await prepareCache({ linked, outside, make });
-          try {
-            const registry = stubRegistry(new Map());
-            const folders = recordTemporaryFolders(t, "calavera-staging-check-");
-
-            const dryRun = await applyRecipeObject(recipe, dryRunOptions, registry);
-            const applied = await applyRecipeObject(recipe, applyOptions, registry);
-
-            assert.deepEqual(dryRun.stagingLeftovers, applied.stagingLeftovers);
-            assert.deepEqual(
-              [dryRun.temporaryFolderLeftovers, applied.temporaryFolderLeftovers],
-              [[], []],
-            );
-            await assertRemoved(folders, 2);
-            assert.deepEqual(
-              applied.stagingLeftovers.map(({ path, action }) => ({ path, action })),
-              [{ path: `${STAGING_ROOT}/${ID}`, action: "remove" }],
-            );
-          } finally {
-            await undo?.();
-          }
-        });
-      },
-    );
-  }
+          assert.deepEqual({ dryRun, applied }, { dryRun: "done", applied: "done" });
+          assert.deepEqual(cached, ["cached\n", "cached\n"]);
+          await assertRemoved(folders, 2);
+        } finally {
+          await undo?.();
+        }
+      });
+    },
+  );
 }
+
+// The check of `.calavera/.staging` rebuilds the package through the same function as the tests
+// above, so one entry of the cache is enough here.
+test("apply --dry-run lists the same .calavera/.staging decision as apply for a cache that holds a link that leads nowhere", async (t) => {
+  await inProject(async () => {
+    await installArtifact();
+    await mkdir(STAGING_ROOT, { recursive: true });
+    await cp(`.calavera/packages/${ID}/0.1.0`, `${STAGING_ROOT}/${ID}`, { recursive: true });
+    await prepareCache((folder) => symlink(join(folder, "missing"), join(folder, "dangling")));
+    const registry = stubRegistry(new Map());
+    const folders = recordTemporaryFolders(t, "calavera-staging-check-");
+
+    const dryRun = await applyRecipeObject(recipe, dryRunOptions, registry);
+    const applied = await applyRecipeObject(recipe, applyOptions, registry);
+
+    assert.deepEqual(dryRun.stagingLeftovers, applied.stagingLeftovers);
+    assert.deepEqual([dryRun.temporaryFolderLeftovers, applied.temporaryFolderLeftovers], [[], []]);
+    await assertRemoved(folders, 2);
+    assert.deepEqual(
+      applied.stagingLeftovers.map(({ path, action }) => ({ path, action })),
+      [{ path: `${STAGING_ROOT}/${ID}`, action: "remove" }],
+    );
+  });
+});
 
 /**
  * Makes `cp` fail with `code` from the `failFrom`th copy of the project's artifact cache on, as a

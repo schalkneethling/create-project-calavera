@@ -73,14 +73,24 @@ export async function removeTemporaryFolder(folder) {
 
 /**
  * Gives the owner read, write, and search permission on `folder` and on every folder inside it.
- * Symbolic links are not followed, so a link to a folder outside is left as it is.
+ * Symbolic links are not followed, so a link to a folder outside is left as it is. An entry that is
+ * gone needs no permission: `rm` rejects at the first error while its other removals still run, so
+ * they can remove an entry at any moment here (#1626).
  * @param {string} folder
  */
 async function restoreFolderPermissions(folder) {
-  const stats = await lstat(folder);
-  if (!stats.isDirectory()) return;
-  // The owner can change a folder's mode without any permission on the folder itself, and must,
-  // before readdir can list a folder without read or search permission.
-  await chmod(folder, stats.mode | 0o700);
-  for (const name of await readdir(folder)) await restoreFolderPermissions(join(folder, name));
+  /** @type {string[]} */
+  let names;
+  try {
+    const stats = await lstat(folder);
+    if (!stats.isDirectory()) return;
+    // The owner can change a folder's mode without any permission on the folder itself, and must,
+    // before readdir can list a folder without read or search permission.
+    await chmod(folder, stats.mode | 0o700);
+    names = await readdir(folder);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
+    throw error;
+  }
+  for (const name of names) await restoreFolderPermissions(join(folder, name));
 }

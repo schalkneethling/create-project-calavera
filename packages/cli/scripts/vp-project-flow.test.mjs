@@ -32,7 +32,11 @@ import { textHash } from "../src/utils/hash.js";
 import { writeMcpServersJsonConfig } from "../src/utils/mcp-config.js";
 import { loadProjectFormatter } from "../src/utils/project-formatter.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
-import { assertOnlyApplyPlanWritten, expectedApplyPlan } from "./project-snapshot.mjs";
+import {
+  assertOnlyApplyPlanWritten,
+  expectedApplyPlan,
+  startManaged,
+} from "./project-snapshot.mjs";
 import { isRemovedToolchainId } from "./removed-toolchain-ids.mjs";
 import {
   copyReleaseFixture,
@@ -267,6 +271,8 @@ function plannedScripts(changes) {
  */
 async function runFlow({ directory, integrations, quality, guard }, root) {
   const project = join(root, directory);
+  // The flow reads the records apply keeps, which only a managed project has.
+  await startManaged(project);
   await seedViteHooks(root);
   // The bootstrap's registration step, with the writer `--init --mcp-harness
   // claude-code` calls and the project's own vp fmt it formats with, so the flow
@@ -408,12 +414,13 @@ async function runFlow({ directory, integrations, quality, guard }, root) {
     );
 
     const after = await snapshotTree(root);
-    // Apply changes package.json, and with the guard it inserts a block into the
-    // seeded pre-commit script and appends the artifact cache block to the
+    // Apply changes package.json and the state the project started with, and with the guard it
+    // inserts a block into the seeded pre-commit script and appends the artifact cache block to the
     // template's .gitignore (#841); every other file it did not plan stays as it was.
     const gitignorePath = join(directory, ".gitignore");
     const edited = new Set([
       manifestPath,
+      join(directory, ".calavera/state.json"),
       ...(guard ? [".vite-hooks/pre-commit", gitignorePath] : []),
     ]);
     for (const [path, contents] of before) {
@@ -428,8 +435,8 @@ async function runFlow({ directory, integrations, quality, guard }, root) {
       );
       assert.equal(
         after.get(gitignorePath)?.toString("utf8"),
-        // ADR-0024, Decision 5: the block also lists the apply plan and its temporary files.
-        `${templateGitignore}# calavera:artifact-cache:start\n.calavera/cache/\n.calavera/artifact-transaction.lock\n.calavera/artifact-transaction.lock.*.tmp\n.calavera/artifact-transaction.lock.*.takeover\n.calavera/apply-plan.json\n.calavera/apply-plan.json.*.tmp\n# calavera:artifact-cache:end\n`,
+        // ADR-0030, Decision 9: the plan needs no line, because its folder ignores itself.
+        `${templateGitignore}# calavera:artifact-cache:start\n.calavera/cache/\n.calavera/artifact-transaction.lock\n.calavera/artifact-transaction.lock.*.tmp\n.calavera/artifact-transaction.lock.*.takeover\n# calavera:artifact-cache:end\n`,
       );
     }
 
@@ -450,12 +457,15 @@ for (const flowCase of cases) {
     );
     const findings = secondDryRun.result.projectInspection.findings;
 
-    // No content drift: nothing conflicts with or re-owns a managed file, and
-    // the plan is exactly the one the user approved, each change now unchanged.
+    // H0 and #548: no content drift. The second dry run warns about no file or script
+    // Calavera recorded, nothing conflicts with or replaces a managed file, and the plan is
+    // exactly the one the user approved, each change now unchanged.
     assert.deepEqual(
       findings.filter(
         ({ severity, kind }) =>
-          severity === "error" || kind === "managed-file-conflict" || kind === "managed-file-reown",
+          severity !== "info" ||
+          kind === "managed-file-conflict" ||
+          kind === "managed-file-overwrite",
       ),
       [],
     );
@@ -513,29 +523,6 @@ test("vp create monorepo member packages/utils: dry_run_apply and apply_recipe r
 
   assert.deepEqual(await snapshotTree(fixture.root), before, "the refusal changed a file");
 });
-
-// H0 and #548: once the recipe is applied, a second dry run reports every
-// planned write and script update as unchanged, and warns about none of the
-// files or scripts Calavera itself recorded.
-for (const flowCase of cases) {
-  test(`vp create ${flowCase.name}: a second dry run after apply reports no changes and no drift`, async () => {
-    await using fixture = await copyRepositoryFixture(flowCase.fixture);
-    const { recipe } = await runFlow(flowCase, fixture.root);
-
-    const secondDryRun = await inDirectory(join(fixture.root, flowCase.directory), () =>
-      callMcpTool("dry_run_apply", { recipe }, registry()),
-    );
-
-    assert.deepEqual(
-      secondDryRun.result.changes.filter(({ type }) => type === "write" || type === "update"),
-      [],
-    );
-    assert.deepEqual(
-      secondDryRun.result.projectInspection.findings.filter(({ severity }) => severity !== "info"),
-      [],
-    );
-  });
-}
 
 // #618 and ADR-0012: in a vp create project, apply_recipe installs the
 // recipe's development dependencies with the project's own vp add -D, which
@@ -597,7 +584,9 @@ for (const flowCase of cases) {
 // that is not a real repository, so the hook scripts and .claude/settings.json
 // are checked as text; whether Git runs them belongs to the guard's own tests
 // and the readiness check.
-const rootCases = cases.filter(({ guard }) => guard);
+// The text each case below checks does not depend on the project's shape, and runFlow checks the
+// recorded files of every shape, so these cases use the library alone.
+const [libraryCase] = cases;
 const memberCase = cases.find(({ guard }) => !guard);
 const guardFragmentPath = fileURLToPath(
   new URL(
@@ -620,145 +609,120 @@ async function afterApply(flowCase, check) {
   await check({ ...flow, root: fixture.root, project: join(fixture.root, flowCase.directory) });
 }
 
-for (const flowCase of rootCases) {
-  test(`vp create ${flowCase.name}: Given .vite-hooks/pre-commit holding vp staged, when the flow runs with the guard and the Knip integration, then the apply result lists the skill directory, the three .vite-hooks scripts, and .claude/settings.json, and .calavera/state.json records all of them`, async () => {
-    await afterApply(flowCase, async ({ applied, project }) => {
-      const listed = applied.result.changes.map(({ path }) => path);
-      for (const path of [guardSkillDirectory, ...guardHookScripts, guardSettingsPath]) {
-        assert.ok(listed.includes(path), `the apply result does not list ${path}`);
+test("vp create library: Given .vite-hooks/pre-commit holding vp staged, when the flow runs with the guard and the Knip integration, then the apply result lists the skill directory, the three .vite-hooks scripts, and .claude/settings.json, and .calavera/state.json records all of them", async () => {
+  await afterApply(libraryCase, async ({ applied, project }) => {
+    const listed = applied.result.changes.map(({ path }) => path);
+    for (const path of [guardSkillDirectory, ...guardHookScripts, guardSettingsPath]) {
+      assert.ok(listed.includes(path), `the apply result does not list ${path}`);
+    }
+    assert.ok(listed.includes("knip.json"), "the apply result does not list knip.json");
+
+    const state = JSON.parse(await readFile(join(project, ".calavera/state.json"), "utf8"));
+    assert.ok(
+      state.aiArtifacts.some(({ path }) => path === guardSkillDirectory),
+      "the state does not record the skill directory",
+    );
+    const wiring = state.aiWiring.find(({ artifact }) => artifact === guardId);
+    assert.deepEqual(wiring.viteHooks, {
+      "pre-commit": guardCommand("commit"),
+      "prepare-commit-msg": guardCommand("commit"),
+      "pre-push": guardCommand("pre-push"),
+    });
+    assert.deepEqual(Object.keys(wiring.claudeCode), ["SessionStart", "PreToolUse"]);
+    await stat(join(project, guardSkillDirectory, "scripts/guard.mjs"));
+  });
+});
+
+test("vp create library: Given the case after apply, when .vite-hooks/pre-commit is read, then the guard block comes first, vp staged follows it unchanged, and the guard command ends with main", async () => {
+  await afterApply(libraryCase, async ({ project }) => {
+    const hook = (/** @type {string} */ name) =>
+      readFile(join(project, ".vite-hooks", name), "utf8");
+    const commit = guardCommand("commit");
+
+    assert.equal(await hook("pre-commit"), `${guardBlock(commit)}vp staged\n`);
+    // The other two scripts did not exist, so they hold the block alone.
+    assert.equal(await hook("prepare-commit-msg"), guardBlock(commit));
+    assert.equal(await hook("pre-push"), guardBlock(guardCommand("pre-push")));
+    for (const name of ["pre-commit", "prepare-commit-msg", "pre-push"]) {
+      const [, line] = (await hook(name)).split("\n");
+      assert.ok(line.endsWith(" main"), `${name}: ${line}`);
+    }
+  });
+});
+
+test("vp create library: Given the case after apply, when .claude/settings.json is read, then it holds exactly the fragment's SessionStart and PreToolUse groups, each command ending with main", async () => {
+  await afterApply(libraryCase, async ({ project }) => {
+    const fragment = JSON.parse(
+      (await readFile(guardFragmentPath, "utf8")).replaceAll("{{protectedBranch}}", "main"),
+    );
+    // Parsed, not byte for byte: apply formats the file through the project's own vp fmt.
+    const settings = JSON.parse(await readFile(join(project, guardSettingsPath), "utf8"));
+
+    assert.deepEqual(settings, fragment);
+    assert.deepEqual(Object.keys(settings.hooks), ["SessionStart", "PreToolUse"]);
+    for (const group of Object.values(settings.hooks).flat()) {
+      for (const { command } of group.hooks) {
+        assert.ok(command.endsWith(" main"), command);
       }
-      assert.ok(listed.includes("knip.json"), "the apply result does not list knip.json");
-
-      const state = JSON.parse(await readFile(join(project, ".calavera/state.json"), "utf8"));
-      assert.ok(
-        state.aiArtifacts.some(({ path }) => path === guardSkillDirectory),
-        "the state does not record the skill directory",
-      );
-      const wiring = state.aiWiring.find(({ artifact }) => artifact === guardId);
-      assert.deepEqual(wiring.viteHooks, {
-        "pre-commit": guardCommand("commit"),
-        "prepare-commit-msg": guardCommand("commit"),
-        "pre-push": guardCommand("pre-push"),
-      });
-      assert.deepEqual(Object.keys(wiring.claudeCode), ["SessionStart", "PreToolUse"]);
-      await stat(join(project, guardSkillDirectory, "scripts/guard.mjs"));
-    });
+    }
   });
+});
 
-  test(`vp create ${flowCase.name}: Given the case after apply, when .vite-hooks/pre-commit is read, then the guard block comes first, vp staged follows it unchanged, and the guard command ends with main`, async () => {
-    await afterApply(flowCase, async ({ project }) => {
-      const hook = (/** @type {string} */ name) =>
-        readFile(join(project, ".vite-hooks", name), "utf8");
-      const commit = guardCommand("commit");
-
-      assert.equal(await hook("pre-commit"), `${guardBlock(commit)}vp staged\n`);
-      // The other two scripts did not exist, so they hold the block alone.
-      assert.equal(await hook("prepare-commit-msg"), guardBlock(commit));
-      assert.equal(await hook("pre-push"), guardBlock(guardCommand("pre-push")));
-      for (const name of ["pre-commit", "prepare-commit-msg", "pre-push"]) {
-        const [, line] = (await hook(name)).split("\n");
-        assert.ok(line.endsWith(" main"), `${name}: ${line}`);
-      }
-    });
+test("vp create library: Given the case after apply, when calavera.config.json is read, then it records protectedBranch main", async () => {
+  await afterApply(libraryCase, async ({ project }) => {
+    const config = JSON.parse(await readFile(join(project, "calavera.config.json"), "utf8"));
+    assert.deepEqual(
+      config.ai.filter(({ id }) => id === guardId),
+      [guardRecipeItem],
+    );
   });
+});
 
-  test(`vp create ${flowCase.name}: Given the case after apply, when .claude/settings.json is read, then it holds exactly the fragment's SessionStart and PreToolUse groups, each command ending with main`, async () => {
-    await afterApply(flowCase, async ({ project }) => {
-      const fragment = JSON.parse(
-        (await readFile(guardFragmentPath, "utf8")).replaceAll("{{protectedBranch}}", "main"),
-      );
-      // Parsed, not byte for byte: apply formats the file through the project's own vp fmt.
-      const settings = JSON.parse(await readFile(join(project, guardSettingsPath), "utf8"));
-
-      assert.deepEqual(settings, fragment);
-      assert.deepEqual(Object.keys(settings.hooks), ["SessionStart", "PreToolUse"]);
-      for (const group of Object.values(settings.hooks).flat()) {
-        for (const { command } of group.hooks) {
-          assert.ok(command.endsWith(" main"), command);
-        }
-      }
-    });
+test('vp create library: Given the case after apply, when knip.json is read, then its ignore equals [".agents/**", ".calavera/**"]', async () => {
+  await afterApply(libraryCase, async ({ project }) => {
+    const knip = JSON.parse(await readFile(join(project, "knip.json"), "utf8"));
+    assert.deepEqual(knip.ignore, [".agents/**", ".calavera/**"]);
   });
+});
 
-  test(`vp create ${flowCase.name}: Given the case after apply, when calavera.config.json is read, then it records protectedBranch main`, async () => {
-    await afterApply(flowCase, async ({ project }) => {
-      const config = JSON.parse(await readFile(join(project, "calavera.config.json"), "utf8"));
-      assert.deepEqual(
-        config.ai.filter(({ id }) => id === guardId),
-        [guardRecipeItem],
-      );
+test("vp create library: Given a project where the bootstrap registration step has run with --mcp-harness claude-code, when the flow applies the recipe, then .mcp.json holds mcpServers.calavera, apply does not list .mcp.json as a change, and the file is byte-for-byte what the bootstrap wrote", async () => {
+  await afterApply(libraryCase, async ({ applied, project, before }) => {
+    const written = await readFile(join(project, ".mcp.json"));
+    const bootstrapBytes = before.get(join(libraryCase.directory, ".mcp.json"));
+
+    assert.deepEqual(JSON.parse(written.toString("utf8")), {
+      mcpServers: { calavera: bootstrapLaunchCommand },
     });
+    assert.deepEqual(
+      applied.result.changes.filter(({ path }) => path?.endsWith(".mcp.json")),
+      [],
+    );
+    assert.ok(bootstrapBytes?.equals(written), ".mcp.json differs from what the bootstrap wrote");
   });
+});
 
-  test(`vp create ${flowCase.name}: Given the case after apply, when a second dry_run_apply runs, then it plans no write and no update for any Calavera file, including the three hook scripts and .claude/settings.json`, async () => {
-    await afterApply(flowCase, async ({ recipe, project }) => {
-      const { result } = await inDirectory(project, () =>
-        callMcpTool("dry_run_apply", { recipe }, registry()),
-      );
+test("vp create library: Given the written .editorconfig, when its content is read, then it equals the expected text, line for line", async () => {
+  await afterApply(libraryCase, async ({ project }) => {
+    const expected = [
+      "root = true",
+      "",
+      "[*]",
+      "charset = utf-8",
+      "end_of_line = lf",
+      "insert_final_newline = true",
+      "indent_style = space",
+      "indent_size = 2",
+      "trim_trailing_whitespace = true",
+      "",
+    ];
+    const written = (await readFile(join(project, ".editorconfig"), "utf8")).split("\n");
 
-      assert.deepEqual(
-        result.changes.filter(({ type }) => type === "write" || type === "update"),
-        [],
-      );
-      const planned = result.changes.map(({ path }) => path);
-      for (const path of [...guardHookScripts, guardSettingsPath]) {
-        assert.ok(planned.includes(path), `the second dry run does not mention ${path}`);
-      }
-      assert.deepEqual(
-        result.wiringChanges.map(({ path, type }) => [path, type]),
-        [...guardHookScripts, guardSettingsPath].map((path) => [path, "unchanged"]),
-      );
-    });
+    assert.equal(written.length, expected.length);
+    for (const [index, line] of expected.entries()) {
+      assert.equal(written[index], line, `.editorconfig line ${index + 1}`);
+    }
   });
-}
-
-for (const flowCase of cases) {
-  test(`vp create ${flowCase.name}: Given the case after apply, when knip.json is read, then its ignore equals [".agents/**", ".calavera/**"]`, async () => {
-    await afterApply(flowCase, async ({ project }) => {
-      const knip = JSON.parse(await readFile(join(project, "knip.json"), "utf8"));
-      assert.deepEqual(knip.ignore, [".agents/**", ".calavera/**"]);
-    });
-  });
-
-  test(`vp create ${flowCase.name}: Given a project where the bootstrap registration step has run with --mcp-harness claude-code, when the flow applies the recipe, then .mcp.json holds mcpServers.calavera, apply does not list .mcp.json as a change, and the file is byte-for-byte what the bootstrap wrote`, async () => {
-    await afterApply(flowCase, async ({ applied, project, before }) => {
-      const written = await readFile(join(project, ".mcp.json"));
-      const bootstrapBytes = before.get(join(flowCase.directory, ".mcp.json"));
-
-      assert.deepEqual(JSON.parse(written.toString("utf8")), {
-        mcpServers: { calavera: bootstrapLaunchCommand },
-      });
-      assert.deepEqual(
-        applied.result.changes.filter(({ path }) => path?.endsWith(".mcp.json")),
-        [],
-      );
-      assert.ok(bootstrapBytes?.equals(written), ".mcp.json differs from what the bootstrap wrote");
-    });
-  });
-
-  test(`vp create ${flowCase.name}: Given the written .editorconfig, when its content is read, then it equals the expected text, line for line`, async () => {
-    await afterApply(flowCase, async ({ project }) => {
-      const expected = [
-        "root = true",
-        "",
-        "[*]",
-        "charset = utf-8",
-        "end_of_line = lf",
-        "insert_final_newline = true",
-        "indent_style = space",
-        "indent_size = 2",
-        "trim_trailing_whitespace = true",
-        "",
-      ];
-      const written = (await readFile(join(project, ".editorconfig"), "utf8")).split("\n");
-
-      assert.equal(written.length, expected.length);
-      for (const [index, line] of expected.entries()) {
-        assert.equal(written[index], line, `.editorconfig line ${index + 1}`);
-      }
-    });
-  });
-}
+});
 
 test(`vp create ${memberCase?.name}: Given the guard in a workspace member, when dry_run_apply and apply_recipe run, then both refuse because Git runs hooks from the repository root, and nothing is written`, async () => {
   assert.ok(memberCase);
@@ -846,8 +810,7 @@ async function packTarball(id, version, added = "") {
 // tarball that fails npm integrity" and "integrity verification is unchanged when the registry is
 // configured", in packages/artifact-core/test/registry.test.mjs.
 test("vp create library: Given an artifact cache that serves other bytes under the locked tarball's integrity, when apply rebuilds the locked package with the real pacote, then it refuses and writes nothing", async () => {
-  const [flowCase] = cases;
-  await afterApply(flowCase, async ({ recipe, root, project }) => {
+  await afterApply(libraryCase, async ({ recipe, root, project }) => {
     const lockPath = join(project, ".calavera/artifacts.lock.json");
     const lock = JSON.parse(await readFile(lockPath, "utf8"));
     const { version } = lock.artifacts.find(

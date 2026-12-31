@@ -1,11 +1,11 @@
 // @ts-check
-import { phaseLine, phaseNotes, unrecordedFileNote } from "./phase-lines.js";
+import { phaseLine, unrecordedFileNote } from "./phase-lines.js";
 import { CONFIG_FILE, artifactCommand, calaveraCommand } from "./project-local-commands.js";
 
 /**
  * @typedef {import("./project-phase.js").ProjectPhaseResult} ProjectPhaseResult
  *
- * @typedef {"phase" | "project" | "recipe" | "repository-root" | "managed-file" | "managed-file-check" | "artifact" | "wiring" | "marker" | "records"} DoctorCheck
+ * @typedef {"phase" | "project" | "recipe" | "repository-root" | "managed-file" | "managed-file-check" | "artifact" | "wiring" | "records"} DoctorCheck
  *   The check an issue comes from (ADR-0020, Decision 5). `managed-file` is each managed file's
  *   condition, which only doctor reports; `managed-file-check` is the formatter failures and the
  *   plan problem of the managed-file classification, which artifacts doctor reports too.
@@ -23,8 +23,8 @@ const PROBLEMS = new Set(["missing", "unreadable", "edited", "unrecorded"]);
 
 /**
  * The issues doctor reports from the phase function's result (ADR-0020, Decision 4): the phase
- * line first, then the marker notes, each managed file's condition, the managed-file check's
- * formatter failures and plan problem, and each artifact's condition at the levels #994 set.
+ * line first, then each managed file's condition, the managed-file check's formatter failures and
+ * plan problem, and each artifact's condition at the levels #994 set.
  * During a pending transaction only the phase line is reported, because the records can still
  * change (owner decision 20).
  *
@@ -45,14 +45,18 @@ export function phaseIssues(result, { recipe, config, pendingMessage, repository
     return { phaseLine: { level, message }, issues };
   }
   const apply = calaveraCommand(recipe, config, ["apply"]);
-  for (const note of phaseNotes(result)) {
-    issues.push({ level: "info", message: note, check: "marker" });
-  }
   // From the repository root a recipe saved elsewhere needs its own --config path, so the
   // command names none and the remedy says to add it.
   const rootApply = calaveraCommand(recipe, CONFIG_FILE, ["apply"]);
+  const forceDryRun = calaveraCommand(recipe, config, ["apply"], ["--dry-run", "--force"]);
+  const isModeUnknown = result.mode?.mode === "unknown";
   for (const file of result.managedFiles) {
-    const issue = managedFileIssue(file, apply, { rootApply, repositoryRoot });
+    const issue = managedFileIssue(file, apply, {
+      rootApply,
+      forceDryRun,
+      repositoryRoot,
+      isModeUnknown,
+    });
     if (issue) issues.push(issue);
   }
   for (const { reason } of result.formatterFailures) {
@@ -65,7 +69,9 @@ export function phaseIssues(result, { recipe, config, pendingMessage, repository
       check: "managed-file-check",
     });
   }
-  const install = artifactCommand(recipe, config, ["install"]);
+  // `artifacts install` works only in a project that Calavera manages (ADR-0035, Decision 4).
+  const install =
+    result.mode?.mode === "managed" ? artifactCommand(recipe, config, ["install"]) : undefined;
   for (const artifact of result.artifacts) {
     const issue = artifactIssue(artifact, install);
     if (issue) issues.push(issue);
@@ -76,7 +82,7 @@ export function phaseIssues(result, { recipe, config, pendingMessage, repository
         level: "info",
         check: "artifact",
         artifact: artifact.id,
-        ...unrecordedFileNote(artifact.id, file, { recipe, config }),
+        ...unrecordedFileNote(artifact.id, file, { recipe, config, isModeUnknown }),
       });
     }
   }
@@ -92,28 +98,41 @@ export function phaseIssues(result, { recipe, config, pendingMessage, repository
  *
  * @param {import("./phase-managed-files.js").ClassifiedManagedFile} file
  * @param {string} apply
- * @param {{ rootApply: string, repositoryRoot?: string }} root
+ * @param {{ rootApply: string, forceDryRun: string, repositoryRoot?: string, isModeUnknown: boolean }} commands
  * @returns {DoctorIssue | undefined}
  */
-function managedFileIssue({ path, condition }, apply, { rootApply, repositoryRoot }) {
+function managedFileIssue(
+  { path, condition },
+  apply,
+  { rootApply, forceDryRun, repositoryRoot, isModeUnknown },
+) {
   const { name, reason } = condition;
   /** @type {(level: DoctorIssue["level"], message: string) => DoctorIssue} */
   const issue = (level, message) => ({ level, message, check: "managed-file" });
   // A root-only integration's file in a workspace member is classified at the repository root, so
   // its apply runs there (#925).
-  const run =
-    path.startsWith("../") && repositoryRoot
-      ? `Run ${rootApply} from the repository root, ${repositoryRoot}, adding --config <path> when the recipe is saved elsewhere.`
-      : `Run ${apply}.`;
-  if (name === "pending") return issue("warning", `${reason} ${run}`);
-  if (name === "missing") return issue("error", `${reason} ${run}`);
+  // While the mode is unknown apply stops, and the phase line says what settles that.
+  const run = isModeUnknown
+    ? ""
+    : path.startsWith("../") && repositoryRoot
+      ? ` Run ${rootApply} from the repository root, ${repositoryRoot}, adding --config <path> when the recipe is saved elsewhere.`
+      : ` Run ${apply}.`;
+  if (name === "pending") return issue("warning", `${reason}${run}`);
+  if (name === "missing") return issue("error", `${reason}${run}`);
   if (name === "unreadable") {
     return issue("error", `${reason} apply stops on it too, so make it a readable file.`);
   }
   if (name === "edited") {
+    // Every remedy below ends in a command that stops too, and a removed file would stay removed.
+    if (isModeUnknown) {
+      return issue(
+        "info",
+        `${reason} Leave the file as it is until Calavera can tell whether it manages this project.`,
+      );
+    }
     return issue(
       "info",
-      `${reason} To keep the edit, save a copy of the file first, migrate the edit into the project's own configuration, or deselect the integration, so that clean keeps the edited file and reports it. To discard it, restore the contents Calavera recorded, remove the file so that ${apply} writes it again, or pass --reown-managed-file, which accepts that apply replaces the edit with Calavera's contents.`,
+      `${reason} To keep the edit, save a copy of the file first, migrate the edit into the project's own configuration, or deselect the integration, so that clean keeps the edited file and reports it. To discard it, restore the contents Calavera recorded, remove the file so that ${apply} writes it again, or run ${forceDryRun}, which lists everything that apply --force would replace.`,
     );
   }
   if (name === "unrecorded") {
@@ -133,7 +152,7 @@ function managedFileIssue({ path, condition }, apply, { rootApply, repositoryRoo
  * line. Without a recipe, an artifact's line has no level of its own, so it is a note.
  *
  * @param {import("./project-phase.js").ClassifiedArtifact} artifact
- * @param {string} install
+ * @param {string | undefined} install
  * @returns {DoctorIssue | undefined}
  */
 function artifactIssue({ id, selected, condition }, install) {
@@ -145,7 +164,7 @@ function artifactIssue({ id, selected, condition }, install) {
   if (selected === false) {
     // As artifacts doctor warns only about a deselected entry with a problem (owner decision 6).
     if (!PROBLEMS.has(name)) return undefined;
-    return name === "missing"
+    return name === "missing" && install !== undefined
       ? issue("warning", `${reason} Run ${install}.`)
       : issue("warning", reason);
   }
@@ -162,7 +181,7 @@ function artifactIssue({ id, selected, condition }, install) {
  * @type {[string, DoctorCheck[]][]}
  */
 const GROUPS = [
-  ["Project:", ["project", "repository-root", "marker"]],
+  ["Project:", ["project", "repository-root"]],
   ["Recipe:", ["recipe"]],
   ["Managed files:", ["managed-file", "managed-file-check"]],
   ["Artifacts:", ["artifact", "wiring"]],
@@ -183,7 +202,6 @@ const CHECKS = {
   "managed-file-check": { label: "the managed-file check", shared: true },
   artifact: { label: "an artifact's condition", shared: true },
   wiring: { label: "the recorded wiring", shared: false },
-  marker: { label: "the eject marker", shared: false },
   records: { label: "a record Calavera cannot read", shared: true },
 };
 

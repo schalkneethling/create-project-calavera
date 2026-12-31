@@ -4,7 +4,14 @@
 // never touches a line outside it. Vite+ owns the dispatcher under .vite-hooks/_ and runs each
 // script with `sh -e`, so a block placed first stops the commit before `vp staged` runs.
 
-import { UNRECORDED_BLOCK, findBlock, indent, markers } from "../utils/marked-block.js";
+import {
+  UNRECORDED_BLOCK,
+  findBlock,
+  indent,
+  linesOutsideBlocks,
+  markers,
+  withoutBlock,
+} from "../utils/marked-block.js";
 
 // Placeholder names follow the input names the artifact manifest schema allows.
 const PLACEHOLDER = /\{\{([a-z][A-Za-z0-9]*)\}\}/g;
@@ -15,9 +22,14 @@ const SHELL_SAFE_TOKEN = /^[A-Za-z0-9._/-]+$/;
 /**
  * @typedef {object} ViteHookBlockPlan
  * @property {"write" | "update" | "unchanged" | "conflict"} type
- * @property {string} block The command line apply places between the markers.
+ * @property {string} [block] The command line apply places between the markers. Absent when the script
+ *   holds the line outside Calavera's blocks, so apply needs no block.
  * @property {string} [contents] The script text after apply, unless the plan is a conflict.
  * @property {string} [previousBlock] The text between the markers now, when it is a conflict.
+ * @property {string} [removedBlock] The text of a recorded block apply drops, because the script holds
+ *   the line outside it; empty when the person had emptied the block.
+ * @property {{ line: string }[]} [skippedLines] The line, when the script holds it outside Calavera's
+ *   blocks, so apply leaves it to the person (ADR-0033, Decision 6).
  * @property {string} [reason] Why apply stops, when it is a conflict.
  */
 
@@ -92,6 +104,10 @@ export function viteHookCommandProblem(command, skillDirectory) {
  * only when it still holds what apply wrote last; an edited block or a broken marker pair is a
  * conflict, and apply writes nothing.
  *
+ * When the script holds the line outside Calavera's blocks, apply adds no block, and drops a
+ * recorded one that would become empty. A block that holds the line stays, because no line moves
+ * (ADR-0033, Decision 6).
+ *
  * @param {object} options
  * @param {string} options.path The script path to name in a conflict, such as .vite-hooks/pre-commit.
  * @param {string | undefined} options.contents The script text now, or undefined when it does not exist.
@@ -114,8 +130,13 @@ export function planViteHookBlock({ path, contents, artifactId, line, recorded }
     return { type: "conflict", block: line, reason: found.reason };
   }
   const { lines, cr, startIndex, endIndex, current } = found;
+  const outside = linesOutsideBlocks(contents);
+  const skippedLines = [{ line }];
   const blockLines = [start, line, end].map((text) => `${text}${cr}`);
 
+  if (startIndex === -1 && outside.includes(line)) {
+    return { type: "unchanged", contents, skippedLines };
+  }
   if (startIndex === -1) {
     const shebang = lines[0]?.startsWith("#!") ? 1 : 0;
     const head = lines.slice(0, shebang).map((text) => `${text}\n`);
@@ -130,7 +151,14 @@ export function planViteHookBlock({ path, contents, artifactId, line, recorded }
   if (current === line) {
     return { type: "unchanged", contents, block: line };
   }
-  if (recorded !== undefined && current === recorded) {
+  // A recorded line the person moved out of the block is not an edit.
+  const isUnedited =
+    recorded !== undefined &&
+    (current === recorded || (current === "" && outside.includes(recorded)));
+  if (isUnedited && outside.includes(line)) {
+    return { type: "update", contents: withoutBlock(found), removedBlock: current, skippedLines };
+  }
+  if (isUnedited) {
     return {
       type: "update",
       contents: [
@@ -192,7 +220,7 @@ export function planViteHookBlockRemoval({
   if (contents === undefined) return { type: "unchanged" };
   const found = findBlock(path, contents, artifactId);
   if ("reason" in found) return { type: "conflict", reason: found.reason };
-  const { lines, startIndex, endIndex, current } = found;
+  const { startIndex, current } = found;
   if (startIndex === -1) return { type: "unchanged", contents };
   if (current !== recorded) {
     return {
@@ -200,8 +228,5 @@ export function planViteHookBlockRemoval({
       reason: `${path}: ${because}, so Calavera would remove its block, but the block was edited since Calavera wrote it.\nCalavera wrote:\n${indent(recorded)}\nThe file now holds:\n${indent(current)}\nRemove the block yourself, both markers included, or keep it and delete its markers, and run apply again.`,
     };
   }
-  return {
-    type: "update",
-    contents: [...lines.slice(0, startIndex), ...lines.slice(endIndex + 1)].join("\n"),
-  };
+  return { type: "update", contents: withoutBlock(found) };
 }

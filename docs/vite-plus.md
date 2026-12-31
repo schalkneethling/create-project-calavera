@@ -13,7 +13,8 @@ applies to DevTools (`docs/evolution-brief.md` Section 3, C1; `AGENTS.md`).
 Applied to the whole toolchain, the test resolves to one rule: Calavera
 scaffolds no JavaScript or TypeScript linter, formatter, TypeScript
 configuration, or test runner for any project, whether or not that project has
-adopted Vite+ (ADR-0009, Decision).
+adopted Vite+ (ADR-0009, Decision). The static rules of the `typescript-types`
+skill are the one exception (ADR-0036).
 
 ## What Vite+ provides and what Calavera adds
 
@@ -29,11 +30,12 @@ Vite+ provides the toolchain (`vp --help` and `vp create --help`, vite-plus
 
 Calavera adds, on top of that toolchain:
 
-- The integration catalog's seventeen entries: EditorConfig, Stylelint,
+- The integration catalog's eighteen entries: EditorConfig, Stylelint,
   Stylelint standard config, CSS property ordering, CSS Baseline, SCSS support,
   Stylelint stylistic rules, Logical CSS, CSS property type validation, Knip,
   HTML Validate, Varlock, GitHub repository controls, Stryker mutation testing,
-  Bombadil, fast-check, and React Doctor (`packages/cli/src/catalog.js`).
+  Bombadil, fast-check, TypeScript type rules, and React Doctor
+  (`packages/cli/src/catalog.js`).
 - Mutation testing with Stryker, which neither vite-plus nor Vitest provides.
   Stryker runs the project's Vitest tests with the Vitest that vite-plus
   installs, or, when the recipe sets `integrationOptions.stryker.testRunner` to
@@ -44,16 +46,24 @@ Calavera adds, on top of that toolchain:
 - Property-based UI testing with Bombadil, which neither vite-plus nor Vite
   provides: Vite+ builds and serves the app, and Bombadil explores it. The
   managed runner, `scripts/explore-ui.mjs`, runs `vp build` and `vp preview`,
-  so Vite+ keeps owning the build and the server. Calavera offers it only in a
-  project that Vite+ manages, and not at a workspace root (ADR-0027). It adds a
+  so Vite+ keeps owning the build and the server, unless the recipe records
+  other commands in `integrationOptions.bombadil`. A project that Vite+ does not
+  manage records the command that serves its app there (ADR-0037). Calavera does
+  not offer it at a workspace root (ADR-0027). It adds a
   `test:explore` script and stays out of `quality`. The catalog lists it as
   `experimental`.
 - Property-based testing with fast-check, which neither vite-plus nor Vitest
   provides. The project's own tests import fast-check, so its properties run in
-  `vp test` under Vitest, or under `node --test`. Calavera offers it only in a
-  project that Vite+ manages, and not at a workspace root (ADR-0028). It adds
+  `vp test` under Vitest, or under `node --test`. Calavera offers it with or
+  without Vite+, and not at a workspace root (ADR-0028, ADR-0037). It adds
   no script of its own and no step to `quality`. The catalog lists it as
   `optional`.
+- TypeScript type rules, which check what the `typescript-types` skill teaches.
+  In a project that Vite+ manages, the `lint:types` script runs five rules of the
+  linter in Vite+, from `static-rules/oxlint.json`, which cover six of the nine
+  rules. ast-grep runs only the three rules the linter has no equivalent for, so
+  each finding is reported once. In any other project, ast-grep checks all nine rules
+  (ADR-0036). The catalog lists the integration as `optional`.
 - AI artifacts: skills, hooks, and subagents under `.agents/`, versioned as npm
   packages and tracked for updates (`docs/evolution-brief.md` Section 3, C3).
 - MCP registration: a project-local server for Claude Code, Codex, Cursor, or
@@ -118,6 +128,12 @@ If you composed a recipe first, pass it with `--config` before `--new`:
 Calavera validates the recipe before `vp create` runs, copies it into the
 scaffolded project as `calavera.config.json`, and prints the preview and apply
 commands for it. It does not apply the recipe.
+
+Calavera does not manage a project that starts this way: the first apply installs
+the tooling and then removes Calavera's own files, including the recipe. The
+exception is a project in a workspace that Calavera already manages. To start a
+project that Calavera manages, put `--managed` before `--new`, for example
+`npm create project-calavera -- --managed --new` (ADR-0035).
 
 ## Add Calavera to an existing Vite+ project
 
@@ -300,6 +316,12 @@ file as the install wrote it, and `vp check --fix` in the ancestor formats it.
 A stopped `apply` leaves `.calavera/state.json` next to the new
 `package.json`.
 
+In a project that Calavera does not manage, which is the default, a finished
+`apply` removes `.calavera/state.json` and the record with it. `apply
+--no-install` therefore keeps no record there, and its summary ends with the
+install command. That command changes the text of `package.json`, so run
+`vp check --fix` in the ancestor afterward.
+
 Calavera runs that `vp fmt` in the new project's directory, not in the
 ancestor's. Runs against vite-plus 1.7.0, under a single ancestor project and
 under a workspace package, showed that `vp fmt` looks upward from its working
@@ -376,10 +398,10 @@ rename, and the dry run names the match:
 
 When apply generates `quality` but the project's `quality` holds a value
 Calavera cannot show it wrote, such as one you edited, apply keeps it as your
-own and names it once, with the command that hands it back,
-`--reown-package-script quality` (ADR-0025). A kept `quality` does not get the
+own and names it once, with the dry run that shows what replaces it,
+`apply --dry-run --force` (ADR-0025 and ADR-0031). A kept `quality` does not get the
 steps a later recipe or release adds, and one that still runs `lint`, which the
-Stylelint rename removes, fails until you hand it back.
+Stylelint rename removes, fails until you replace it.
 
 Playwright and other test suites are not part of `quality`; add them to your
 own scripts.

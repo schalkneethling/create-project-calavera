@@ -10,7 +10,7 @@ import test from "node:test";
 
 import { applyRecipeObject } from "../src/index.js";
 import { buildRecipe } from "../src/recipe.js";
-import { snapshotDirectory } from "./project-snapshot.mjs";
+import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 import { createTemporaryFixture, json, plainViteManifest } from "./vite-plus-fixtures.mjs";
 
 const recipe = buildRecipe("minimal", ["editorconfig"], "pnpm", [], {});
@@ -457,6 +457,7 @@ test(
   { skip: process.platform === "win32" || process.getuid?.() === 0 },
   async () => {
     await using fixture = await projectAndElsewhere();
+    await startManaged(fixture.root);
     const folder = join(fixture.root, "write-only");
     await mkdir(folder, { mode: 0o300 });
     try {
@@ -498,6 +499,7 @@ test(
   fileLinkSkip,
   async () => {
     await using fixture = await projectAndElsewhere();
+    await startManaged(fixture.root);
     const link = join(fixture.root, "calavera.config.json");
     await symlink(join(fixture.elsewhere, "shared.json"), link);
     const elsewhereBefore = await snapshotDirectory(fixture.elsewhere);
@@ -520,6 +522,7 @@ test(
   fileLinkSkip,
   async () => {
     await using fixture = await projectAndElsewhere();
+    await startManaged(fixture.root);
     const recipePath = join(fixture.root, "calavera.config.json");
     await applyIn(fixture.root);
     // The recipe the first apply wrote moves outside, behind a link, with the same bytes.
@@ -546,6 +549,7 @@ test(
     assert.ok(differs.message.includes(`${recipePath} is a link to ${shared}, which is outside`));
     await writeFile(shared, written);
     await rm(join(fixture.root, ".calavera", "state.json"));
+    await startManaged(fixture.root);
     const { message } = await unchanged(fixture, () =>
       refusal(fixture.root, "calavera.config.json"),
     );
@@ -558,6 +562,7 @@ test(
   fileLinkSkip,
   async () => {
     await using fixture = await projectAndElsewhere();
+    await startManaged(fixture.root);
     const target = join(fixture.root, "configs", "recipe.json");
     await writeFile(target, "{}\n");
     await symlink(target, join(fixture.root, "calavera.config.json"));

@@ -12,6 +12,14 @@ managed state, `doctor`, `update`, `clean`, and apply dry-run output. Vite+ and
 other starters own routes, components, framework files, starter dependencies,
 and project-specific app commands.
 
+By default, Calavera does not stay in the project. Apply installs the tooling and
+then removes Calavera's own files: the recipe, `.calavera/`, the guidance, the
+Calavera skill, the MCP registration, a `.coderabbit.yaml` that Calavera
+created, and the marker comments. Only a project that starts with
+`--managed --new`, or one that an earlier release applied and whose records are
+still there, keeps them. See
+[What stays in your project](../README.md#what-stays-in-your-project).
+
 ## Recommended MCP-First Agent Flow
 
 From the project root:
@@ -36,22 +44,31 @@ reads that recipe and installs the base skill only when the recipe selects
 `skill-calavera`; without `--config`, it always installs the skill
 ([ADR-0026](adr/0026-bootstrap-skill-follows-the-recipe.md)). It writes MCP setup notes only when the
 user chooses skip/manual or project-local MCP config cannot be written. It does
-not scaffold app code. When `AGENTS.md` already exists, interactive runs ask
-whether to append marked Calavera guidance directly to that file or write
-`AGENTS.calavera.md` for manual merging. Scripted runs keep `AGENTS.md`
-unchanged unless `--agents-md=append` is passed.
+not scaffold app code, and it does not make Calavera manage the project. In a
+project that Calavera does not manage, the next apply removes what the bootstrap
+wrote; run `--init` again when you want the MCP tools back.
 
-A guidance file that an earlier Calavera release wrote (a whole-file
-`AGENTS.md`, `AGENTS.calavera.md`, or `.agents/calavera/mcp.md`) is replaced
-with the current text, because Calavera does not record these files and can
-only tell them apart from your edits by comparing their text with the text of
-every published release, except that Windows line endings count as Unix ones.
-The version that `.agents/calavera/mcp.md` pins in its launch command may be
-any published version. Any other text is treated as your edit and kept.
+The guidance is in `CALAVERA.md`. In `AGENTS.md`, the bootstrap adds one marked
+section that points to it and leaves every other line as it was, and it creates
+`AGENTS.md` with only that section when there is none. It asks nothing about
+either file
+([ADR-0034](adr/0034-move-agent-guidance-into-calavera-md.md)).
 
-After any `AGENTS.md` question, interactive runs ask which project-local MCP
-host to configure. Choose exactly one of Claude Code, Codex, Cursor, OpenCode,
-or skip/manual. Calavera never writes global/user MCP config.
+Guidance that an earlier Calavera release wrote (a whole-file `AGENTS.md`, its
+older section, `AGENTS.calavera.md`, or `.agents/calavera/mcp.md`) is moved to
+the current shape or updated. An unedited `AGENTS.md` or section stays while
+`CALAVERA.md` does not hold the current guidance. `AGENTS.calavera.md` is
+removed, unless `CALAVERA.md` does not hold the current guidance or `AGENTS.md`,
+`CALAVERA.md`, or a `CLAUDE.md` links to it or names it. Calavera does not record
+these files, so it can only tell them apart from your edits by comparing their
+text with the text of every published release, and with today's guidance as your
+project's formatter writes it, except that Windows line endings count as Unix
+ones. The version that `.agents/calavera/mcp.md` pins in its launch command may
+be any published version. Any other text is treated as your edit and kept.
+
+Interactive runs ask which project-local MCP host to configure. Choose exactly
+one of Claude Code, Codex, Cursor, OpenCode, or skip/manual. Calavera never
+writes global/user MCP config.
 
 Project-local config targets:
 
@@ -199,22 +216,29 @@ Use Calavera for this project. First verify that the Calavera MCP tools are avai
 
 The approval boundary is the dry run. Agents should call `dry_run_apply`, show
 the proposed file changes, package scripts, dependencies, and AI artifacts, then
-call `apply_recipe` only after explicit approval.
+call `apply_recipe` only after explicit approval. The result reports in `managed`
+whether Calavera manages the project. When it is `false`, `removals` lists each of
+Calavera's own files that `apply_recipe` removes at its end. Agents should show
+each entry before approval, say that the MCP tools and the recipe are gone
+afterward, and show each entry that `apply_recipe` returns as `kept` or `failed`.
 If the MCP transport closes or reports `-32000` during or immediately after
 `apply_recipe`, agents should treat the apply outcome as unknown instead of
 failed. Inspect `calavera.config.json`, `.calavera/state.json`, generated files,
-and package metadata before retrying the apply.
-Files listed by `dry_run_apply` are Calavera-managed outputs. Agents should not
-hand-write or edit them; `apply_recipe` or `create-project-calavera apply`
+and package metadata before retrying the apply. In a project that Calavera does
+not manage, a finished apply has removed the first two. A
+`.calavera/state.json` that is still there can also mean that the tooling is
+installed and only the removal of Calavera's files is not finished.
+Agents should not hand-write or edit the files that `dry_run_apply` lists;
+`apply_recipe` or `create-project-calavera apply`
 creates them after approval.
 Each entry of `result.autoInstalledArtifacts` names an artifact that apply
 locks before it applies the recipe. Its `filesAlreadyMatch` field is `true`
 when the files in the project already match the version apply locks, for
 example after a bootstrap installed the skill before the project had a lock.
 Apply then writes none of that artifact's files, and `changes` lists each of
-them with `type: "unchanged"`. Apply still locks the version, stores the
-package under `.calavera/packages/`, and records the artifact in
-`.calavera/state.json`. The
+them with `type: "unchanged"`. In a managed project, apply still locks the
+version, stores the package under `.calavera/packages/`, and records the artifact
+in `.calavera/state.json`. The
 `apply --dry-run --json` output carries the same field.
 
 If inspection finds likely conflicts, the agent should pause before applying
@@ -262,7 +286,7 @@ and cannot be skipped.
 
 `--new` ends Calavera's own flags. Every token after it goes to `vp create`
 unchanged, including a `--` that introduces template options, so Calavera flags
-such as `--yes`, `--dry-run`, `--package-manager`, `--agents-md`, and
+such as `--yes`, `--dry-run`, `--package-manager`, and
 `--mcp-harness` go before `--new`. `npm create` still needs its `--` separator
 before Calavera flags:
 
@@ -272,6 +296,21 @@ npm create project-calavera -- --new vite:library --no-interactive --package-man
 
 The pnpm, Yarn, and Bun launchers take `--new` directly, for example
 `pnpm dlx create-project-calavera --new vite:library`.
+
+`--new` starts a project that Calavera does not manage, so its first apply removes
+Calavera's own files. To start a project that Calavera manages, put `--managed`
+before `--new`:
+
+```bash
+npm create project-calavera -- --managed --new vite:library
+```
+
+Calavera records the choice in `.calavera/state.json` right after `vp create`,
+before it copies a recipe or runs the bootstrap. After `--new`, `--managed` would
+go to Vite+, so Calavera stops before anything runs and prints the command in the
+right order. In a workspace, the new project takes the mode of the workspace:
+`--new` starts a managed project in a managed workspace, and `--managed --new`
+stops after `vp create` in a workspace that Calavera does not manage.
 
 Before it starts `vp create`, Calavera shows the exact command and working
 directory, states what Vite+ may do, and asks for confirmation. The answer
@@ -340,7 +379,7 @@ recipe given with `--config` does not select `skill-calavera`, "Changes" lists
 `.agents/skills/calavera` as skipped with the reason
 `<recipe> does not select skill-calavera.`, and the bootstrap writes no
 `.coderabbit.yaml` and no `.calavera/state.json`, so neither appears. "Notes" says where installed skills live and what you still need to do by
-hand, such as merging the fallback guidance or setting up MCP from the setup
+hand, such as removing old guidance from `AGENTS.md` or setting up MCP from the setup
 notes, each of which "Changes" lists. "Next steps" follows, and "Next prompt" comes last:
 the agent prompt alone on one line between blank lines, so you can copy all of
 it into your agent as one message.
@@ -445,6 +484,9 @@ npm create project-calavera init -- --profile default --package-manager pnpm --t
 are close because npm create treats `init` as the package command and requires
 `-- --init` when forwarding a flag to the package.
 
+In a project that Calavera does not manage, apply removes
+`calavera.config.json` at its end. Run `init` again to add tooling later.
+
 ## Web UI Flow
 
 Use the hosted composer or local Vite app when you prefer a browser surface:
@@ -473,7 +515,8 @@ Use the package manager you selected for the recipe:
 
 Run these commands from the folder that contains `calavera.config.json`.
 Bootstrap is optional and useful for agent-led work. The dry run is the review
-step. Apply is the step that writes files and may install dependencies. The
+step. Apply is the step that writes files, may install dependencies, and removes
+Calavera's own files from a project that Calavera does not manage. The
 extra `--` appears only in npm commands because npm create needs it before
 forwarded flags; the `dlx` and `bunx` commands do not.
 

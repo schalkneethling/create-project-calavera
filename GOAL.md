@@ -21,7 +21,7 @@ Calavera helps web developers compose, apply, inspect, and refresh repeatable pr
 2. Make tooling configuration repeatable.
    - Store intent in `calavera.config.json`.
    - Generate managed config files, helper scripts, package scripts, and development dependencies from that recipe.
-   - Track generated files in `.calavera/state.json` so stale managed files can be cleaned deliberately.
+   - In a project that Calavera manages, track generated files in `.calavera/state.json` so stale managed files can be cleaned deliberately. In any other project, leave the tooling and no record of it.
 
 3. Keep integrations catalog-first.
    - Add or change integrations primarily through `packages/cli/src/catalog.js` metadata: dependencies, parent integrations, plugin names, status, and tool-specific config.

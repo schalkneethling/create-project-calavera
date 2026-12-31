@@ -6,7 +6,9 @@ import { integrationCatalog } from "../../../packages/cli/src/catalog.js";
 import { aiArtifactCatalog } from "../../../packages/cli/src/ai/catalog.js";
 import {
   aiArtifactsResponse,
+  composeRecipeResponse,
   describeIntegrationResponse,
+  explainRecipeResponse,
   listAiArtifactOptions,
   listIntegrationsResponse,
   profileCatalog,
@@ -18,6 +20,7 @@ import {
   assertRecipeIntegrationsSupported,
   assertRecipeProfileSupported,
   CLI_VERSION_PATTERN,
+  explanationResponseForCli,
   filterArtifactsForCli,
   filterIntegrationsForCli,
   filterProfilesForCli,
@@ -25,6 +28,7 @@ import {
   isFallbackCliIntegration,
   loadPublishedCliCompatibility,
   SAFE_CLI_FALLBACK_VERSION,
+  startsManagedProjects,
   versionSatisfiesCompatibility,
   versionMeetsMinimum,
 } from "../cli-compatibility.js";
@@ -223,6 +227,16 @@ test("release-with-confidence remains hidden until CLI 2.4.0 is published", () =
   assert.equal(v240Ids.includes("skill-release-with-confidence"), true);
 });
 
+// ADR-0036, Decision 6: CLI 8.0.0 does not know that the skill requires its rules, so it would
+// accept a recipe without them.
+test("typescript-types remains hidden until CLI 8.1.0 is published", () => {
+  const v800Ids = filterArtifactsForCli(aiArtifactCatalog, "8.0.0").map(({ id }) => id);
+  const v810Ids = filterArtifactsForCli(aiArtifactCatalog, "8.1.0").map(({ id }) => id);
+
+  assert.equal(v800Ids.includes("skill-typescript-types"), false);
+  assert.equal(v810Ids.includes("skill-typescript-types"), true);
+});
+
 // ADR-0026, Decision 8: the note about the bootstrap's rule describes CLI behavior that starts at
 // bootstrapRule.minimumCliVersion, so an older published CLI gets the row without it.
 test("filterArtifactsForCli keeps the bootstrap rule notes only for a CLI that follows the rule", () => {
@@ -270,6 +284,66 @@ test("filterArtifactsForCli removes only notes it can find at the end of the des
   const raw = aiArtifactCatalog.find(({ id }) => id === "skill-calavera");
   assert.deepEqual(filterArtifactsForCli([raw], "7.0.1"), [raw]);
 });
+
+// #1659, #1660, ADR-0037: CLI 8.1.0 and earlier stop on both tools where Vite+ does not manage the
+// project, and refuse integrationOptions.bombadil, so the texts must not promise more for them. The
+// notes are written out, as a contract: a catalog change must update them.
+const needsVitePlus = "Needs a project that Vite+ manages.";
+const appliesInPackage =
+  "Applies in a single-package project or a workspace member, not at a workspace root.";
+const bombadilNotes = [
+  "Adds a test:explore script, which quality does not run.",
+  "Its tool runs only on macOS on Apple silicon, Linux on x64, and Linux on arm64.",
+  appliesInPackage,
+];
+for (const { id, before, from } of [
+  {
+    id: "fast-check",
+    before: [needsVitePlus, appliesInPackage],
+    from: [appliesInPackage],
+  },
+  {
+    id: "bombadil",
+    before: [needsVitePlus, ...bombadilNotes],
+    from: [
+      "Needs a project that Vite+ manages, or the command that serves the app, recorded in integrationOptions.bombadil.serve.",
+      ...bombadilNotes,
+    ],
+  },
+]) {
+  test(`${id} says that it needs Vite+ before CLI 8.2.0, when listed, described, and explained`, () => {
+    const current = describeIntegrationResponse(id);
+    const explanation = explainRecipeResponse(
+      composeRecipeResponse({ profile: "minimal", tools: [id] }).recipe,
+    );
+    assert.equal(current.withoutVitePlusMinimumCliVersion, "8.2.0");
+
+    for (const [cliVersion, notes] of /** @type {const} */ ([
+      ["8.1.0", before],
+      ["8.2.0", from],
+    ])) {
+      const listed = integrationResponseForCli(
+        listIntegrationsResponse(),
+        cliVersion,
+      ).integrations.find((integration) => integration.id === id);
+      const [described] = filterIntegrationsForCli([current], cliVersion);
+      const [explained] = explanationResponseForCli(explanation, cliVersion).integrations;
+
+      const sentences = `${current.summary} ${current.label}. Category: ${current.group}. Status: ${current.status}.`;
+      for (const integration of [listed, described]) {
+        assert.deepEqual(integration.notes, notes, cliVersion);
+        assert.equal(integration.description, `${sentences} ${notes.join(" ")}`, cliVersion);
+      }
+      assert.equal(
+        explained.reason,
+        `Explicitly selected in the recipe. ${notes.join(" ")}`,
+        cliVersion,
+      );
+    }
+    assert.deepEqual(filterIntegrationsForCli([current], "8.2.0"), [current]);
+    assert.deepEqual(explanationResponseForCli(explanation, "8.2.0"), explanation);
+  });
+}
 
 test("published CLI lookup fails closed to the known v2.2 catalog", async () => {
   const compatibility = await loadPublishedCliCompatibility(async () => {
@@ -367,4 +441,12 @@ test("stryker is offered from the CLI that added it and hidden from older ones",
       assertRecipeIntegrationsSupported({ integrations: ["stryker"] }, integrationCatalog, "6.1.9"),
     /does not support: stryker/,
   );
+});
+
+test("a managed project can be started from CLI 8.0.0, and not from the fallback version", () => {
+  assert.equal(startsManagedProjects("7.2.0"), false);
+  assert.equal(startsManagedProjects("8.0.0-next.0"), false);
+  assert.equal(startsManagedProjects("8.0.0"), true);
+  assert.equal(startsManagedProjects("8.1.0"), true);
+  assert.equal(startsManagedProjects(SAFE_CLI_FALLBACK_VERSION), false);
 });

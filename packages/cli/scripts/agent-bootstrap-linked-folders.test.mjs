@@ -107,7 +107,7 @@ function refusingPrompts(asked) {
     asked.push(prompt);
     throw new Error(`asked ${prompt} before the refusal`);
   };
-  return { guidanceMode: ask("guidanceMode"), mcpHarness: ask("mcpHarness") };
+  return { mcpHarness: ask("mcpHarness") };
 }
 
 for (const link of LINKED_FOLDERS) {
@@ -153,7 +153,7 @@ for (const entryPoint of ENTRY_POINTS) {
 }
 
 // The refusal comes before the prompts, so a person at a terminal is never asked a question for a
-// run that is then refused. In a terminal with an AGENTS.md, both prompts would otherwise be asked.
+// run that is then refused. In a terminal, the MCP prompt would otherwise be asked.
 test("agent-init in a terminal refuses a linked .agents before it asks anything", async () => {
   await withProject(async ({ project, outside }) => {
     await writeFile(join(project, "AGENTS.md"), "# Existing project guidance\n");
@@ -230,10 +230,7 @@ test("agent-init in a terminal refuses a linked .codex after codex is picked at 
         agentBootstrap(
           {},
           {
-            ask: {
-              guidanceMode: async () => "append",
-              mcpHarness: async () => "codex",
-            },
+            ask: { mcpHarness: async () => "codex" },
           },
         ),
         { message: refusal(".codex") },
@@ -255,10 +252,7 @@ test("agent-init in a terminal with skip picked at the prompt writes nothing thr
       await agentBootstrap(
         {},
         {
-          ask: {
-            guidanceMode: async () => "append",
-            mcpHarness: async () => "skip",
-          },
+          ask: { mcpHarness: async () => "skip" },
         },
       );
     });
@@ -268,8 +262,8 @@ test("agent-init in a terminal with skip picked at the prompt writes nothing thr
 });
 
 // A harness named by --mcp-harness is known before the prompts, so its folder is refused before
-// anything is asked, as #1231's folders are. In a terminal with an AGENTS.md, the guidance prompt
-// would otherwise be asked first.
+// anything is asked, as #1231's folders are. In a terminal with an AGENTS.md, nothing is
+// asked about it.
 test("agent-init --mcp-harness codex in a terminal refuses a linked .codex before it asks anything", async () => {
   await withProject(async ({ project, outside }) => {
     await writeFile(join(project, "AGENTS.md"), "# Existing project guidance\n");

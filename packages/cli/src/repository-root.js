@@ -26,6 +26,17 @@ function hasGitEntry(directory) {
 }
 
 /**
+ * Whether `findRepositoryRoot` threw `error` because of the `.git` entry itself: a link into a folder
+ * that this process may not enter, or a link that leads back to itself.
+ *
+ * @param {unknown} error
+ */
+export function isUnreachableGitEntry(error) {
+  const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+  return code === "EACCES" || code === "ELOOP";
+}
+
+/**
  * Nearest directory at or above `directory` that contains a `.git` entry: a
  * directory in a regular clone, a file in a git worktree. Reads the file
  * system only; it never spawns git.

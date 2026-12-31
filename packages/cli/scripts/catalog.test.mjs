@@ -248,8 +248,13 @@ const BOOTSTRAP_RULE_NOTES = [
   "With --config, --new and --init install this skill only when the recipe selects it.",
   "Without --config, the agent bootstrap installs it.",
 ];
+// ADR-0036: the other source of notes, an artifact's required integration.
+const EXPECTED_NOTES = {
+  [BOOTSTRAP_SKILL]: BOOTSTRAP_RULE_NOTES,
+  "skill-typescript-types": ["Needs the typescript-types-rules integration in the same recipe."],
+};
 
-test("listAiArtifactOptions returns the bootstrap rule as notes and in the description for skill-calavera only", () => {
+test("listAiArtifactOptions returns the bootstrap rule as notes and in the description for skill-calavera", () => {
   const marked = aiArtifactCatalog.filter(({ bootstrapRule }) => bootstrapRule !== undefined);
   assert.deepEqual(
     marked.map(({ id, bootstrapRule }) => ({ id, bootstrapRule })),
@@ -257,7 +262,7 @@ test("listAiArtifactOptions returns the bootstrap rule as notes and in the descr
   );
 
   for (const artifact of listAiArtifactOptions()) {
-    const notes = artifact.id === BOOTSTRAP_SKILL ? BOOTSTRAP_RULE_NOTES : [];
+    const notes = EXPECTED_NOTES[artifact.id] ?? [];
     assert.deepEqual(artifact.notes, notes, artifact.id);
     assert.equal(
       artifact.description.endsWith(notes.length === 0 ? "." : ` ${notes.join(" ")}`),
@@ -267,7 +272,7 @@ test("listAiArtifactOptions returns the bootstrap rule as notes and in the descr
   }
 });
 
-test("list_ai_artifacts over MCP returns the bootstrap rule notes for skill-calavera only", async () => {
+test("list_ai_artifacts over MCP returns the bootstrap rule notes for skill-calavera", async () => {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const server = createMcpServer();
   const client = new Client({ name: "calavera-test-client", version: "1.0.0" });
@@ -281,9 +286,9 @@ test("list_ai_artifacts over MCP returns the bootstrap rule notes for skill-cala
     const skill = artifacts.find(({ id }) => id === BOOTSTRAP_SKILL);
     assert.deepEqual(skill?.notes, BOOTSTRAP_RULE_NOTES);
     assert.ok(skill?.description.endsWith(BOOTSTRAP_RULE_NOTES.join(" ")));
-    assert.ok(
-      artifacts.filter(({ id }) => id !== BOOTSTRAP_SKILL).every(({ notes }) => notes.length === 0),
-    );
+    for (const { id, notes } of artifacts) {
+      assert.deepEqual(notes, EXPECTED_NOTES[id] ?? [], id);
+    }
   } finally {
     await client.close();
     await server.close();

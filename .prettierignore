@@ -1,3 +1,5 @@
 github-issue-triage-report.html
 packages/baseline-core/data/baseline.json
 packages/cli/fixtures/agent-guidance/
+# A byte-exact copy of the source repository's skill, which a test holds to its hash.
+packages/artifacts/skill-typescript-types/payload/typescript-types/SKILL.md

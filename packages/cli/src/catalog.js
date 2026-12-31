@@ -248,11 +248,13 @@ export const integrationCatalog = [
     // ADR-0027 Decision 3: a run takes minutes and is random, so quality never runs this script.
     // Apply writes it in index.js.
     standaloneScript: "test:explore",
-    // ADR-0027 Decision 2: the managed runner, scripts/explore-ui.mjs, builds the app with vp build
-    // and serves it with vp preview, so apply stops where it does not delegate to Vite+. The reason
-    // completes the stop's "because" clause.
-    requiresVitePlus: true,
-    vitePlusReason: "its runner builds the app with vp build and serves it with vp preview",
+    // ADR-0037 Decision 2: the managed runner, scripts/explore-ui.mjs, builds and serves the app with
+    // vp build and vp preview, or with the commands in integrationOptions.bombadil, so apply stops
+    // where it has neither. An earlier CLI refuses the options and needs Vite+, and the hosted
+    // Composer says so.
+    requiresVitePlusOrServeCommand: true,
+    withoutVitePlusMinimumCliVersion: "8.2.0",
+    optionsMinimumCliVersion: "8.2.0",
     // A workspace root serves no app of its own, so the integration applies in a single-package
     // project or in a workspace member.
     appliesAt: "package",
@@ -276,12 +278,9 @@ export const integrationCatalog = [
     // ADR-0028 Decision 6: fast-check is well past 1.0.
     status: "optional",
     minimumCliVersion: "7.2.0",
-    // ADR-0028 Decision 2: Calavera offers fast-check only in a project that Vite+ manages
-    // (ADR-0009), so apply stops where it does not delegate to Vite+. The entry gives no
-    // vitePlusReason, so the stop gives ADR-0009's reason, and it does not declare
-    // runsProjectTests, because fast-check has no runner of its own whose test files the dry run
-    // could look for.
-    requiresVitePlus: true,
+    // ADR-0037 Decision 1. An earlier CLI still stops where Vite+ does not manage the project, so
+    // the hosted Composer keeps the Vite+ note for it.
+    withoutVitePlusMinimumCliVersion: "8.2.0",
     // A workspace root has no tests of its own, so the integration applies in a single-package
     // project or in a workspace member.
     appliesAt: "package",
@@ -289,6 +288,24 @@ export const integrationCatalog = [
     // node:test alike, and the entry has no testRunners list. Decisions 4 and 5: no script, no
     // configuration, and no starter file.
     dependencies: ["fast-check"],
+  },
+  {
+    id: "typescript-types-rules",
+    label: "TypeScript type rules",
+    summary:
+      "Static rules that flag weak types the compiler accepts, such as any, non-null assertions, and unvalidated JSON.",
+    homepage: "https://github.com/schalkneethling/skills-autoresearch-typescript",
+    group: "TypeScript types",
+    platform: "ast-grep",
+    // ADR-0036 Decision 9.
+    status: "optional",
+    minimumCliVersion: "8.1.0",
+    // ADR-0036 Decision 8: the script also checks the code that is already there, so the dry run and
+    // the notes say that it may fail. quality runs it.
+    existingCodeScript: "lint:types",
+    dependencies: ["@ast-grep/cli"],
+    // ADR-0036 Decision 7: the dependencies whose install script pnpm may run.
+    allowBuilds: ["@ast-grep/cli"],
   },
   {
     id: "react-doctor",

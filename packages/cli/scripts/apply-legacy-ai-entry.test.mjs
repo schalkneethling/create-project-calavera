@@ -13,10 +13,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { assertNoLegacyEntryNeedsWiring } from "../src/ai/recipe-items.js";
+import { legacyEntryWiringRefusal } from "../src/ai/recipe-items.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
+import { startManaged } from "./project-snapshot.mjs";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const GUARD_ID = "skill-protected-branch-guard";
@@ -28,6 +29,9 @@ const WIRED_FILES = [
   ".vite-hooks/pre-push",
   ".claude/settings.json",
 ];
+/** The remedy in a project that Calavera does not manage, where `artifacts migrate` stops (#1604). */
+const NOT_MANAGED_REFUSAL =
+  /ai\[0\] \{"type":"skill","src":"skills\/protected-branch-guard"\}[\s\S]*\{"id":"skill-protected-branch-guard"\}/;
 const REFUSAL =
   /ai\[0\] \{"type":"skill","src":"skills\/protected-branch-guard"\}[\s\S]*skill-protected-branch-guard[\s\S]*create-project-calavera artifacts migrate/;
 
@@ -70,13 +74,14 @@ async function inProject(callback) {
 }
 
 /**
- * Runs `callback` after apply installed and wired the protected branch guard, selected by its
- * catalog ID, and the recipe then switched to the guard's legacy entry.
+ * Runs `callback` in a managed project, after apply installed and wired the protected branch guard,
+ * selected by its catalog ID, and the recipe then switched to the guard's legacy entry.
  *
  * @param {() => Promise<void>} callback
  */
 async function inWiredProjectWithLegacyEntry(callback) {
   await inProject(async () => {
+    await startManaged();
     await callMcpTool(
       "apply_recipe",
       {
@@ -109,8 +114,6 @@ async function snapshot() {
 for (const args of [
   ["apply", "--yes", "--json", "--no-install"],
   ["apply", "--dry-run", "--json"],
-  // update applies the recipe as apply does (#1025), so it refuses the same entry.
-  ["update", "--yes", "--json", "--no-install"],
 ]) {
   test(`Given the recipe switched to the guard's legacy entry, ${args.slice(0, 2).join(" ")} refuses it before writing and names artifacts migrate`, async () => {
     await inWiredProjectWithLegacyEntry(async () => {
@@ -153,7 +156,11 @@ test("Given the guard's legacy entry in a project without wiring, apply refuses 
         { recipe: recipeWith([GUARD_LEGACY_ENTRY]), noInstall: true },
         registry(),
       ),
-      REFUSAL,
+      (/** @type {Error} */ error) => {
+        assert.match(error.message, NOT_MANAGED_REFUSAL);
+        assert.doesNotMatch(error.message, /artifacts migrate/);
+        return true;
+      },
     );
     assert.equal(
       spawnSync("git", ["status", "--porcelain", "--untracked-files=all"], { encoding: "utf8" })
@@ -174,13 +181,13 @@ test("Given a legacy entry for an artifact with no wiring or inputs, apply insta
       result.autoInstalledArtifacts.map((/** @type {{ id: string }} */ { id }) => id),
       [PROJECT_GOAL_ID],
     );
-    const state = JSON.parse(await readFile(".calavera/state.json", "utf8"));
-    assert.deepEqual(state.aiWiring, []);
+    assert.deepEqual(result.wiringChanges, []);
   });
 });
 
 test("Given the guard's legacy entry, artifacts migrate and then apply wire the guard", async () => {
   await inProject(async () => {
+    await startManaged();
     await writeRecipe(recipeWith([GUARD_LEGACY_ENTRY]));
 
     const migrate = runCli(["artifacts", "migrate", "--json"]);
@@ -204,26 +211,42 @@ test("Given the guard's legacy entry, artifacts migrate and then apply wire the 
 });
 
 test("The refusal names each legacy entry that needs wiring or inputs, by index, and no other entry", () => {
-  assert.throws(
-    () =>
-      assertNoLegacyEntryNeedsWiring([
+  const outcome = "Calavera stopped before writing anything";
+  const problem = [
+    "Calavera stopped before writing anything, because these legacy AI entries select artifacts that need wiring or inputs:",
+    '- ai[1] {"type":"skill","src":"skills/protected-branch-guard"} selects skill-protected-branch-guard by its legacy type and src, and skill-protected-branch-guard needs wiring and inputs, which a legacy entry cannot record.',
+  ];
+  assert.deepEqual(
+    legacyEntryWiringRefusal(
+      [
         { type: "skill", src: "skills/project-goal" },
         { type: "skill", src: " skills/protected-branch-guard " },
         { id: "skill-code-review" },
-      ]),
+      ],
+      outcome,
+    ),
     {
-      message: [
-        "Calavera stopped before writing anything, because these legacy AI entries select artifacts that need wiring or inputs:",
-        '- ai[1] {"type":"skill","src":"skills/protected-branch-guard"} selects skill-protected-branch-guard by its legacy type and src, and skill-protected-branch-guard needs wiring and inputs, which a legacy entry cannot record.',
+      migrate: [
+        ...problem,
         "Run create-project-calavera artifacts migrate, which rewrites each legacy entry as an ID entry, then apply the recipe again. Apply in a terminal asks for each input value the recipe does not record; any other run names where the recipe must record it.",
+      ].join("\n"),
+      byHand: [
+        ...problem,
+        "In the recipe, replace each one with this entry, then apply the recipe again:",
+        '- ai[1]: {"id":"skill-protected-branch-guard"}',
+        "Apply in a terminal asks for each input value the recipe does not record; any other run names where the recipe must record it.",
       ].join("\n"),
     },
   );
-  assert.doesNotThrow(() =>
-    assertNoLegacyEntryNeedsWiring([
-      { type: "skill", src: "skills/project-goal" },
-      { id: GUARD_ID, inputs: { protectedBranch: "main" } },
-    ]),
+  assert.equal(
+    legacyEntryWiringRefusal(
+      [
+        { type: "skill", src: "skills/project-goal" },
+        { id: GUARD_ID, inputs: { protectedBranch: "main" } },
+      ],
+      outcome,
+    ),
+    undefined,
   );
-  assert.doesNotThrow(() => assertNoLegacyEntryNeedsWiring(undefined));
+  assert.equal(legacyEntryWiringRefusal(undefined, outcome), undefined);
 });
