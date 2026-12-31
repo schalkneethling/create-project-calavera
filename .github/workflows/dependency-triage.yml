@@ -83,7 +83,7 @@ jobs:
       # A commit of its main branch of 31 December 2026. The comment behind it does not name the branch,
       # because zizmor fails when the branch has moved on.
       # Dependabot cannot move a pin that has no tag, so update it by hand, and read the diff first.
-      - uses: schalkneethling/dependency-triage@e6f79a491df2d02333c8a24347ff3521f5b40e20 # no release yet
+      - uses: schalkneethling/dependency-triage@5886cac1d6b7fbdddb4502d327edff6071d641cf # no release yet
         with:
           pull-request: ${{ inputs.pull-request }}
           subq-api-key: ${{ secrets.SUBQ_API_KEY }}
