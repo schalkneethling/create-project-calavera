@@ -5,7 +5,7 @@
 name: Dependency triage
 
 # A review starts only when somebody asks for it, because each one can cost money: with the comment
-# "/dependency-triage review" on a Dependabot pull request, or by hand from the Actions tab.
+# "dependency-triage review" on a Dependabot pull request, or by hand from the Actions tab.
 on:
   # This trigger is safe here: nothing checks out or runs code of a pull request, the text of the
   # comment is only compared, and the first job checks who wrote it.
@@ -27,7 +27,7 @@ jobs:
       github.event_name == 'issue_comment' &&
       github.event.issue.pull_request &&
       github.event.issue.user.login == 'dependabot[bot]' &&
-      startsWith(github.event.comment.body, '/dependency-triage review')
+      startsWith(github.event.comment.body, 'dependency-triage review')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
