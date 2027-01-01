@@ -1,6 +1,6 @@
 # ADR-0038: `remove <name>` Removes One Managed Item
 
-- **Status:** Proposed
+- **Status:** Accepted (2027-01-01, Schalk Neethling, on #1685)
 - **Date:** 2026-12-31, revised 2027-01-01 after the owner's review
 - **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1681
 - **Code references:** Code is cited by file and symbol, not by line number.
