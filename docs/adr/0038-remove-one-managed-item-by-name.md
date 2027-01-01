@@ -58,7 +58,7 @@ A whole name must always mean one item. That is true of the catalog today, and a
 
 For a skill folder, an edit includes a file, a symbolic link, or an empty folder that the person added. `hashDirectory` misses the last two, so `clean` can delete them today (#1684). `remove`, `clean`, and `eject` use one shared check that finds all three.
 
-For a package copy, the lock's `payloadHash` shows an edit to the payload. Nothing checks the rest of that folder, so the list marks the copy "edits cannot be detected", as `eject` does, and approving the list approves deleting it.
+For a package copy, the lock's `payloadHash` shows an edit to the payload, which stops `remove` like any other edit. Nothing checks the rest of that folder. The list therefore marks the payload as edited or unedited and the rest as "edits cannot be detected", as `eject` does, and approving the list approves deleting the whole copy.
 
 ### 5. Approval in the CLI
 
