@@ -16,7 +16,7 @@ The owner decided that one command, `remove <name>`, covers every kind of manage
 
 ### 1. All or nothing
 
-`remove` either removes the whole item or stops before it writes anything. It never removes part of an item and keeps the rest.
+`remove` plans the whole removal first. When any part cannot go, it stops before it writes anything, so it never chooses to keep part of an item. Only a write that fails can leave a removal unfinished, and running the command again finishes it (Decision 7).
 
 It works only in a project that Calavera manages, because only there do records show which files belong to the item. It takes one name, and the options `--config`, `--dry-run`, `--force`, `--json`, and `--yes`.
 
@@ -58,6 +58,8 @@ A whole name must always mean one item. That is true of the catalog today, and a
 
 For a skill folder, an edit includes a file, a symbolic link, or an empty folder that the person added. `hashDirectory` misses the last two, so `clean` can delete them today (#1684). `remove`, `clean`, and `eject` use one shared check that finds all three.
 
+For a package copy, the lock's `payloadHash` shows an edit to the payload. Nothing checks the rest of that folder, so the list marks the copy "edits cannot be detected", as `eject` does, and approving the list approves deleting it.
+
 ### 5. Approval in the CLI
 
 `remove` lists every change, marks each edited item, and asks before it writes. `--yes` approves the list. Without a terminal, or with `--json`, `remove` refuses to run unless `--yes` or `--dry-run` is given.
@@ -66,14 +68,14 @@ For a skill folder, an edit includes a file, a symbolic link, or an empty folder
 
 ### 6. Approval in MCP
 
-| Tool             | Inputs                      | What it does                                                        |
-| ---------------- | --------------------------- | ------------------------------------------------------------------- |
-| `dry_run_remove` | `name`, `config`?, `force`? | Returns the list, and writes it to `.calavera/tmp/remove-plan.json` |
-| `apply_remove`   | `name`, `config`?, `force`? | Removes what the plan lists. Annotated as destructive               |
+| Tool             | Inputs                      | What it does                                                                               |
+| ---------------- | --------------------------- | ------------------------------------------------------------------------------------------ |
+| `dry_run_remove` | `name`, `config`?, `force`? | Writes the list to `.calavera/tmp/remove-plan.json`, and returns it with the plan's digest |
+| `apply_remove`   | `planDigest`                | Removes what that plan lists. Annotated as destructive                                     |
 
 The agent shows the list to the user and calls `apply_remove` only after the user approves it. When `dry_run_remove` stops because of an edit, the agent asks the user whether to lose that edit, with its client's question tool, such as `AskUserQuestion` in Claude Code. Only after a yes does it call `dry_run_remove` with `force: true`. The tool descriptions say so.
 
-`apply_remove` refuses to run without a plan, or when its inputs or the project no longer match the plan. This is a second approval boundary. `dry_run_apply` stays the boundary for apply, and no existing safety test changes.
+The plan records the name, the recipe's path, and `force`, so `apply_remove` needs only the digest. It refuses to run when there is no plan, when the digest is not that of the plan on disk, or when the project no longer matches the plan. The digest ties the removal to the list this user approved, even when another agent runs a dry run in between. This is a second approval boundary. `dry_run_apply` stays the boundary for apply, and no existing safety test changes.
 
 WebMCP gets no removal tool. The Composer web page cannot write to a project, so it could only change the recipe and leave everything else behind.
 
@@ -83,14 +85,16 @@ Right before it writes, `remove` takes the artifact transaction lock, rolls back
 
 It then writes in this order:
 
-1. The recipe.
-2. Hook blocks, settings groups, scripts, and the `.gitignore` block, so that nothing runs a deleted file.
-3. The files. A skill folder first moves into `.calavera/tmp/` in one rename, so a failure never leaves half of it in place.
-4. The development dependencies.
-5. The lock entry and the package copy.
+1. Hook blocks, settings groups, scripts, and the `.gitignore` block, so that nothing runs a deleted file.
+2. The files. A skill folder first moves into `.calavera/tmp/` in one rename, so a failure never leaves half of it in place.
+3. The development dependencies.
+4. The package copy, and then the lock entry.
+5. The recipe.
 6. The state.
 
-When a step fails, the error names what was done and what was not. Running the same command again finishes the removal, because the state still holds the item. In MCP, the agent starts again with `dry_run_remove`. Anything that is already gone, or already holds what `remove` would write, is not an edit. The next run also deletes a folder that a failed run left in `.calavera/tmp/`.
+The recipe and the state come last so that one of them still names the item when a step fails. The error names what was done and what was not, and running the same command again finishes the removal. In MCP, the agent starts again with `dry_run_remove`. While the recipe still selects the item, `apply` would install it again.
+
+Anything that is already gone, or already holds what `remove` would write, is not an edit. The next run also deletes a folder that a failed run left in `.calavera/tmp/`.
 
 ### 8. One planner, and no interim version
 
