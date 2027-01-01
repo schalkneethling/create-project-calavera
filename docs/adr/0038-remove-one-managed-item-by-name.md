@@ -14,9 +14,9 @@ The owner decided that one command, `remove <name>`, covers every kind of manage
 
 ## Decision
 
-### 1. All or nothing
+### 1. Planning before writing
 
-`remove` plans the whole removal first. When any part cannot go, it stops before it writes anything, so it never chooses to keep part of an item. Only a write that fails can leave a removal unfinished, and running the command again finishes it (Decision 7).
+`remove` plans the whole removal first. When any part cannot go, it stops before it writes anything. Only a write that fails can leave a removal unfinished, and running the command again finishes it (Decision 7).
 
 It works only in a project that Calavera manages, because only there do records show which files belong to the item. It takes one name, and the options `--config`, `--dry-run`, `--force`, `--json`, and `--yes`.
 
@@ -32,7 +32,7 @@ Matching ignores case and reads the catalog, so a new kind of item needs no new 
 
 An item is in the project when the recipe selects it, directly or through another integration, or when Calavera's records still hold it.
 
-A whole name must always mean one item. That is true of the catalog today, and a test keeps it true: it fails when an ID, an ID without its prefix, or a label matches two items.
+A whole name must always mean one item. No two items in the catalog share a name today, and a test will fail when an ID, an ID without its prefix, or a label matches two items.
 
 ### 3. What goes
 
@@ -41,9 +41,9 @@ A whole name must always mean one item. That is true of the catalog today, and a
 - Its `package.json` scripts, and each development dependency that no other selected integration needs. `remove` runs the project's own command for this, such as `pnpm remove` or `vp remove`, so the lockfile stays correct.
 - Its state records, its lock entry, and the package copy that the lock entry names.
 
-**Plugins and their base tool.** Removing a plugin keeps the tool it extends. Removing `stylelint-order` keeps `stylelint` and every other Stylelint plugin. When `stylelint-order` was the only entry that brought `stylelint` in, `stylelint` takes its place in the recipe. The person can then remove `stylelint` by name.
+Removing a plugin keeps the tool it extends. Removing `stylelint-order` keeps `stylelint` and every other Stylelint plugin. When `stylelint-order` was the only entry that brought `stylelint` in, `stylelint` takes its place in the recipe. The person can then remove `stylelint` by name.
 
-**Shared files.** A file that several integrations contribute to, such as `.stylelintrc.json` or the `quality` script, is written again from the integrations that stay.
+A file that several integrations contribute to, such as `.stylelintrc.json` or the `quality` script, is written again from the integrations that stay.
 
 ### 4. When it stops
 
@@ -54,17 +54,17 @@ A whole name must always mean one item. That is true of the catalog today, and a
 | Something else of the person's still runs the item, such as a hook line or a `package.json` script under another name          | Still stops      | Where it is, and to remove that line first                       |
 | The item is `skill-calavera`, which only `eject` removes (ADR-0017, Decision 2)                                                | Still stops      | To use `eject`                                                   |
 
-`--force` accepts the loss of the person's edits and nothing more. The other three causes would leave the project broken or belong to `eject`, so it never overrides them, and the message explains why.
+`--force` only accepts the loss of the person's edits. It never overrides the other three causes, because they would leave the project broken or belong to `eject`, and the message explains why.
 
 For a skill folder, an edit includes a file, a symbolic link, or an empty folder that the person added. `hashDirectory` misses the last two, so `clean` can delete them today (#1684). `remove`, `clean`, and `eject` use one shared check that finds all three.
 
-For a package copy, the lock's `payloadHash` shows an edit to the payload, which stops `remove` like any other edit. Nothing checks the rest of that folder. The list therefore marks the payload as edited or unedited and the rest as "edits cannot be detected", as `eject` does, and approving the list approves deleting the whole copy.
+For a package copy, the lock's `payloadHash` shows a changed or added file or folder in the payload, but it misses symbolic links. The shared check covers the payload too, and an edit there stops `remove` like any other edit. Nothing checks the rest of the package copy. The list therefore marks the payload as edited or unedited and the rest as "edits cannot be detected", as `eject` does, and approving the list approves deleting the whole copy.
 
 ### 5. Approval in the CLI
 
 `remove` lists every change, marks each edited item, and asks before it writes. `--yes` approves the list. Without a terminal, or with `--json`, `remove` refuses to run unless `--yes` or `--dry-run` is given.
 
-`--dry-run` prints the same list and writes nothing. npm keeps `--dry-run` for itself when the `--` is missing, as in `npm create project-calavera remove goal --dry-run`. The command then receives only `remove goal`, but npm sets the environment variable `npm_config_dry_run` to `true`. When `remove` finds that variable and did not receive `--dry-run`, it stops and prints the correct command, with `--`. This was checked with npm 11.21.3 on 2027-01-01.
+`--dry-run` prints the same list and writes nothing. npm keeps `--dry-run` for itself when the `--` is missing, as in `npm create project-calavera remove goal --dry-run`. The command then receives only `remove goal`, but npm sets the environment variable `npm_config_dry_run` to `true`. When `remove` finds that variable and did not receive `--dry-run`, it stops and prints the correct command, with `--`. npm 11.21.3 behaved this way when checked on 2027-01-01.
 
 ### 6. Approval in MCP
 
@@ -73,7 +73,7 @@ For a package copy, the lock's `payloadHash` shows an edit to the payload, which
 | `dry_run_remove` | `name`, `config`?, `force`? | Writes the list to `.calavera/tmp/remove-plan.json`, and returns it with the plan's digest |
 | `apply_remove`   | `planDigest`                | Removes what that plan lists. Annotated as destructive                                     |
 
-The agent shows the list to the user and calls `apply_remove` only after the user approves it. When `dry_run_remove` stops because of an edit, the agent asks the user whether to lose that edit, with its client's question tool, such as `AskUserQuestion` in Claude Code. Only after a yes does it call `dry_run_remove` with `force: true`. The tool descriptions say so.
+The agent shows the list to the user and calls `apply_remove` only after the user approves it. When `dry_run_remove` stops because of an edit, the agent asks the user whether to lose that edit, with its client's question tool, such as `AskUserQuestion` in Claude Code. It calls `dry_run_remove` with `force: true` only after a yes. The tool descriptions say so.
 
 The plan records the name, the recipe's path, and `force`, so `apply_remove` needs only the digest. It refuses to run when there is no plan, when the digest is not that of the plan on disk, or when the project no longer matches the plan. The digest ties the removal to the list this user approved, even when another agent runs a dry run in between. This is a second approval boundary. `dry_run_apply` stays the boundary for apply, and no existing safety test changes.
 
@@ -86,17 +86,19 @@ Right before it writes, `remove` takes the artifact transaction lock, rolls back
 It then writes in this order:
 
 1. Hook blocks, settings groups, scripts, and the `.gitignore` block, so that nothing runs a deleted file.
-2. The files. A skill folder first moves into `.calavera/tmp/` in one rename, so a failure never leaves half of it in place.
+2. The files.
 3. The development dependencies.
 4. The package copy, and then the lock entry.
 5. The recipe.
 6. The state.
 
+A skill folder or a package copy first moves into `.calavera/tmp/` in one rename, and `remove` deletes it there. A delete that fails therefore never leaves half of the folder in place, where the next run would take it for an edit.
+
 The recipe and the state come last so that one of them still names the item when a step fails. The error names what was done and what was not, and running the same command again finishes the removal. In MCP, the agent starts again with `dry_run_remove`. While the recipe still selects the item, `apply` would install it again.
 
 Anything that is already gone, or already holds what `remove` would write, is not an edit. The next run also deletes a folder that a failed run left in `.calavera/tmp/`.
 
-### 8. One planner, and no interim version
+### 8. Shared planner and required fixes
 
 `remove` and `clean` share one planner, so the rules for what belongs to an item exist once. `clean` still keeps edited files and still has no `--force`.
 
@@ -112,7 +114,7 @@ Anything that is already gone, or already holds what `remove` would write, is no
 
 ## Consequences
 
-- Removing any managed item takes one command, in the CLI and in MCP.
+- A person no longer edits the recipe by hand or runs `artifacts install` to remove an item.
 - `remove` ships later than a version for skills only would, because it waits for the three fixes.
 - `editJson` must learn to remove or replace one array entry without changing the text around it.
 - The state does not record who added a development dependency. `remove` therefore takes out one that the person had installed before Calavera, and the list shows it before approval.
