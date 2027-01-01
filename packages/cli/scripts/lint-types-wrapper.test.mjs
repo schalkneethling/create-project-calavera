@@ -264,7 +264,7 @@ test(
 );
 
 test("the vendored rules are the pinned source, byte for byte", async () => {
-  assert.equal(source.commit, "172b99962f9036bbfcc0a16550ea745f37f5f539");
+  assert.equal(source.commit, "c06e87f0b3307c369593c75406a849ac1ae6a0ec");
   assert.equal(vendored.length, 18);
   for (const path of vendored) {
     assert.equal(

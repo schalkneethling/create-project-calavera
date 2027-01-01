@@ -2304,7 +2304,10 @@ const HOOK_PROBES = [".agents/calavera-hook-probe.json", ".calavera/calavera-hoo
 /** JSON that `vp check --fix` rewrites: Oxfmt prints it on one line. */
 const UNFORMATTED_PROBE = '{"probe":1,\n   "folder":2}\n';
 
-/** One finding for each of the nine type rules, then code that only the lint settings below report. */
+/**
+ * One finding for each of the nine type rules, and code that only the lint settings below report. The
+ * `oxlint-disable` comment is both: it gives no reason, and there is nothing for it to silence.
+ */
 const TYPE_RULES_PROBE = `const data: unknown = {};
 export const a: any = 1;
 export const b = [1][0]!;
@@ -2323,9 +2326,10 @@ export function h(x: "a" | "b") {
       return 2;
   }
 }
-// ast-grep-ignore
 export const ok = ["a"] as const;
 debugger;
+// eslint-disable-next-line no-alert -- a comment with a rule and a reason is no finding
+export const silenced = 1;
 // oxlint-disable-next-line no-alert
 export const typeError: number = data;
 `;

@@ -6,7 +6,7 @@ Feature: A recipe cannot select the typescript-types skill without the rules tha
 
   Scenario: The package ships the pinned skill
     Given the package "@schalkneethling/calavera-skill-typescript-types"
-    Then its SKILL.md is byte for byte the file at commit 172b999 of skills-autoresearch-typescript
+    Then its SKILL.md is byte for byte the file at commit c06e87f of skills-autoresearch-typescript
     And SOURCE.md beside it names the source, the commit, and the license
     And it says that the results were measured with Claude Code only
 

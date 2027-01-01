@@ -1,6 +1,6 @@
 # Source
 
-`SKILL.md` is copied, byte for byte, from [`schalkneethling/skills-autoresearch-typescript@172b999`](https://github.com/schalkneethling/skills-autoresearch-typescript/tree/172b99962f9036bbfcc0a16550ea745f37f5f539), file `ts-skill-evals/arms/typescript-types/.claude/skills/typescript-types/SKILL.md`, commit `172b99962f9036bbfcc0a16550ea745f37f5f539`, under the MIT license below. ADR-0036 in the Calavera repository records why Calavera keeps a pinned copy. Change the text in the source repository, not here.
+`SKILL.md` is copied, byte for byte, from [`schalkneethling/skills-autoresearch-typescript@c06e87f`](https://github.com/schalkneethling/skills-autoresearch-typescript/tree/c06e87f0b3307c369593c75406a849ac1ae6a0ec), file `ts-skill-evals/arms/typescript-types/.claude/skills/typescript-types/SKILL.md`, commit `c06e87f0b3307c369593c75406a849ac1ae6a0ec`, under the MIT license below. ADR-0036 in the Calavera repository records why Calavera keeps a pinned copy. Change the text in the source repository, not here.
 
 The skill was measured with Claude Code only. How other agents respond to it is not known.
 
