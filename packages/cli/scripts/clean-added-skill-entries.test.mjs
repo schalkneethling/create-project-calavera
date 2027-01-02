@@ -18,7 +18,7 @@ const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const skillId = "skill-project-goal";
 const skill = ".agents/skills/project-goal";
 const ACTION =
-  "Clean keeps your version. To have clean remove it, restore the content Calavera wrote, or delete it yourself.";
+  "Clean keeps your version. To have clean remove it, delete what you added, or delete it yourself.";
 
 /** @param {string[]} args */
 function runCli(...args) {
@@ -128,7 +128,7 @@ test("clean names both the edit and what was added to a stale skill that holds b
     assert.equal(changes.length, 1);
     assert.match(
       changes[0].reason,
-      /^AI artifact has local edits \(installed=\w+, state=\w+\)\. It also holds symbolic links or empty folders that Calavera did not install: \.agents\/skills\/project-goal\/drafts\. Clean keeps your version\./,
+      /^AI artifact has local edits \(installed=\w+, state=\w+\)\. It also holds symbolic links or empty folders that Calavera did not install: \.agents\/skills\/project-goal\/drafts\. Clean keeps your version\. To have clean remove it, restore the content Calavera wrote and delete what you added, or delete it yourself\.$/,
     );
     assert.deepEqual(changes[0].skipReasons, ["local-edits"]);
     assert.ok((await lstat(`${skill}/drafts`)).isDirectory());
