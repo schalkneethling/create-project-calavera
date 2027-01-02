@@ -373,7 +373,7 @@ import {
   writeJSON,
 } from "./utils/fs.js";
 import { isNotEmptyString, isPlainObject } from "./utils/guards.js";
-import { textHash } from "./utils/hash.js";
+import { entriesOutsideHash, textHash } from "./utils/hash.js";
 import { appendJsonArray, editJson, withoutBom } from "./utils/json-edit.js";
 import { logger } from "./utils/logger.js";
 import { redactSecrets } from "./utils/redact.js";
@@ -8935,7 +8935,7 @@ async function cleanManagedItems(options, outcome, holders) {
     } else {
       staleFilesWithLocalEdits.push({
         ...file,
-        reason: `Managed file has local edits (installed=${installedHash}, state=${file.hash}). ${KEEP_YOUR_VERSION}`,
+        reason: `Managed file has local edits (installed=${installedHash}, state=${file.hash}). ${keepYourVersion(RESTORE_CONTENT)}`,
         skipReasons: ["local-edits"],
       });
     }
@@ -8969,10 +8969,29 @@ async function cleanManagedItems(options, outcome, holders) {
 
     const installedHash = await hashAiInstall(artifact.type, artifact.path, artifact.target);
 
+    // #1684: the hash covers only a skill's regular files, so what else the person added is checked too.
+    const added = artifact.type === "skill" ? await entriesOutsideHash(artifact.path) : [];
+    /** @type {{ problem: string, undo: string }[]} */
+    const edits = [];
     if (installedHash !== artifact.hash) {
+      edits.push({
+        problem: `has local edits (installed=${installedHash}, state=${artifact.hash}).`,
+        undo: RESTORE_CONTENT,
+      });
+    }
+    if (added.length > 0) {
+      edits.push({
+        problem: `holds symbolic links or empty folders that Calavera did not install: ${added.join(", ")}.`,
+        undo: "delete what you added",
+      });
+    }
+
+    if (edits.length > 0) {
+      const problems = edits.map(({ problem }) => problem).join(" It also ");
+      const undo = edits.map((edit) => edit.undo).join(" and ");
       staleAiArtifactsWithLocalEdits.push({
         ...artifact,
-        reason: `AI artifact has local edits (installed=${installedHash}, state=${artifact.hash}). ${KEEP_YOUR_VERSION}`,
+        reason: `AI artifact ${problems} ${keepYourVersion(undo)}`,
         skipReasons: ["local-edits"],
       });
       continue;
@@ -9542,9 +9561,15 @@ function cleanSkipChanges(files, artifacts) {
   };
 }
 
-// What to do about a stale item clean keeps because it was edited.
-const KEEP_YOUR_VERSION =
-  "Clean keeps your version. To have clean remove it, restore the content Calavera wrote, or delete it yourself.";
+const RESTORE_CONTENT = "restore the content Calavera wrote";
+
+/**
+ * What to do about a stale item clean keeps because it was edited.
+ *
+ * @param {string} undo How the person undoes the edit.
+ */
+const keepYourVersion = (undo) =>
+  `Clean keeps your version. To have clean remove it, ${undo}, or delete it yourself.`;
 
 /**
  * For each reason clean keeps a stale item, the words for the summary: why, for one item and for
