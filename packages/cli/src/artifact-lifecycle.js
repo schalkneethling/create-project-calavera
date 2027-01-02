@@ -440,14 +440,12 @@ export async function readArtifactStatus(options, services = {}) {
  *
  * @param {string} config
  * @param {"artifacts status" | "artifacts doctor"} commandName
- * @param {string[] | null} rollbackFiles From the phase function, read from the journal.
+ * @param {import("./project-phase.js").ProjectPhaseResult} phase Its `rollbackFiles` are read from
+ *   the journal, and its `runningCommand` from the transaction lock.
  */
-async function pendingTransactionReport(config, commandName, rollbackFiles) {
-  const { remedy, phaseLineMessage } = await pendingTransactionRemedy(
-    config,
-    commandName,
-    rollbackFiles,
-  );
+async function pendingTransactionReport(config, commandName, phase) {
+  const { rollbackFiles } = phase;
+  const { remedy, phaseLineMessage } = await pendingTransactionRemedy(config, commandName, phase);
   return {
     command: commandName,
     dryRun: false,
@@ -482,9 +480,23 @@ async function pendingTransactionReport(config, commandName, rollbackFiles) {
  *
  * @param {string} config
  * @param {"artifacts status" | "artifacts doctor" | "doctor"} commandName
- * @param {string[] | null} rollbackFiles
+ * @param {Pick<import("./project-phase.js").ProjectPhaseResult, "rollbackFiles" | "runningCommand">} phase
  */
-export async function pendingTransactionRemedy(config, commandName, rollbackFiles) {
+export async function pendingTransactionRemedy(
+  config,
+  commandName,
+  { rollbackFiles, runningCommand },
+) {
+  const reader = commandName === "artifacts status" ? "read-only report" : "doctor";
+  // #1425: a running command finishes or rolls back its own transaction, so there is nothing to
+  // save and nothing to run, only to wait.
+  if (runningCommand !== null) {
+    const note = runningCommandNote(
+      runningCommand,
+      `this ${reader} does not read the artifact records, because an artifact transaction is in progress`,
+    );
+    return { remedy: note, phaseLineMessage: note };
+  }
   let recipe = {};
   try {
     recipe = await readJson(config);
@@ -504,7 +516,6 @@ export async function pendingTransactionRemedy(config, commandName, rollbackFile
     rollbackFiles !== null && rollbackFiles.length > 0
       ? "Save any edits to the files the rollback restores or removes first, then run"
       : files;
-  const reader = commandName === "artifacts status" ? "read-only report" : "doctor";
   /** @param {string} filesText */
   const sentence = (filesText) =>
     `An artifact operation stopped before its rollback ran, so this ${reader} does not read the artifact records, because the rollback may still change them. ${filesText}: ${command}. It rolls the transaction back and reports the artifact status.`;
@@ -1481,7 +1492,7 @@ async function artifactStatus(
   if (phase.phase === "pending-transaction") {
     // Only artifacts doctor and the read-only report get here: artifacts status recovers the
     // transaction before it reports (owner decision 20). Nothing is planned, written, or resolved.
-    return pendingTransactionReport(options.config, commandName, phase.rollbackFiles);
+    return pendingTransactionReport(options.config, commandName, phase);
   }
   const recipeFound = phase.records?.recipe === true;
   const recipe = recipeFound ? await readJson(options.config) : {};
@@ -3416,7 +3427,7 @@ async function acquireTransactionLock(lockPath, projectRoot) {
       if (created) {
         if (ended) {
           logger.warn(
-            `Process ${ended.pid}, which started a Calavera command at ${ended.startedAt}, is no longer running, so this command took over ${TRANSACTION_LOCK_PATH} and rolls back any artifact transaction that command left in ${TRANSACTION_PATH}.`,
+            `Process ${ended.pid}, which started a Calavera command at ${ended.startedAt}, is no longer running, so this command took over ${TRANSACTION_LOCK_PATH}. If that command left an artifact transaction in ${TRANSACTION_PATH}, this command rolls it back or says how to.`,
           );
         }
         return { lockPath, text, createdFolder };
@@ -3659,6 +3670,32 @@ async function transactionLockHolder(lockPath) {
 }
 
 /**
+ * The command that holds the transaction lock of the project at `root` while it runs, or null when
+ * there is no lock, when its process has ended, or when this chain of calls holds the lock itself.
+ * Throws when the lock does not name a process this command can check.
+ *
+ * @param {string} [root] The project folder.
+ * @returns {Promise<TransactionLockHolder | null>}
+ */
+export async function runningLockHolder(root = ".") {
+  const lockPath = resolve(root, TRANSACTION_LOCK_PATH);
+  if (heldTransactionLocks.getStore()?.get(lockPath)?.released === false) return null;
+  const holder = await transactionLockHolder(lockPath);
+  return holder?.running ? holder : null;
+}
+
+/**
+ * Stops a command that takes no lock of its own, such as `eject`, while a running command holds
+ * the lock of the project at `root` (#1425).
+ *
+ * @param {string} [root] The project folder.
+ */
+export async function refuseRunningCommand(root = ".") {
+  const holder = await runningLockHolder(root);
+  if (holder !== null) throw new Error(runningLockRefusal(holder));
+}
+
+/**
  * Where this process runs, as far as its process IDs are concerned: the host name, the operating
  * system, and, on Linux, the process ID namespace, such as `pid:[4026531836]`, which differs in
  * each container. It is null where the system has no namespaces or does not show them.
@@ -3779,15 +3816,43 @@ export function isTransactionLockFile(name) {
  *
  * @param {TransactionLockHolder} holder
  */
-function runningLockRefusal({ pid, hostname: lockHostname, startedAt, elsewhere }) {
-  if (!elsewhere && pid === process.pid) {
-    return `Another call in this Calavera process, process ${pid}, has held ${TRANSACTION_LOCK_PATH} since ${startedAt}, so this call stopped before changing anything. Only that call may commit or roll back the artifact transaction that ${TRANSACTION_PATH} records while it runs. Wait for that call to finish, then try again. ${LOCK_REMOVAL_REMEDY}`;
+function runningLockRefusal(holder) {
+  const found = lockHolderClause(holder);
+  if (isThisProcess(holder)) {
+    return `${found}, so this call stopped before changing anything. Only that call may commit or roll back the artifact transaction that ${TRANSACTION_PATH} records while it runs. Wait for that call to finish, then try again. ${LOCK_REMOVAL_REMEDY}`;
   }
+  return `${found}, so this command stopped before changing anything. Only that command may commit or roll back the artifact transaction that ${TRANSACTION_PATH} records while it runs. Wait for that command to finish, then run this command again. ${LOCK_REMOVAL_REMEDY}`;
+}
+
+/** @param {TransactionLockHolder} holder */
+const isThisProcess = ({ pid, elsewhere }) => !elsewhere && pid === process.pid;
+
+/**
+ * Who holds the lock and since when, as the clause that starts a message.
+ *
+ * @param {TransactionLockHolder} holder
+ */
+function lockHolderClause(holder) {
+  const { pid, hostname: lockHostname, startedAt, elsewhere } = holder;
   // Quoted as JSON, so a host name in the lock cannot break the message across lines.
   const where = elsewhere
     ? ` on another computer, container, or operating system, with the host name ${JSON.stringify(lockHostname)}`
     : "";
-  return `Another Calavera command, process ${pid}${where}, has held ${TRANSACTION_LOCK_PATH} since ${startedAt}, so this command stopped before changing anything. Only that command may commit or roll back the artifact transaction that ${TRANSACTION_PATH} records while it runs. Wait for that command to finish, then run this command again. ${LOCK_REMOVAL_REMEDY}`;
+  const who = isThisProcess(holder)
+    ? `Another call in this Calavera process, process ${pid}`
+    : `Another Calavera command, process ${pid}${where}`;
+  return `${who}, has held ${TRANSACTION_LOCK_PATH} since ${startedAt}`;
+}
+
+/**
+ * What a report says while another command holds the lock (#1425): who holds it, what the report
+ * cannot tell for that reason, and the remedy.
+ *
+ * @param {TransactionLockHolder} holder
+ * @param {string} effect What follows from it for this report, after "so".
+ */
+export function runningCommandNote(holder, effect) {
+  return `${lockHolderClause(holder)}, so ${effect}. Wait for that ${isThisProcess(holder) ? "call" : "command"} to finish, then run this report again. ${LOCK_REMOVAL_REMEDY}`;
 }
 
 /** The message that stops a command when the lock does not name the command that holds it. */

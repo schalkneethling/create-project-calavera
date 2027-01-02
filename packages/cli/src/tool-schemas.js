@@ -776,7 +776,7 @@ export const mcpOnlyToolSchemas = Object.freeze({
         .string()
         .optional()
         .describe(
-          "Where the project is in Calavera's lifecycle: pending-transaction, unmanaged, bootstrapped, composed, applied, drifted, or incomplete (ADR-0020). With pending-transaction, an artifact operation stopped before its rollback ran, so the report lists no artifacts.",
+          "Where the project is in Calavera's lifecycle: pending-transaction, unmanaged, bootstrapped, composed, applied, drifted, or incomplete (ADR-0020). With pending-transaction, an artifact operation stopped before its rollback ran, or a running command has not finished it, so the report lists no artifacts.",
         ),
       phaseLine: z
         .looseObject({
@@ -789,7 +789,7 @@ export const mcpOnlyToolSchemas = Object.freeze({
         })
         .optional()
         .describe(
-          "The line the report starts with, which names the phase and what resolves it. This tool runs no project code, so it says when a managed file needs the project's formatter to be checked.",
+          "The line the report starts with, which names the phase and what resolves it, and another Calavera command that runs in the project, if any. This tool runs no project code, so it says when a managed file needs the project's formatter to be checked.",
         ),
       formatterFailures: z
         .array(
@@ -822,13 +822,13 @@ export const mcpOnlyToolSchemas = Object.freeze({
         .nullable()
         .optional()
         .describe(
-          "With phase pending-transaction: the project paths of the files the rollback would restore from their backups or remove, or null when the journal cannot be read.",
+          "With phase pending-transaction: the project paths of the files the rollback would restore from their backups or remove, or null when the journal cannot be read. Empty while a running command has not finished the transaction.",
         ),
       remedy: z
         .string()
         .optional()
         .describe(
-          "With phase pending-transaction: what the person does next. Save any edits to the rollbackFiles, then run the artifacts status command it names, which rolls the transaction back.",
+          "With phase pending-transaction: what the person does next. Save any edits to the rollbackFiles, then run the artifacts status command it names, which rolls the transaction back. While a running command has not finished the transaction, wait for that command instead.",
         ),
     }),
   },

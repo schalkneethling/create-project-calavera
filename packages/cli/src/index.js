@@ -127,6 +127,7 @@ import {
   planEject,
   RecipePathRefusal,
   recoverPendingTransactions,
+  refuseRunningCommands,
   recoveredClauses,
   recoveredPrefix,
   refuseProblems,
@@ -6570,6 +6571,33 @@ async function writeAgentBootstrapGuidance(dryRun, writer, changes, guidanceText
  * @returns {Promise<AgentInitResult>}
  */
 export async function agentBootstrap(options = {}, { ask = askForAgentBootstrap } = {}) {
+  const bootstrapHere = () => bootstrapProject(options, ask);
+  if (options.dryRun) return bootstrapHere();
+  // #1425: a real run holds the artifact transaction lock from its first read of the state to its
+  // last write, so no other command changes the state in between. The lock is in `.calavera`, so a
+  // link or a file there stops the run first, with the message of the check.
+  await refuseLinkedArtifactFolders([dirname(STATE_FILE)]);
+  await assertBootstrapDirectoryAvailable(dirname(STATE_FILE));
+  // A link to `.calavera` leads to a missing folder until the lock creates it, so it is checked here.
+  await refuseFileLinksOutsideProject([STATE_FILE], {
+    replacedFolders: [],
+    readFiles: [
+      AGENT_BOOTSTRAP_GUIDANCE_FILE,
+      AGENT_BOOTSTRAP_CALAVERA_FILE,
+      CODE_RABBIT_CONFIG_PATH,
+    ],
+  });
+  return withArtifactTransactionLock(bootstrapHere);
+}
+
+/**
+ * The bootstrap in the working directory, while it holds the lock unless this is a dry run.
+ *
+ * @param {Partial<CliOptions>} options
+ * @param {AskForAgentBootstrap} ask
+ * @returns {Promise<AgentInitResult>}
+ */
+async function bootstrapProject(options, ask) {
   /** @type {CliOptions} */
   const bootstrapOptions = {
     command: "agent-init",
@@ -8576,8 +8604,7 @@ export async function doctor(options, services = {}) {
   }
 
   const pendingMessage = pending
-    ? (await pendingTransactionRemedy(options.config, "doctor", phase.rollbackFiles))
-        .phaseLineMessage
+    ? (await pendingTransactionRemedy(options.config, "doctor", phase)).phaseLineMessage
     : undefined;
   const { phaseLine, issues: fromPhase } = phaseIssues(phase, {
     recipe,
@@ -8704,6 +8731,57 @@ async function refuseStateLink() {
  * @returns {Promise<CleanResult>}
  */
 async function clean(options) {
+  const after = { removesFolder: false };
+  const cleanHere = () => cleanProject(options, after);
+  // A dry run writes nothing, so it takes no lock, as apply's does.
+  if (options.dryRun) return cleanHere();
+  // #1425: clean holds the artifact transaction lock from its first read of the state to its last
+  // write, so no other command changes the state in between. The two checks of `cleanProject` also
+  // come first here, because the lock is in the folder that they check.
+  await refuseLinkedCalaveraFolders();
+  await refuseStateLink();
+  // Without a `.calavera` folder there is nothing to clean and no state to lose, so clean creates
+  // no folder for a lock.
+  const folder = await stat(dirname(STATE_FILE)).catch(() => undefined);
+  if (!folder?.isDirectory()) return cleanHere();
+  const result = await withArtifactTransactionLock(cleanHere);
+  // The folder can go only once the lock in it is released.
+  const leftover = after.removesFolder ? await removeEmptyCalaveraFolder() : undefined;
+  if (leftover === undefined) return result;
+  return {
+    ...result,
+    temporaryFolderLeftovers: [...(result.temporaryFolderLeftovers ?? []), leftover],
+  };
+}
+
+/**
+ * Removes `.calavera/` when nothing is in it, and returns what to report when that fails. rmdir
+ * removes only an empty folder, so a folder that still holds something, or is already gone, stays as
+ * it is.
+ *
+ * @returns {Promise<TemporaryFolderLeftover | undefined>}
+ */
+async function removeEmptyCalaveraFolder() {
+  const folder = dirname(STATE_FILE);
+  try {
+    await rmdir(folder);
+  } catch (error) {
+    const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+    if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") {
+      return planLeftover(resolve(folder), "the .calavera folder the plan left empty", error);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * What `clean` does in the working directory, while it holds the lock unless this is a dry run.
+ *
+ * @param {CliOptions} options
+ * @param {{ removesFolder: boolean }} after Set when `clean` removes `.calavera/` if it is empty.
+ * @returns {Promise<CleanResult>}
+ */
+async function cleanProject(options, after) {
   // #1258: clean rewrites the state file, so a linked `.calavera` stops every run, a dry run as
   // well, before clean reads the state through the link or removes the plan there.
   await refuseLinkedCalaveraFolders();
@@ -8783,25 +8861,9 @@ async function clean(options) {
     const oldRemoval = await removeOldPlanFiles(oldPlans);
     oldPlans = oldRemoval.removed;
     leftovers = [...leftovers, ...removal.leftovers, ...oldRemoval.leftovers];
-    // A first dry run can have created `.calavera/` only to hold the plan (#606). rmdir removes
-    // only an empty folder, so nothing else is ever removed.
-    if (removedPlanPath !== undefined || hadTransientFolder || oldPlans.length > 0) {
-      try {
-        await rmdir(dirname(STATE_FILE));
-      } catch (error) {
-        // A folder that still holds something, or is already gone, stays as it is.
-        const code = /** @type {NodeJS.ErrnoException} */ (error).code;
-        if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") {
-          leftovers.push(
-            planLeftover(
-              resolve(dirname(STATE_FILE)),
-              "the .calavera folder the plan left empty",
-              error,
-            ),
-          );
-        }
-      }
-    }
+    // A first dry run can have created `.calavera/` only to hold the plan (#606).
+    after.removesFolder =
+      removedPlanPath !== undefined || hadTransientFolder || oldPlans.length > 0;
   }
   const withLeftovers =
     leftovers.length > 0 ? { ...result, temporaryFolderLeftovers: leftovers } : result;
@@ -9207,6 +9269,8 @@ export async function ejectProject(options, runtime = {}) {
     })),
   });
 
+  // ADR-0033, Amendment 1: a running command may still write what the list would name.
+  await refuseRunningCommands(folders);
   // A dry run and a refused run write nothing, so they cannot recover a pending artifact
   // transaction, and without that recovery they cannot list the footprint (ADR-0017, Decision 7).
   const pending = (await foldersWithPendingTransaction(folders)).map((folder) =>
@@ -9321,6 +9385,8 @@ export async function ejectProject(options, runtime = {}) {
 
   // These checks cover every folder before anything goes in any of them.
   await afterRollback(async () => {
+    // Before the comparison, because what that command changed is not the reason to name.
+    await refuseRunningCommands(folders);
     await assertUnchanged(plans);
     if (!isDeepStrictEqual((await findCovered()).folders, coveredAtList)) {
       throw new Error(
@@ -9331,7 +9397,8 @@ export async function ejectProject(options, runtime = {}) {
     refuseProblems(again);
     assertSameList(plans, again);
     // Once more, because the second list runs the project's formatter, which takes time. An edit made
-    // meanwhile must stop the run too.
+    // meanwhile must stop the run too, and so must a command that started meanwhile.
+    await refuseRunningCommands(folders);
     await assertUnchanged(plans);
   });
   /** @type {Map<import("./eject.js").EjectPlan, EjectResultItem[]>} */

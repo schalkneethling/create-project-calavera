@@ -19,6 +19,7 @@ import {
   pendingRollbackFiles,
   readLock,
   readState,
+  runningLockHolder,
   STATE_PATH,
   TRANSACTION_PATH,
 } from "./artifact-lifecycle.js";
@@ -96,7 +97,11 @@ import { isPlainObject } from "./utils/guards.js";
  * @property {import("./project-mode.js").ProjectMode | null} mode Whether Calavera manages the project
  *   (ADR-0035, Decision 2). Null while a transaction is pending.
  * @property {string[] | null} rollbackFiles While a transaction is pending, the project paths the
- *   rollback would restore or remove, or null when the journal cannot be read. Null otherwise.
+ *   rollback would restore or remove, or null when the journal cannot be read. Empty while a running
+ *   command commits that transaction, because nothing rolls it back then. Null otherwise.
+ * @property {import("./artifact-lifecycle.js").TransactionLockHolder | null} runningCommand Another
+ *   command that runs and holds the artifact transaction lock, so the project can still change
+ *   (#1425). Null for a lock that names no command, which the commands that write report.
  */
 
 /** The artifact conditions that make a project `drifted` after `apply`, for a selected artifact. */
@@ -137,7 +142,11 @@ export async function deriveProjectPhase({
   runsProjectCode = true,
   registry = artifactRegistry({}),
 }) {
+  const findRunningCommand = () => runningLockHolder().catch(() => null);
+  let runningCommand = await findRunningCommand();
   if (await fileExists(TRANSACTION_PATH)) {
+    // Again, because a command can have taken the lock and written its journal since that read.
+    runningCommand ??= await findRunningCommand();
     return {
       phase: "pending-transaction",
       artifacts: [],
@@ -147,7 +156,8 @@ export async function deriveProjectPhase({
       wiringFindings: [],
       records: null,
       mode: null,
-      rollbackFiles: await pendingRollbackFiles(),
+      rollbackFiles: runningCommand === null ? await pendingRollbackFiles() : [],
+      runningCommand,
     };
   }
 
@@ -244,6 +254,7 @@ export async function deriveProjectPhase({
     records,
     mode,
     rollbackFiles: null,
+    runningCommand,
   };
 }
 

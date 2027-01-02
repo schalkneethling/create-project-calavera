@@ -33,9 +33,16 @@ import {
   withArtifactTransactionLock,
   writtenFingerprint,
 } from "../src/artifact-lifecycle.js";
-import { applyRecipeObject } from "../src/index.js";
+import {
+  agentBootstrap,
+  applyRecipeObject,
+  doctor,
+  ejectProject,
+  parseArgs,
+} from "../src/index.js";
 import { callMcpTool } from "../src/mcp.js";
 import { buildRecipe } from "../src/recipe.js";
+import { textHash } from "../src/utils/hash.js";
 import { stubRegistry } from "./artifact-registry-stub.mjs";
 import { snapshotDirectory, startManaged } from "./project-snapshot.mjs";
 import { removeTemporaryFolderAfter } from "../../../scripts/temporary-folder.mjs";
@@ -588,6 +595,21 @@ test("apply recovers the transaction of a command that ended, and releases the l
   });
 });
 
+/** A managed file that the recipe no longer selects, with its record, so clean removes it. */
+async function writeStaleFile() {
+  const text = "stale\n";
+  await writeFile("stale.txt", text);
+  await mkdir(".calavera", { recursive: true });
+  await writeFile(
+    ".calavera/state.json",
+    `${JSON.stringify({
+      managed: true,
+      files: ["stale.txt"],
+      managedFiles: [{ path: "stale.txt", hash: textHash(text) }],
+    })}\n`,
+  );
+}
+
 // Without a journal, only the lock that apply and the artifacts commands hold for their whole run
 // stops them: no recovery runs, so nothing else would.
 for (const { name, run } of [
@@ -615,6 +637,14 @@ for (const { name, run } of [
       return `${ran.stdout}${ran.stderr}`;
     },
   },
+  ...["clean", "eject", "agent-init"].map((command) => ({
+    name: command,
+    run: async () => {
+      const ran = runCli([command, "--yes", "--json"]);
+      assert.equal(ran.status, 1, ran.stdout);
+      return `${ran.stdout}${ran.stderr}`;
+    },
+  })),
   {
     name: "apply_recipe",
     run: async () => {
@@ -633,6 +663,7 @@ for (const { name, run } of [
   test(`${name} stops while another process holds the lock without a journal, and changes nothing`, async () => {
     await inProject(async () => {
       await using owner = await liveProcess();
+      await writeStaleFile();
       await writeLock(owner.pid);
       const before = await snapshotDirectory();
 
@@ -1658,5 +1689,302 @@ test("a refusal keeps its message when the .calavera it created cannot be remove
         return true;
       },
     );
+  });
+});
+
+// ---- #1425: clean, agent-init, eject, and the doctors ----
+
+test("clean holds the lock while it runs the project's formatter, and then removes the lock", async () => {
+  await inProject(async () => {
+    await writeStaleFile();
+    // A Vite+ project, whose `vp fmt` records whether the lock is there while clean runs.
+    await writeFile("package.json", '{ "devDependencies": { "vite-plus": "1.0.0" } }\n');
+    await mkdir("node_modules/vite-plus", { recursive: true });
+    await writeFile(
+      "node_modules/vite-plus/package.json",
+      '{ "name": "vite-plus", "version": "1.0.0", "bin": "vp.cjs" }\n',
+    );
+    await writeFile(
+      "node_modules/vite-plus/vp.cjs",
+      `const fs = require("node:fs");
+fs.writeFileSync("held.txt", String(fs.existsSync(${JSON.stringify(LOCK)})));
+process.stdout.write(fs.readFileSync(0, "utf8"));
+`,
+    );
+
+    const ran = runCli(["clean", "--yes", "--json"]);
+
+    assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
+    assert.equal(await readFile("held.txt", "utf8"), "true");
+    assert.equal(await exists("stale.txt"), false);
+    assert.deepEqual(await readdir(".calavera"), ["state.json"]);
+  });
+});
+
+test("clean removes the .calavera folder that it empties, once it has released the lock", async () => {
+  await inProject(async () => {
+    await mkdir(".calavera/tmp", { recursive: true });
+    await writeFile(".calavera/tmp/apply-plan.json", "{}\n");
+
+    const ran = runCli(["clean", "--yes", "--json"]);
+
+    assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
+    assert.deepEqual((await readdir(".")).sort(), ["calavera.config.json", "package.json"]);
+  });
+});
+
+test("agent-init holds the lock while its prompt waits, and then removes the lock", async (t) => {
+  await inProject(async () => {
+    const isTTY = process.stdin.isTTY;
+    process.stdin.isTTY = true;
+    t.after(() => {
+      process.stdin.isTTY = isTTY;
+    });
+    let held = false;
+
+    await agentBootstrap(
+      {},
+      {
+        ask: {
+          mcpHarness: async () => {
+            held = await exists(LOCK);
+            return "skip";
+          },
+        },
+      },
+    );
+
+    assert.equal(held, true);
+    assert.deepEqual(await readdir(".calavera"), ["state.json"]);
+  });
+});
+
+for (const command of ["clean", "agent-init"]) {
+  test(`${command} --dry-run writes nothing, so it does not stop at a running command`, async () => {
+    await inProject(async () => {
+      await using owner = await liveProcess();
+      await writeStaleFile();
+      await writeLock(owner.pid);
+      const before = await snapshotDirectory();
+
+      const ran = runCli([command, "--dry-run", "--json"]);
+
+      assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
+      assert.deepEqual(await snapshotDirectory(), before);
+    });
+  });
+
+  test(`${command} takes over the lock of a command that ended, and does not claim a rollback`, async () => {
+    await inProject(async () => {
+      await writeStaleFile();
+      const pid = endedProcessId();
+      await writeLock(pid);
+
+      const ran = runCli([command, "--yes", "--json"]);
+
+      assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
+      assert.match(ran.stderr, new RegExp(`Process ${pid}, which started a Calavera command`));
+      assert.doesNotMatch(ran.stderr, /and rolls back/);
+      assert.equal(await exists(LOCK), false);
+    });
+  });
+}
+
+test("eject removes nothing when another command takes the lock while the prompt waits", async () => {
+  await inProject(async () => {
+    await using owner = await liveProcess();
+    await writeStaleFile();
+    /** @type {Record<string, unknown>} */
+    let before = {};
+
+    await assert.rejects(
+      ejectProject(parseArgs(["eject"]), {
+        interactive: true,
+        show: () => {},
+        confirm: async () => {
+          await writeLock(owner.pid);
+          before = await snapshotDirectory();
+          return true;
+        },
+      }),
+      (error) => {
+        assert.ok(error instanceof Error);
+        assertLiveRefusal(error.message, owner.pid);
+        return true;
+      },
+    );
+
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test("eject stops when a command takes the lock while the second list runs the formatter", async () => {
+  // The formatter stub takes the lock on its last call, after the first check of this run passed.
+  await inProject(async () => {
+    await using owner = await liveProcess();
+    await agentBootstrap({ mcpHarness: "claude-code", assumeYes: true });
+    await writeFile("package.json", '{ "devDependencies": { "vite-plus": "1.0.0" } }\n');
+    await mkdir("node_modules/vite-plus", { recursive: true });
+    await writeFile(
+      "node_modules/vite-plus/package.json",
+      '{ "name": "vite-plus", "version": "1.0.0", "bin": "vp.cjs" }\n',
+    );
+    await writeFile(
+      "node_modules/vite-plus/vp.cjs",
+      `const fs = require("node:fs");
+if (fs.existsSync("approved")) fs.writeFileSync(${JSON.stringify(LOCK)}, ${JSON.stringify(lockText(owner.pid))});
+process.stdout.write(fs.readFileSync(0, "utf8"));
+`,
+    );
+
+    await assert.rejects(
+      ejectProject(parseArgs(["eject"]), {
+        interactive: true,
+        show: () => {},
+        confirm: async () => {
+          await writeFile("approved", "");
+          return true;
+        },
+      }),
+      (error) => {
+        assert.ok(error instanceof Error);
+        assertLiveRefusal(error.message, owner.pid);
+        return true;
+      },
+    );
+    assert.equal(await exists(".calavera/state.json"), true);
+    assert.equal(await exists("CALAVERA.md"), true);
+  });
+});
+
+/** Each report that reads the project phase, with the message of its phase line and its result. */
+const PHASE_REPORTS = [
+  {
+    name: "doctor",
+    read: async () => {
+      const result = await doctor({ config: "calavera.config.json" });
+      return { ...result, message: result.phaseLine?.message ?? "" };
+    },
+  },
+  {
+    name: "artifacts doctor",
+    read: async () => {
+      const ran = runCli(["artifacts", "doctor", "--json"]);
+      const result = JSON.parse(ran.stdout);
+      return { ...result, message: result.phaseLine.message };
+    },
+  },
+  {
+    name: "artifact_status",
+    read: async () => {
+      const result = /** @type {any} */ (await callMcpTool("artifact_status", {}));
+      return { ...result, message: result.phaseLine.message };
+    },
+  },
+];
+
+for (const { name, read } of PHASE_REPORTS) {
+  test(`${name} names the running command that commits a transaction, and asks for no rollback`, async () => {
+    await inProjectWithPendingTransaction(async () => {
+      await using owner = await liveProcess();
+      await writeLock(owner.pid);
+      const before = await snapshotDirectory();
+
+      const result = await read();
+
+      assert.equal(result.phase, "pending-transaction");
+      assert.equal(result.ok, false);
+      assertLiveReport(result.message, owner.pid);
+      assert.match(result.message, /^Another Calavera command, process \d+, has held /);
+      assert.doesNotMatch(result.message, /stopped before its rollback ran|artifacts status/);
+      assert.deepEqual(result.rollbackFiles, []);
+      assert.deepEqual(await snapshotDirectory(), before);
+    });
+  });
+
+  test(`${name} names the running command while it has no journal yet`, async () => {
+    await inProject(async () => {
+      await using owner = await liveProcess();
+      await writeLock(owner.pid);
+
+      const result = await read();
+
+      assert.equal(result.phase, "composed");
+      assert.match(result.message, /^The recipe in calavera\.config\.json is not applied yet/);
+      assertLiveReport(result.message, owner.pid);
+    });
+  });
+
+  test(`${name} still reports the stopped transaction of a command that ended`, async () => {
+    await inProjectWithPendingTransaction(async () => {
+      await writeLock(endedProcessId());
+
+      const result = await read();
+
+      assert.match(result.message, /^An artifact operation stopped before its rollback ran/);
+      assert.deepEqual(result.rollbackFiles, [".agents/skills/new"]);
+    });
+  });
+
+  test(`${name} reports as before beside a lock that names no command`, async () => {
+    await inProject(async () => {
+      await mkdir(".calavera");
+      await writeFile(LOCK, "not json\n");
+
+      const result = await read();
+
+      assert.equal(result.phase, "composed");
+      assert.doesNotMatch(result.message, /Another Calavera command/);
+    });
+  });
+}
+
+/**
+ * Asserts that a report's `message` names process `pid` as the command that holds the lock, and
+ * says to wait for it.
+ *
+ * @param {string} message
+ * @param {number} pid
+ */
+function assertLiveReport(message, pid) {
+  assert.ok(
+    message.includes(
+      `Another Calavera command, process ${pid}, has held ${LOCK} since ${STARTED_AT}`,
+    ),
+    message,
+  );
+  assert.match(message, /Wait for that command to finish, then run this report again/);
+}
+
+test("clean --dry-run and agent-init --dry-run still stop at a transaction that a running command commits", async () => {
+  await inProjectWithPendingTransaction(async () => {
+    await using owner = await liveProcess();
+    await writeLock(owner.pid);
+    const before = await snapshotDirectory();
+
+    for (const command of ["clean", "agent-init"]) {
+      const ran = runCli([command, "--dry-run", "--json"]);
+      assert.equal(ran.status, 1, ran.stdout);
+    }
+
+    assert.deepEqual(await snapshotDirectory(), before);
+  });
+});
+
+test("doctor names a command that takes the lock while doctor looks for its journal", async (t) => {
+  await inProjectWithPendingTransaction(async () => {
+    await using owner = await liveProcess();
+    replaceFsMethod(t, "readFile", async (original, ...args) => {
+      if (!String(args[0]).endsWith(LOCK) || (await exists("taken"))) return original(...args);
+      // The first look finds no lock, and the command takes it right after.
+      await writeFile("taken", "");
+      await writeLock(owner.pid);
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    });
+
+    const result = await doctor({ config: "calavera.config.json" });
+
+    assertLiveReport(result.phaseLine?.message ?? "", owner.pid);
+    assert.deepEqual(result.rollbackFiles, []);
   });
 });
