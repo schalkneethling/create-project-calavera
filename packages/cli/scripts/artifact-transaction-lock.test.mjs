@@ -1988,3 +1988,28 @@ test("doctor names a command that takes the lock while doctor looks for its jour
     assert.deepEqual(result.rollbackFiles, []);
   });
 });
+
+test("a report does not name its own command as a running one", async () => {
+  await inProject(async () => {
+    const result = await withArtifactTransactionLock(() =>
+      doctor({ config: "calavera.config.json" }),
+    );
+
+    assert.equal(result.phase, "composed");
+    assert.doesNotMatch(result.phaseLine?.message ?? "", /has held/);
+  });
+});
+
+test("eject does not take a folder at the lock's path for a running command", async () => {
+  await inProject(async () => {
+    await mkdir(LOCK, { recursive: true });
+    await writeFile(join(LOCK, "mine.txt"), "mine\n");
+
+    const result = await ejectProject(parseArgs(["eject", "--yes"]), { interactive: false });
+
+    assert.equal(await readFile(join(LOCK, "mine.txt"), "utf8"), "mine\n");
+    assert.ok(
+      result.folders.some(({ items }) => items.some(({ path }) => path === "calavera.config.json")),
+    );
+  });
+});
