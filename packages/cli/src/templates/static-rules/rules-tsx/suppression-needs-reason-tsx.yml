@@ -2,11 +2,17 @@
 id: suppression-needs-reason-tsx
 language: Tsx
 severity: error
-message: "This `ast-grep-ignore` comment must name the rule it silences and give a reason."
-note: "Write `// ast-grep-ignore: <rule-id> -- <reason>`. A rule is never silenced without saying why."
+message: "This comment silences a rule, so it must name the rule and give a reason after ` -- `."
+note: "Write `// ast-grep-ignore: <rule-id> -- <reason>` for an ast-grep rule, or `// oxlint-disable-next-line <rule> -- <reason>` for a linter rule; the other `oxlint-disable` and `eslint-disable` forms take the same ending. A rule is never silenced without saying why."
 rule:
   kind: comment
-  all:
-    - regex: ^(//|/\*)[\s*]*ast-grep-ignore
-    - not:
-        regex: ^(//|/\*)[\s*]*ast-grep-ignore:\s*[a-z0-9-]+(\s*,\s*[a-z0-9-]+)*\s+--\s+[^\s*/]
+  any:
+    - all:
+        - regex: ^(//|/\*)[\s*]*ast-grep-ignore
+        - not:
+            regex: ^(//|/\*)[\s*]*ast-grep-ignore:\s*[a-z0-9-]+(\s*,\s*[a-z0-9-]+)*\s+--\s+([^\s*/]|/\S)
+    # `oxlint-enable` and `eslint-enable` are left out on purpose: they turn checks back on.
+    - all:
+        - regex: ^(//|/\*)\s*(oxlint|eslint)-disable(-next-line|-line)?(\s|\*/|$)
+        - not:
+            regex: ^(//|/\*)\s*(oxlint|eslint)-disable(-next-line|-line)?([\s,*]+[^\s,*-][^\s,*]*)+[\s,*]+-{2,}\s([\s*]*[^\s*/]|([\s*]*\s)?/\S)

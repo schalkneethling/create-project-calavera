@@ -31,7 +31,7 @@ const INSTALLED = ".agents/skills/typescript-types/SKILL.md";
 
 // The bytes of SKILL.md at the pinned commit of skills-autoresearch-typescript. A new pin changes
 // this hash, the commit in SOURCE.md, and the package version together.
-const SOURCE_COMMIT = "172b99962f9036bbfcc0a16550ea745f37f5f539";
+const SOURCE_COMMIT = "c06e87f0b3307c369593c75406a849ac1ae6a0ec";
 const SKILL_SHA256 = "4d7b0dc10aeafb40f3e5c0f87eec7c43c014af84c1a818e48d087593f53fa0de";
 
 const packageRoot = new URL(`../../artifacts/${SKILL}/`, import.meta.url);

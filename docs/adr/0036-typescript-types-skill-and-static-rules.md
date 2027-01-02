@@ -96,6 +96,8 @@ Calavera writes all nine rules, their `.tsx` copies, `sgconfig.yml`, and `oxlint
 
 The files are copied from commit `172b99962f9036bbfcc0a16550ea745f37f5f539`. The copy records that commit and a hash of every source file, and a test compares them. Changing a rule happens in the source repository, followed by a new pin here.
 
+> **Note (2027-01-01, #1699):** The pin moved to commit `c06e87f0b3307c369593c75406a849ac1ae6a0ec`. Of the files copied here, only `suppression-needs-reason` and its `.tsx` copy changed.
+
 Fetching the files at apply time was not chosen: apply would need the network for them, and the dry run would show content that is not part of the release a person reviewed.
 
 In a project that Calavera manages, `doctor` already reports a managed file that is missing or changed. A `.tsx` copy that no longer matches its source is such a file, so no separate check is added. In a project that Calavera does not manage, which is the default (ADR-0035), no record is kept and `doctor` reports nothing. The files then belong to the project, and a later apply with a newer pin stops at them as it does at any other existing file, unless it runs with `--force`.
@@ -127,6 +129,9 @@ The integration is `optional`.
 ## What this does not guarantee
 
 - **In a Vite+ project, a rule that the linter owns can be silenced without a reason.** `suppression-needs-reason` reads only `ast-grep-ignore` comments. Extending it to `oxlint-disable` and `eslint-disable` comments belongs in the source repository, and a new pin brings it here.
+
+  > **Note (2027-01-01, #1699):** This no longer applies. `suppression-needs-reason` now also reads `oxlint-disable` and `eslint-disable` comments.
+
 - **The split was not measured with an agent.** The published results come from all nine ast-grep rules with their own messages. An agent in a Vite+ project reads the linter's messages for six of them.
 - **Only TypeScript files are checked.** ast-grep does not read `.vue`, `.svelte`, or `.astro` files. The linter does, and the script leaves them out, so that both kinds of project check the same files.
 - **`switch-default-hides-new-cases` is a warning,** so it is printed and does not fail the script.

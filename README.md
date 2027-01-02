@@ -816,7 +816,7 @@ such as `neverBuiltDependencies` conflict with it.
 | `no-type-assertion`              | A type assertion other than `as const`                               | Linter, `consistent-type-assertions` | ast-grep          |
 | `no-unvalidated-json-parse`      | A `JSON.parse` result given a type that nothing checked              | ast-grep                             | ast-grep          |
 | `switch-default-hides-new-cases` | A `default` branch that accepts future cases (a warning, not a fail) | ast-grep                             | ast-grep          |
-| `suppression-needs-reason`       | An `ast-grep-ignore` comment without a rule and a reason             | ast-grep                             | ast-grep          |
+| `suppression-needs-reason`       | A comment that silences a finding without a rule and a reason        | ast-grep                             | ast-grep          |
 
 In a project that Vite+ manages, `lint:types` runs `vp lint` with `static-rules/oxlint.json` in
 place of your own lint settings, so those settings neither add findings to `lint:types` nor silence
@@ -849,8 +849,17 @@ const fixture: Fixture = JSON.parse(text);
 In a `.tsx` file, the name that ast-grep shows ends in `-tsx`, such as
 `no-unvalidated-json-parse-tsx`.
 
-Only ast-grep enforces the reason: `suppression-needs-reason` reads `ast-grep-ignore` comments, and
-nothing checks that an `oxlint-disable` comment says why.
+`suppression-needs-reason` fails `lint:types` when a comment that silences a finding names no rule or
+gives no reason. It reads `ast-grep-ignore`, `oxlint-disable`, and `eslint-disable` comments, including
+the `-line` and `-next-line` forms of the last two, whichever linter rule they name. It accepts
+`oxlint-enable` and `eslint-enable` comments as they are, because they turn checks back on.
+
+The rule cannot catch a bare `ast-grep-ignore` comment that also silences the rule itself. That happens
+at the end of a line of code, and on the first line of a file when a blank line follows.
+
+Generated TypeScript files often start with a bare `/* eslint-disable */`, which the rule flags. Have
+the generator write `// ast-grep-ignore: suppression-needs-reason -- generated file` on the line above
+it. In a `.tsx` file, name the rule `suppression-needs-reason-tsx`.
 
 If your project sets `reportUnusedDisableDirectives: "error"` and leaves the rule off in its own lint
 settings, `vp check` calls such an `oxlint-disable` comment unused, and `vp lint --fix` deletes it.

@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/schalkneethling/skills-autoresearch-typescript",
-  "commit": "172b99962f9036bbfcc0a16550ea745f37f5f539",
+  "commit": "c06e87f0b3307c369593c75406a849ac1ae6a0ec",
   "directory": "ts-skill-evals/static-rules",
   "files": {
     "sgconfig.yml": "b8651354c34fcd6885ae74e042406895de8e44e41a66255ffea6e89d1b242be1",
@@ -10,7 +10,7 @@
     "rules/no-ts-ignore.yml": "c42fa1970d5ed13481d42cfb46e48933e5a45bdf62c359acb1edc5b999bb6aac",
     "rules/no-type-assertion.yml": "3906fd621766a9b72439453cbac8189856eaf16790a112ad61c2d0879a3d8a81",
     "rules/no-unvalidated-json-parse.yml": "1d46b4847bbd851f7c4536ea4f6abd72ecb09ce21d5c5628ace5a13ff782acd6",
-    "rules/suppression-needs-reason.yml": "1151c960e24cb2333863360c74b9d199ee01845aa3c91f1a4d8d9b563738f39b",
+    "rules/suppression-needs-reason.yml": "0453313b4d446f1fba0cf6fe51c104432f315cb08fd84c42fecb891280d7e59f",
     "rules/switch-default-hides-new-cases.yml": "cb675b326245a27bc14b237c46c2eca94a1f7d4e6f4bfb86660d092d5d81436d",
     "rules/ts-expect-error-needs-reason.yml": "401cb2aff4cdeaf2ad6d6f044493c0cdff9706cd34bea73a2cf91a2d7b56103f",
     "rules-tsx/no-explicit-any-tsx.yml": "3bc2442232299c7d98fb7e7b9641e4637e794960d0e729f38527483d46045108",
@@ -19,7 +19,7 @@
     "rules-tsx/no-ts-ignore-tsx.yml": "6d913ad666806933e8a563444d6842b988d872ebe9221dc0eb5bc8f64297bc4a",
     "rules-tsx/no-type-assertion-tsx.yml": "b8e0262746a17262266791585b9ffbf7d9c4ea01f7b5e8c43e24292878a71df7",
     "rules-tsx/no-unvalidated-json-parse-tsx.yml": "452a80c81066a751e5d783cf432bf2603ca620cf92bbf905813820de5af20878",
-    "rules-tsx/suppression-needs-reason-tsx.yml": "8710656d06ae050a5c6a45f22d3578c53716c6956c314f63484b95441566881b",
+    "rules-tsx/suppression-needs-reason-tsx.yml": "f98b99f805feca84c74e9a9034fd7654f7ac1b0cb7ee09bfa4aa77cd65f0fff4",
     "rules-tsx/switch-default-hides-new-cases-tsx.yml": "baed4cfcbb5e3450b819fecc261b83a782eaa10e9b408ea07d461bb6293190f1",
     "rules-tsx/ts-expect-error-needs-reason-tsx.yml": "a8836e87a33f1864796ea8aa72e6d68a17bd963f547e29a365e63051c41a97b3"
   }

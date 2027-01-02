@@ -1,5 +1,5 @@
-# Issue #1643 and ADR-0036: the typescript-types-rules integration, which gives a project one command
-# that checks its types. These scenarios are the manual QA guide. The automated part lives in
+# Issues #1643 and #1699, and ADR-0036: the typescript-types-rules integration, which gives a project
+# one command that checks its types. These scenarios are the manual QA guide. The automated part lives in
 # packages/cli/scripts/typescript-types-rules.test.mjs, build-approval.test.mjs, and
 # lint-types-wrapper.test.mjs. The check app-lint-types of "pnpm release:rehearse:cli" runs the real
 # tools in a Vite+ project.
@@ -29,6 +29,21 @@ Feature: One command that checks the types, with one tool for each rule
     Then it exits with 1
     And the linter reports "typescript(no-explicit-any)" once
     And ast-grep reports "no-unvalidated-json-parse" once, in the same run
+
+  Scenario Outline: A comment that silences a finding needs a rule and a reason
+    Given a project where apply ran the recipe, with or without Vite+
+    When the person adds the comment "<comment>" to src/a.ts and runs lint:types
+    Then it exits with <status>, and names "suppression-needs-reason" when the status is 1
+
+    Examples:
+      | comment                                                                | status |
+      | // oxlint-disable-next-line                                            | 1      |
+      | // oxlint-disable-next-line typescript/no-explicit-any                 | 1      |
+      | // oxlint-disable-next-line -- the library ships no types              | 1      |
+      | // eslint-disable-next-line no-console                                 | 1      |
+      | // ast-grep-ignore: no-unvalidated-json-parse                          | 1      |
+      | // oxlint-disable-next-line typescript/no-explicit-any -- no types yet | 0      |
+      | /* oxlint-enable */                                                    | 0      |
 
   Scenario: The project's own lint settings change nothing
     Given the same project
