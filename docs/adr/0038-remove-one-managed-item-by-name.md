@@ -6,6 +6,8 @@
 - **Code references:** Code is cited by file and symbol, not by line number.
 - **Decides:** that `create-project-calavera remove <name>` takes one skill, hook, agent, or integration out of the recipe and the project, in the CLI and, as `dry_run_remove` and `apply_remove`, in the Model Context Protocol (MCP) server. This amends [ADR-0018](0018-cli-mcp-webmcp-responsibilities.md), Decisions 1 and 3.
 
+> **Note (2027-01-02, #1702):** [Amendment 1](#amendment-1-rollback---force-and-a-list-of-items) changes when `remove` rolls back an interrupted transaction (Decisions 1, 5, and 7), what `--force` covers (Decision 4), and the input of `dry_run_remove` (Decision 6).
+
 ## Context
 
 Removing one skill from a managed project takes three steps today: delete its entry from `calavera.config.json`, run `clean`, and run `artifacts install` to drop its entry from `.calavera/artifacts.lock.json`. Dropping an integration also leaves its `package.json` scripts and development dependency behind (#1409).
@@ -47,6 +49,8 @@ A file that several integrations contribute to, such as `.stylelintrc.json` or t
 
 ### 4. When it stops
 
+> **Note (2027-01-02, #1702):** Amendment 1 changes what `--force` does with scripts and shared settings groups, adds a cause that it does not lift, and corrects what is known about a package copy.
+
 | Cause                                                                                                                          | With `--force`   | What the message says                                            |
 | ------------------------------------------------------------------------------------------------------------------------------ | ---------------- | ---------------------------------------------------------------- |
 | The person edited something that `remove` would delete or write again, including a script under a name that Calavera generates | Removes the item | What was edited, and the full command, with `-- --force` for npm |
@@ -68,6 +72,8 @@ For a package copy, the lock's `payloadHash` shows a changed or added file or fo
 
 ### 6. Approval in MCP
 
+> **Note (2027-01-02, #1702):** In Amendment 1, `dry_run_remove` takes `names`, an array of one, in place of `name`.
+
 | Tool             | Inputs                      | What it does                                                                               |
 | ---------------- | --------------------------- | ------------------------------------------------------------------------------------------ |
 | `dry_run_remove` | `name`, `config`?, `force`? | Writes the list to `.calavera/tmp/remove-plan.json`, and returns it with the plan's digest |
@@ -80,6 +86,8 @@ The plan records the name, the recipe's path, and `force`, so `apply_remove` nee
 WebMCP gets no removal tool. The Composer web page cannot write to a project, so it could only change the recipe and leave everything else behind.
 
 ### 7. Writing
+
+> **Note (2027-01-02, #1702):** Amendment 1 moves the lock and the rollback before planning. The order of the writes does not change.
 
 Right before it writes, `remove` takes the artifact transaction lock, rolls back an interrupted artifact transaction as `apply` does, and checks the project again. It stops when the approved list no longer holds. A dry run that finds an interrupted transaction stops and names the remedy.
 
@@ -127,3 +135,44 @@ Anything that is already gone, or already holds what `remove` would write, is no
 - **Remove dependent items too.** Rejected. A person who names one item should not lose another.
 - **Ship skills first and integrations later.** Rejected by the owner, because the final design is already known.
 - **One MCP tool with a `dryRun` input.** Rejected. An agent could skip the preview.
+
+## Amendment 1: Rollback, `--force`, and a List of Items
+
+- **Status:** Proposed
+- **Date:** 2027-01-02
+- **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1702
+
+A review of Decisions 4 and 7 against the code found statements that do not hold and cases that no decision covered. On 2027-01-02 the owner settled when `remove` rolls back, that the project's scripts stay, that `--force` covers only edits, and what happens to a shared settings group. The owner also asked for a list of items from the first version. The details below follow from those answers and from the code.
+
+### When it rolls back
+
+`remove` takes the artifact transaction lock and rolls back an interrupted transaction before it plans, as `apply` does, and checks the project again after approval. In the order of Decision 7, a pending transaction usually stops `remove` before it reaches the rollback: `folderMode` in `project-mode.js` reports the mode as unknown, and `remove` works only in a managed project.
+
+This is the one exception to Decisions 1 and 5: the rollback writes before the plan and before approval. Nothing of the removal itself is written before then.
+
+The refusals in Decision 5, a list with more than one name, and those of `apply_remove` for a missing plan or a wrong digest, come first and change nothing. `apply_remove` compares the project with the plan after the rollback. `remove` rolls back only the folder it runs in. When the rollback itself refuses, because a file changed since the interruption, `remove` stops, also with `--force`.
+
+A run that stops or is cancelled after a rollback has already changed files, so its message says what the rollback changed. A dry run that finds an interrupted transaction, `dry_run_remove` included, rolls nothing back and writes no plan. It stops and names the command that does the rollback.
+
+### What `--force` covers
+
+| What `remove` finds                                                                                                                                                                                           | Without `--force`              | With `--force`                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ | --------------------------------------------------------- |
+| A script that `remove` would delete or write again, when the script is the project's                                                                                                                          | Stops, as for any edit         | Removes the item. The script stays, and the list names it |
+| The person's own hook in the Claude Code settings group that holds Calavera's                                                                                                                                 | Stops, as for any edit         | Removes only Calavera's hook. The person's hook stays     |
+| Something it cannot read or safely write again, such as a damaged marker pair in a hook or `.gitignore`, a `.claude/settings.json` that is not valid JSON, or a hook file that is unreadable or a broken link | Stops, and says what to repair | Still stops                                               |
+
+ADR-0025 decides which scripts are the project's. The state gives an edited script and a script that predates Calavera the same record, `owner: "project"` (`classifyPackageScripts` in `package-script-ownership.js`), so `--force` cannot delete one without risking the other. An edited copy of Calavera's script therefore stays too. A script that stays can still run the removed item and then fails, so the list says which ones do. A value that `remove` itself wrote in a run that failed part way is not the project's (Decision 7).
+
+In the Claude Code settings, a hook that equals the recorded one is Calavera's. Any other hook that runs the item could be an edited copy or the person's own, and nothing tells them apart. `remove` therefore stops, also with `--force`, names the hook, and says to remove it first, as in the third row of the table in Decision 4.
+
+### A list with one item
+
+The owner wants a later version to remove several items without a redesign. The core function, the shared planner, the plan file, and the `--json` output therefore hold a list of items, and `dry_run_remove` takes `names`, an array, in place of `name`. For now the list holds exactly one item. With more than one name, the CLI and `dry_run_remove` stop before anything is written and say that only one is supported.
+
+### What the code can detect
+
+Two statements in Decision 4 need a correction:
+
+- In a project that Vite+ manages, the state records a hash of each whole package copy (`packageCopies` in `state.js`). When a recorded hash differs, the copy changed after `apply` recorded it. `artifacts install` can also cause this, because it writes copies without updating the record. `remove` cannot tell that from an edit, so it stops as for an edit, and the message says that the copy changed. When it matches, or when none is recorded, edits outside the payload cannot be detected: `apply` records a copy as it finds it, and the hash skips symbolic links and empty folders.
+- No code searches `package.json` scripts for a use of the item. `wiringFilesThatMention` reads only `.vite-hooks/` and the Claude Code settings files. The third row of the table in Decision 4 needs that search, and #1682 adds it.
