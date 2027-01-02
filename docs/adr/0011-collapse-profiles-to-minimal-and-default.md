@@ -1,6 +1,6 @@
 # ADR-0011: Collapse Profiles to Minimal and Default
 
-- **Status:** Accepted (2026-09-29, merged in #535)
+- **Status:** Accepted (2026-09-29, merged in #535); amended 2027-01-02 (#1673)
 - **Date:** 2026-09-27
 - **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/529
 - **Decides:** removal of the `modern` and `classic` profile ids under C1, their replacement by one profile with the id `default` beside `minimal`, and the reporting of the ADR-0001 Vite+ detection result in `explain_recipe`, `compose_recipe`, and `dry_run_apply`. This is CAL-011, the collapse that ADR-0002 through ADR-0006 each deferred.
@@ -32,7 +32,7 @@ A recipe, a CLI flag, or an MCP call naming `modern` or `classic` fails validati
 Report the detection result where recipes are composed, explained, and previewed. `compose_recipe` and `explain_recipe` in the standard MCP server, and `dry_run_apply` together with the CLI `apply --dry-run` output, carry a `vitePlus` report with the detection `status`, a `signalConflict` flag, and human-readable `lines`:
 
 - `managed`: `Vite+ detection: managed. This project is vp-managed (vite-plus-dependency signal at package.json).` followed by `JavaScript and TypeScript linting, formatting, type-checking, and testing are provided by Vite+, not by Calavera.`
-- `unmanaged`: `Vite+ detection: unmanaged. No vite-plus dependency was found in this manifest or any ancestor manifest.` followed by `Calavera provides no JavaScript or TypeScript toolchain; run vp create or vp migrate to adopt Vite+.` When a corroborating signal is present, a conflict line naming the signals sits between the two.
+- `unmanaged`: `Vite+ detection: unmanaged. No vite-plus dependency was found in this manifest or any ancestor manifest.` followed by `Calavera provides no JavaScript or TypeScript toolchain; adopting Vite+ with vp create or vp migrate is optional for the selected recipe.` When a corroborating signal is present, a conflict line naming the signals sits between the two. _Amended 2027-01-02 (#1673): the unmanaged statement now says that adopting Vite+ is optional for the selected recipe, because `fast-check` and `bombadil` work without Vite+ since ADR-0037 and the earlier wording read as a required step. The statement still says that Calavera provides no JavaScript or TypeScript toolchain, and the refusal for an integration that needs Vite+ is unchanged. The same wording is carried by `explain_recipe`, `compose_recipe`, and `dry_run_apply`, which all read `VITE_PLUS_UNMANAGED_STATEMENT` in `packages/cli/src/index.js`._
 - `unknown`: `Vite+ detection: unknown. package.json could not be read, so Vite+ management could not be determined.`, naming the nearest ancestor manifest and its verdict when one exists.
 
 The report changes nothing about what is composed or applied. The default profile is the same for a managed and an unmanaged project, since after CQ1 neither receives a JavaScript or TypeScript toolchain; `vp`-awareness here means naming what Vite+ provides, not selecting different content. The WebMCP tools in Composer run in the browser without a project directory, so their `compose_recipe` and `explain_recipe` responses carry no detection report.

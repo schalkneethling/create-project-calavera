@@ -2723,7 +2723,7 @@ function vitePlusFindings(detection) {
 const VITE_PLUS_PROVIDES_STATEMENT =
   "JavaScript and TypeScript linting, formatting, type-checking, and testing are provided by Vite+, not by Calavera.";
 const VITE_PLUS_UNMANAGED_STATEMENT =
-  "Calavera provides no JavaScript or TypeScript toolchain; run vp create or vp migrate to adopt Vite+.";
+  "Calavera provides no JavaScript or TypeScript toolchain; adopting Vite+ with vp create or vp migrate is optional for the selected recipe.";
 
 /**
  * Builds the Vite+ report that `explain_recipe`, `compose_recipe`, and
