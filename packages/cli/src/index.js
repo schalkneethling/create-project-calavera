@@ -373,7 +373,7 @@ import {
   writeJSON,
 } from "./utils/fs.js";
 import { isNotEmptyString, isPlainObject } from "./utils/guards.js";
-import { textHash } from "./utils/hash.js";
+import { entriesOutsideHash, textHash } from "./utils/hash.js";
 import { appendJsonArray, editJson, withoutBom } from "./utils/json-edit.js";
 import { logger } from "./utils/logger.js";
 import { redactSecrets } from "./utils/redact.js";
@@ -8969,10 +8969,21 @@ async function cleanManagedItems(options, outcome, holders) {
 
     const installedHash = await hashAiInstall(artifact.type, artifact.path, artifact.target);
 
-    if (installedHash !== artifact.hash) {
+    // #1684: the hash covers only a skill's regular files, so what else the person added is checked too.
+    const added = artifact.type === "skill" ? await entriesOutsideHash(artifact.path) : [];
+    const edits = [
+      installedHash === artifact.hash
+        ? ""
+        : `has local edits (installed=${installedHash}, state=${artifact.hash}).`,
+      added.length === 0
+        ? ""
+        : `holds symbolic links or empty folders that Calavera did not install: ${added.join(", ")}.`,
+    ].filter(isNotEmptyString);
+
+    if (edits.length > 0) {
       staleAiArtifactsWithLocalEdits.push({
         ...artifact,
-        reason: `AI artifact has local edits (installed=${installedHash}, state=${artifact.hash}). ${KEEP_YOUR_VERSION}`,
+        reason: `AI artifact ${edits.join(" It also ")} ${KEEP_YOUR_VERSION}`,
         skipReasons: ["local-edits"],
       });
       continue;

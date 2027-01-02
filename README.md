@@ -1094,7 +1094,8 @@ npm create project-calavera update
 ```
 
 Remove stale managed files, and the hook blocks and Claude Code settings groups of
-artifacts the recipe no longer selects. `clean` also removes `.calavera/tmp/apply-plan.json`,
+artifacts the recipe no longer selects. `clean` keeps what you edited, including a skill folder
+in which you added a file, a symbolic link, or an empty folder. `clean` also removes `.calavera/tmp/apply-plan.json`,
 the plan a dry run left that no apply used, with or without `.calavera/state.json`,
 reports it in `removedPlanPath`, and removes `.calavera/tmp/` when nothing else is in it.
 A package folder that an interrupted `eject` left there goes too, after `clean` asks (`--yes` skips the question), and

@@ -110,7 +110,10 @@ The source hashing follows Toolkit's current behavior:
 For both generated files and AI artifacts, Calavera refuses to overwrite an
 existing destination when that destination is not recorded as Calavera-managed,
 or when the installed content no longer matches the recorded state hash. `clean`
-uses the same hashes and skips stale managed items that have local edits. Apply keeps
+uses the same hashes and skips stale managed items that have local edits. The hash of a skill
+covers only its files, so `clean` also looks for symbolic links and empty folders that the
+person added to a stale skill. It skips a skill that holds one, names each in the `reason`, and
+reports it as `local-edits`. Apply keeps
 the record of an artifact the recipe no longer selects, so `clean` can remove its
 unedited output later. The base Calavera skill in `.agents/skills/calavera` is the
 exception: it is never stale, whether `--init` or a recipe installed it, so

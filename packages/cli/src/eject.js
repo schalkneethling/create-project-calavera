@@ -98,6 +98,7 @@ import {
   normalizePublishedPin,
 } from "./utils/earlier-guidance.js";
 import { isPlainObject } from "./utils/guards.js";
+import { entriesOutsideHash } from "./utils/hash.js";
 import { withoutBom } from "./utils/json-edit.js";
 import { FormatterFailure } from "./utils/formatter-failure.js";
 import { rewriteLossProblem, toJSONText, writeJSON } from "./utils/json-rewrite.js";
@@ -463,30 +464,6 @@ async function readRecord(path, read) {
   }
 }
 
-/**
- * The entries of the base skill that its record's hash does not cover: `hashAiInstall` hashes only
- * regular files, so it skips symbolic links and empty folders.
- *
- * @param {string} root
- * @param {string} [path]
- * @returns {Promise<string[]>}
- */
-async function uncoveredSkillEntries(root, path = BASE_SKILL_PATH) {
-  /** @type {string[]} */
-  const uncovered = [];
-  for (const entry of await readdir(resolve(root, path), { withFileTypes: true })) {
-    const entryPath = `${path}/${entry.name}`;
-    if (entry.isSymbolicLink()) {
-      uncovered.push(entryPath);
-    } else if (entry.isDirectory()) {
-      const inside = await uncoveredSkillEntries(root, entryPath);
-      if ((await readdir(resolve(root, entryPath))).length === 0) uncovered.push(entryPath);
-      uncovered.push(...inside);
-    }
-  }
-  return uncovered.sort();
-}
-
 /** @param {string} text */
 const capitalized = (text) => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 
@@ -523,7 +500,7 @@ async function baseSkillEdits(root, state, stateProblem, { command }) {
   let uncovered = [];
   if ((await entryKind(folder)) === "folder") {
     installed = await hashAiInstall("skill", folder);
-    uncovered = await uncoveredSkillEntries(root);
+    uncovered = await entriesOutsideHash(BASE_SKILL_PATH, root);
   } else {
     installed = "unreadable: it is a file, not a folder";
   }
