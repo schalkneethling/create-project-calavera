@@ -6,6 +6,7 @@
 // `eject-command.test.mjs` covers the command in a project of one folder.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readlinkSync } from "node:fs";
 import fsPromises, {
   appendFile,
   chmod,
@@ -2252,13 +2253,31 @@ test("a linked .calavera goes last, and stays when another removal fails", needs
 
 // ---- Decision 7: the transaction lock ----
 
-test("eject lists and removes the lock of a command that still runs, and does not wait for it", async () => {
+test("eject stops in every folder while a command runs in one of them, and then removes what it left", async () => {
   await inWorkspace(async (root) => {
     await nestedWorkspace();
     const lock = join("packages/app", LOCK_FILE);
+    /** @param {number | undefined} pid */
+    const lockOf = (pid) =>
+      `${JSON.stringify({ pid, hostname: hostname(), platform: process.platform, pidNamespace: pidNamespace(), startedAt: new Date().toISOString() })}\n`;
     // The process that started this test file runs, so its lock is not a leftover.
-    const running = { pid: process.ppid, hostname: hostname(), platform: process.platform };
-    await write(lock, `${JSON.stringify({ ...running, startedAt: new Date().toISOString() })}\n`);
+    await write(lock, lockOf(process.ppid));
+    const before = await snapshotDirectory(".");
+    for (const args of [["--yes"], ["--dry-run"], []]) {
+      await assert.rejects(eject(join(root, "packages/lib"), args), (error) => {
+        assert.ok(error instanceof Error);
+        assert.ok(
+          error.message.startsWith(
+            `In packages/app: Another Calavera command, process ${process.ppid}, has held ${LOCK_FILE}`,
+          ),
+          error.message,
+        );
+        return true;
+      });
+      assert.deepEqual(await snapshotDirectory("."), before);
+    }
+
+    await write(lock, lockOf(spawnSync(process.execPath, ["-e", ""]).pid));
     const dryRun = await eject(join(root, "packages/lib"), ["--dry-run"]);
     const app = dryRun.folders.find(({ directory }) => directory === "packages/app");
     assert.equal(app?.items.find(({ path }) => path === LOCK_FILE)?.kind, "transaction-lock");
@@ -2266,6 +2285,15 @@ test("eject lists and removes the lock of a command that still runs, and does no
     assert.equal(Object.hasOwn(await snapshotDirectory("."), lock), false);
   });
 });
+
+/** As the lock names it: this process's process ID namespace on Linux, and null elsewhere. */
+function pidNamespace() {
+  try {
+    return readlinkSync("/proc/self/ns/pid");
+  } catch {
+    return null;
+  }
+}
 
 // ---- Decision 6: the marker lines ----
 

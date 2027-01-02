@@ -1080,7 +1080,8 @@ so a CI step that runs it fails. Warnings and notes do not change the exit statu
 A recipe or `.calavera/state.json` that `doctor` cannot read, parse, or resolve
 stops it before it classifies, so its `--json` result has no `phase`, except during a pending
 artifact transaction: then such a recipe is an error finding, and `doctor` still reports the
-phase as `pending-transaction`, as `artifacts doctor` does. A wiring
+phase as `pending-transaction`, as `artifacts doctor` does. While another Calavera command runs in the
+project, both doctors name its process and say to run the report again once it has finished. A wiring
 file Calavera recorded that it cannot read is reported as an error, and `doctor`
 goes on. `doctor --json` always prints a result for the step to parse: `phase`,
 `phaseLine`, an `issues` list whose entries each name their `check`, and the
@@ -1099,7 +1100,7 @@ the plan a dry run left that no apply used, with or without `.calavera/state.jso
 reports it in `removedPlanPath`, and removes `.calavera/tmp/` when nothing else is in it.
 A package folder that an interrupted `eject` left there goes too, after `clean` asks (`--yes` skips the question), and
 is listed in `changes`. A plan an earlier release left at `.calavera/apply-plan.json` goes too, and is listed in `changes`.
-In a project that Calavera does not manage, `clean` removes only such plans and temporary files. Run it with `--dry-run` first to see each removal:
+In a project that Calavera does not manage, `clean` removes only such plans and temporary files. It stops, and changes nothing, while another Calavera command that changes the project runs there. Run it with `--dry-run` first to see each removal:
 
 ```bash
 npm create project-calavera clean
@@ -1141,7 +1142,8 @@ recipe selects `skill-calavera`
 that does not select it gets no skill, no `.coderabbit.yaml`, and no
 `.calavera/state.json` from the bootstrap, and a skill an earlier run installed
 stays as it is. A recipe that cannot be read, is not JSON, or is not a valid
-recipe stops the bootstrap before it writes anything. The bootstrap only reads
+recipe stops the bootstrap before it writes anything, and so does another Calavera
+command that is changing the project. The bootstrap only reads
 the recipe, and its next steps name it: the preview and apply commands pass
 `--config <path>` when `apply` can use that path, and otherwise say why `apply`
 would stop. In a managed project, a later `apply` with a recipe that does not select the skill keeps
@@ -1229,6 +1231,9 @@ only named, so you can run `eject` there too. A `package.json` or
 removes anything. When it cannot read another folder of the workspace, it removes
 the rest and names that folder with the reason. The exception is a member with a
 `package.json` whose `.calavera/` cannot be read: `eject` then removes nothing.
+
+`eject` stops, and removes nothing, while another Calavera command that changes the
+project runs in any of these folders. Wait for that command to finish, then run `eject` again.
 
 `eject` reads every item again after you approve, and removes nothing in any
 folder when one of them changed since the list. Only the contents of the cache are

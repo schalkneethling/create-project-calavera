@@ -65,6 +65,7 @@ import {
   LOCK_PATH,
   PACKAGE_PATH,
   STATE_PATH,
+  TRANSACTION_LOCK_PATH,
   TRANSACTION_PATH,
   TRANSACTION_ROOT,
   isTemporaryStateFile,
@@ -73,6 +74,7 @@ import {
   readState,
   recoverArtifactTransaction,
   refuseLinkedArtifactFolders,
+  refuseRunningCommand,
   rolledBackTransactionClause,
 } from "./artifact-lifecycle.js";
 import {
@@ -2176,6 +2178,26 @@ async function inFolder(folders, folder, step) {
     const name = folderName(folders, folder);
     if (name === "") throw error;
     throw new Error(`In ${name}: ${messageOf(error)}`, { cause: error });
+  }
+}
+
+/**
+ * Stops `eject` while another Calavera command runs in any folder of the project (ADR-0033,
+ * Amendment 1). `eject` takes no lock of its own, and a lock whose command has ended is an item that
+ * it removes. Only a file can be a lock, so anything else at that path is left to the list.
+ *
+ * @param {string[]} folders Every folder of the project, its root last.
+ */
+export async function refuseRunningCommands(folders) {
+  for (const folder of await withCalaveraFolder(folders)) {
+    await inFolder(folders, folder, async () => {
+      try {
+        if ((await entryKind(join(folder, TRANSACTION_LOCK_PATH))) !== "file") return;
+        await refuseRunningCommand(folder);
+      } catch (error) {
+        throw readFailure(error, EJECT_WORDS);
+      }
+    });
   }
 }
 

@@ -1,5 +1,5 @@
 // @ts-check
-import { LOCK_PATH, PACKAGE_PATH, STATE_PATH } from "./artifact-lifecycle.js";
+import { LOCK_PATH, PACKAGE_PATH, runningCommandNote, STATE_PATH } from "./artifact-lifecycle.js";
 import { BASE_SKILL_PATH } from "./ai/artifacts.js";
 import { unknownModeReason } from "./mode-stops.js";
 import { calaveraCommand } from "./project-local-commands.js";
@@ -75,7 +75,11 @@ export function phaseLine(
       ? // Every command that the phase's own line names would stop.
         `The phase is ${result.phase}. ${unknownModeReason(result.mode, "run this command again")}`
       : messages[result.phase]();
-  return { level, message: `${message}${notChecked}` };
+  // #1425: a running command can change what this report has just read.
+  const running = result.runningCommand
+    ? ` ${runningCommandNote(result.runningCommand, "this report can describe a project that is still changing")}`
+    : "";
+  return { level, message: `${message}${notChecked}${running}` };
 }
 
 /**

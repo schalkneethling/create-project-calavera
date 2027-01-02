@@ -6,6 +6,8 @@
 - **Code references:** Code is cited by file and symbol, not by line number.
 - **Decides:** the specific change for item 4 of [ADR-0030](./0030-a-project-is-managed-by-calavera-or-not.md), Decision 10, which sets the direction in its Decisions 4, 6, and 8. Approving the list removes every item on it, edited or not, with or without `--yes`, in every folder of the workspace. The marker lines around blocks that stay are removed, and the planners no longer add a line the file already holds. This ADR settles how the workspace is found, what `eject` never touches, what the check before removal reads, the order of removal, every stop, the output, the tests, the changeset, and the release note.
 
+> **Note (2027-01-02, #1425):** [Amendment 1](#amendment-1-eject-stops-while-another-calavera-command-runs) changes Decision 7 and adds one stop to Decision 8. `eject` stops while another Calavera command runs.
+
 ## Context
 
 ADR-0030 decided what `eject` removes. It left open how. Three facts make the details matter:
@@ -203,6 +205,8 @@ This changes one sentence of ADR-0016, Decision 2, which says that apply does no
 `.claude/settings.json` needs no change. It has no markers, and its planner already leaves a group alone that is equal to its own.
 
 ### 7. The transaction lock and a pending transaction
+
+> **Note (2027-01-02, #1425):** [Amendment 1](#amendment-1-eject-stops-while-another-calavera-command-runs) changes this. `eject` stops while another Calavera command runs.
 
 `apply`, `apply_recipe`, and the `artifacts` commands that write create `.calavera/artifact-transaction.lock` when they start and delete it when they end (#611). The file names the running process, so a second one of them stops instead of writing at the same time. `eject` ignores that file today ([#1425](https://github.com/schalkneethling/create-project-calavera/issues/1425)). It can therefore delete the state, the lock, and the package folders while an agent's `apply_recipe` still installs, and the apply then fails or leaves files that no record covers.
 
@@ -405,3 +409,26 @@ The numbers are those of the first version, which the text above cites.
 - **Stop while another Calavera command runs.** The accepted version of this ADR checked the transaction lock before the list and again before the removal. Not chosen: the case is too rare for one more rule and one more message (question 6).
 - **Take the transaction lock in every folder for the whole run.** The first version did this. Not chosen: it adds an order for taking and releasing the locks, needs a writable `.calavera/` in every folder, and blocks other commands while the prompt waits.
 - **Search the whole repository for footprints.** Not chosen: a folder no root lists is a project of its own (ADR-0030, Decision 4).
+
+## Amendment 1: `eject` Stops While Another Calavera Command Runs
+
+- **Status:** Proposed
+- **Date:** 2027-01-02
+- **Issue:** https://github.com/schalkneethling/create-project-calavera/issues/1425
+
+Decision 7 says that `eject` does not look for a running command, because the case is too rare (question 6). The kickoff of the release that adds `remove` ([#1705](https://github.com/schalkneethling/create-project-calavera/issues/1705)), which the owner approved on 2027-01-02, includes #1425 in full. Its exit condition says that `eject` stops and changes nothing while another command holds the artifact transaction lock. This amendment replaces the answer to question 6.
+
+`eject` checks the lock and takes none of its own:
+
+- It looks for a running command in every folder of the project before it lists anything, and twice in the check before removal (Decision 4). The first of those two comes before the comparison, so that the message names the command when its changes would also stop `eject`. The second comes after the list is made again, because that runs the project's formatter and takes time.
+- When it finds one, it removes nothing in any folder. It stops with the message and the remedy that the lock gives to every other command, and, in a workspace, with the folder.
+- A dry run and a refused run make only the check before the list. They stop too, because what they would list is still changing.
+- A lock that does not name its command also stops `eject`, as it stops every command that takes the lock. The remedy is to delete it when no Calavera command runs.
+- A lock whose command has ended stays an item that `eject` lists and removes, as do the temporary files beside the lock.
+- Something other than a file at the path of the lock is not a lock. The rules for the list cover it (Decision 3).
+
+Only the command `eject` makes the check. The functions that list and remove do not, because the cleanup of a not-managed run calls them while it holds the lock.
+
+One gap stays. A command that starts after the last check, while `eject` is already removing, is not stopped. "Take the transaction lock in every folder for the whole run", under "Alternatives considered", would close it and stays rejected for the reasons given there.
+
+`clean` and `agent-init` change one folder and rewrite its state, so they take the lock for their whole run, as `apply` does. A dry run of either takes no lock, and a running command alone does not stop it. It still stops at a pending transaction, as before. `clean` takes no lock when there is no `.calavera` folder, because there is nothing to clean.
