@@ -39,7 +39,8 @@ Limit every promise to what the design can keep. "All or nothing" is wrong if a 
 
 ## Review and acceptance
 
-- Reply in every review thread, from the owner or a bot, with what changed or why nothing did, and then resolve it. Bots review each push, so check for new threads before you report that the feedback is addressed.
+- Reply in every review thread, from the owner or a bot, with what changed or why nothing did. Resolve the thread once its feedback is addressed, and leave it open while a question is open. Bots review each push, so check for new threads before you report that the feedback is addressed.
 - Check a finding against the code before you accept or reject it.
+- When feedback changes a decision or a claim about the code, repeat the steps under "Before you ask for review" before you ask the owner to accept it.
 - Only the owner accepts an ADR. Keep the status at Proposed until then. On acceptance, record the date and the owner's name, and update the notes in other ADRs that call it a proposal.
-- After acceptance, change a decision through a new ADR or a dated amendment, and add a dated note to the ADR it changes.
+- After acceptance, open a decision issue first. Once the owner has decided, change the decision through a new ADR or a dated amendment, and add a dated note to the ADR it changes.
