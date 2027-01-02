@@ -1,5 +1,11 @@
 # @schalkneethling/calavera-skill-typescript-types
 
+## 0.1.1
+
+### Patch Changes
+
+- 8e80310: Record commit `c06e87f` of `skills-autoresearch-typescript` as the source of `SKILL.md`, the same commit the static rules come from (#1699). The text of the skill is unchanged.
+
 ## 0.1.0
 
 ### Minor Changes
