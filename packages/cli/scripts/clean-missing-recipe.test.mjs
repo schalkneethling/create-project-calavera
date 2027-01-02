@@ -79,6 +79,8 @@ test("Given a --config path that does not exist, clean changes nothing, names th
       /clean removed nothing, because typo\.json does not exist.*Correct the --config path, or leave --config out to use calavera\.config\.json, then run clean again\./,
     );
     await assertCleanStops(["--config", `${RECIPE}/typo.json`], /typo\.json does not exist/);
+    // The message leaves the error code out, so only the printed cause holds it.
+    await assertCleanStops(["--config", "typo.json"], /ENOENT/);
   });
 });
 
@@ -127,6 +129,19 @@ test("Given a managed project without a state, a --config path that does not exi
     // The lock entry of the skill keeps the project managed.
     await assertCleanStops(["--config", "typo.json"], /typo\.json does not exist/);
   });
+});
+
+test("Given a project that Calavera does not manage, a --config path that does not exist does not stop clean", async () => {
+  await using fixture = await createTemporaryFixture("clean-missing-recipe-unmanaged", {
+    "package.json": `${JSON.stringify({ name: "fixture" }, null, 2)}\n`,
+  });
+  const { status, stdout, stderr } = spawnSync(
+    process.execPath,
+    [cli, "clean", "--config", "typo.json", "--yes"],
+    { cwd: fixture.root, encoding: "utf8" },
+  );
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /Nothing to clean/);
 });
 
 test("Given an empty --config path, clean changes nothing and says that the path is empty", async () => {
