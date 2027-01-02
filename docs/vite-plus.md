@@ -169,8 +169,8 @@ On an unmanaged project:
 > Vite+ detection: unmanaged. No vite-plus dependency was found in this
 > manifest or any ancestor manifest.
 >
-> Calavera provides no JavaScript or TypeScript toolchain; run vp create or vp
-> migrate to adopt Vite+.
+> Calavera provides no JavaScript or TypeScript toolchain; adopting Vite+ with
+> vp create or vp migrate is optional for the selected recipe.
 
 (ADR-0011, Decision; `packages/cli/src/index.js`, `vitePlusReport`.) When the
 verdict is unmanaged but a corroborating signal, such as a leftover `vp`

@@ -363,7 +363,7 @@ Calavera apply dry run complete. No files were changed.
 Project:
   Package manager: pnpm
   Vite+ detection: unmanaged. No vite-plus dependency was found in this manifest or any ancestor manifest.
-  Calavera provides no JavaScript or TypeScript toolchain; run vp create or vp migrate to adopt Vite+.
+  Calavera provides no JavaScript or TypeScript toolchain; adopting Vite+ with vp create or vp migrate is optional for the selected recipe.
 
 Integrations:
   editorconfig
