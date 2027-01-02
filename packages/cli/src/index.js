@@ -8835,6 +8835,38 @@ async function clean(options) {
 const NO_STATE_MESSAGE = "No Calavera state found. Nothing to clean.";
 
 /**
+ * #1616: stops clean when there is no recipe file at `config`. A missing recipe is not an empty one,
+ * which would make every managed item stale.
+ *
+ * @param {string} config The recipe path, as `--config` names it.
+ */
+async function assertCleanRecipeFile(config) {
+  /** @type {string} */
+  let problem;
+  /** @type {unknown} */
+  let cause;
+  try {
+    if ((await stat(config)).isFile()) return;
+    problem = "is not a file";
+  } catch (error) {
+    cause = error;
+    const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+    problem =
+      code === "ENOENT" || code === "ENOTDIR"
+        ? "does not exist"
+        : `cannot be read (${error instanceof Error ? error.message : String(error)})`;
+  }
+  const remedy =
+    resolve(config) === resolve(CONFIG_FILE)
+      ? `Restore ${CONFIG_FILE}, or pass the path of your recipe with --config, then run clean again. To stop using Calavera in this project instead, run ${calaveraCommand(undefined, CONFIG_FILE, ["eject"])}.`
+      : `Correct the --config path, or leave --config out to use ${CONFIG_FILE}, then run clean again.`;
+  throw new Error(
+    `clean removed nothing, because ${config || "the empty --config path"} ${problem}, and without the recipe clean cannot tell what is stale. ${remedy}`,
+    { cause },
+  );
+}
+
+/**
  * @param {CliOptions} options
  * @param {{ cancelled?: boolean }} outcome Set to cancelled when the person declines.
  * @param {string[]} holders What an interrupted eject left, which clean asks about with the rest.
@@ -8860,6 +8892,8 @@ async function cleanManagedItems(options, outcome, holders) {
 
   const state = await readStateIfPresent();
   const managed = await isManagedProject("run clean again");
+  // Without a state, clean needs no recipe, but a path the person typed must still be right.
+  if (managed && (hasState || options.configGiven)) await assertCleanRecipeFile(options.config);
   // ADR-0035, Decision 4: a state in a project that Calavera does not manage lists tooling that belongs
   // to the person, so clean leaves all of it alone.
   if (!hasState || !managed) {
@@ -8874,9 +8908,7 @@ async function cleanManagedItems(options, outcome, holders) {
     };
   }
 
-  const recipe = (await fileExists(options.config))
-    ? await readRecipe(options.config)
-    : { integrations: [] };
+  const recipe = await readRecipe(options.config);
   const integrations = resolveRecipeIntegrations(recipe);
   const selectedAiArtifacts = resolveAiArtifacts(recipe);
   // #1007: the base skill in `.agents/skills/calavera` is never stale, whether `--init` or a recipe
