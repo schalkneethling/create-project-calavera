@@ -88,12 +88,13 @@ for (const { label, add, added } of [
     added: `${skill}/drafts`,
   },
   {
-    label: "an empty folder and a symbolic link in a folder",
+    label: "several added entries, in the order of their paths",
     add: async () => {
       await mkdir(`${skill}/mine/empty`, { recursive: true });
       await symlink("../SKILL.md", `${skill}/mine/link.md`);
+      await symlink("SKILL.md", `${skill}/mine-too.md`);
     },
-    added: `${skill}/mine/empty, ${skill}/mine/link.md`,
+    added: `${skill}/mine-too.md, ${skill}/mine/empty, ${skill}/mine/link.md`,
   },
 ]) {
   test(`clean keeps a stale skill that holds ${label}, and names what was added`, async () => {
