@@ -1099,7 +1099,9 @@ the plan a dry run left that no apply used, with or without `.calavera/state.jso
 reports it in `removedPlanPath`, and removes `.calavera/tmp/` when nothing else is in it.
 A package folder that an interrupted `eject` left there goes too, after `clean` asks (`--yes` skips the question), and
 is listed in `changes`. A plan an earlier release left at `.calavera/apply-plan.json` goes too, and is listed in `changes`.
-In a project that Calavera does not manage, `clean` removes only such plans and temporary files. Run it with `--dry-run` first to see each removal:
+In a project that Calavera does not manage, `clean` removes only such plans and temporary files.
+In a project that Calavera manages, `clean` stops and removes nothing when the recipe does not exist, such as after a typing error
+in the `--config` path, because it cannot tell what is stale. Correct the path or restore `calavera.config.json`, or run `eject` to stop using Calavera. Run `clean` with `--dry-run` first to see each removal:
 
 ```bash
 npm create project-calavera clean

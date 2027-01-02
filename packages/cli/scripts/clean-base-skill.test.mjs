@@ -86,12 +86,24 @@ function cleanDryRunPaths() {
   );
 }
 
-test("Given --init and no recipe, clean --dry-run does not list the base skill, and clean --yes keeps it and its record", async () => {
+test("Given --init and a recipe that was never applied, clean --dry-run does not list the base skill, and clean --yes keeps it and its record", async () => {
   await inInitializedProject(async () => {
+    await writeRecipe(buildRecipe("minimal", [], "npm"));
     assert.deepEqual(cleanDryRunPaths(), []);
     runCli(["clean", "--yes"]);
     assert.ok(await exists(`${baseSkill}/SKILL.md`));
     assert.deepEqual(await recordedArtifactPaths(), [baseSkill]);
+  });
+});
+
+// #1616: clean stops without a recipe, so the base skill stays there as well.
+test("Given --init and no recipe, clean --yes stops and keeps the base skill and its record", async () => {
+  await inInitializedProject(async () => {
+    const before = await snapshot();
+    const result = spawnSync(process.execPath, [cli, "clean", "--yes"], { encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /calavera\.config\.json does not exist/);
+    assert.deepEqual(await snapshot(), before);
   });
 });
 
