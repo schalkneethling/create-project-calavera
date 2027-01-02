@@ -8858,10 +8858,10 @@ async function assertCleanRecipeFile(config) {
   }
   const remedy =
     resolve(config) === resolve(CONFIG_FILE)
-      ? `Restore ${CONFIG_FILE}, then run clean again. To stop using Calavera in this project instead, run ${calaveraCommand(undefined, CONFIG_FILE, ["eject"])}.`
+      ? `Restore ${CONFIG_FILE}, or pass the path of your recipe with --config, then run clean again. To stop using Calavera in this project instead, run ${calaveraCommand(undefined, CONFIG_FILE, ["eject"])}.`
       : `Correct the --config path, or leave --config out to use ${CONFIG_FILE}, then run clean again.`;
   throw new Error(
-    `clean removed nothing, because ${config} ${problem}, and without the recipe clean cannot tell what is stale. ${remedy}`,
+    `clean removed nothing, because ${config || "the empty --config path"} ${problem}, and without the recipe clean cannot tell what is stale. ${remedy}`,
     { cause },
   );
 }

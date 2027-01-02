@@ -523,7 +523,9 @@ test("clean keeps the quality record in the state file it rewrites", async () =>
       buildRecipe("default", ["editorconfig", "stylelint", "knip"], "npm"),
       applyOptions,
     );
-    await applyRecipeObject(buildRecipe("default", ["stylelint", "knip"], "npm"), applyOptions);
+    const recipe = buildRecipe("default", ["stylelint", "knip"], "npm");
+    await applyRecipeObject(recipe, applyOptions);
+    await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
     const before = JSON.parse(await readFile(".calavera/state.json", "utf8"));
     assert.ok(before.files.includes(".editorconfig"), JSON.stringify(before.files));
 
@@ -558,6 +560,7 @@ test("clean keeps a qualityScript from 7.0.x until the next apply converts it", 
       applyOptions,
     );
     await applyAsBeforeThePackageScriptsRecord(recipe, written);
+    await writeFile("calavera.config.json", `${JSON.stringify(recipe, null, 2)}\n`);
 
     await execFileAsync(process.execPath, [cliPath, "clean", "--yes", "--json"]);
 

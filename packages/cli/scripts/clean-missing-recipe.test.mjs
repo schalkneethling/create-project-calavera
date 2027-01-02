@@ -115,7 +115,7 @@ for (const args of [[], ["--config", RECIPE], ["--config", `./${RECIPE}`]]) {
       await rm(RECIPE);
       await assertCleanStops(
         args,
-        /clean removed nothing, because (\.\/)?calavera\.config\.json does not exist.*Restore calavera\.config\.json, then run clean again\. To stop using Calavera in this project instead, run npm create project-calavera eject\./,
+        /clean removed nothing, because (\.\/)?calavera\.config\.json does not exist.*Restore calavera\.config\.json, or pass the path of your recipe with --config, then run clean again\. To stop using Calavera in this project instead, run npm create project-calavera eject\./,
       );
     });
   });
@@ -126,6 +126,25 @@ test("Given a managed project without a state, a --config path that does not exi
     await rm(".calavera/state.json");
     // The lock entry of the skill keeps the project managed.
     await assertCleanStops(["--config", "typo.json"], /typo\.json does not exist/);
+  });
+});
+
+test("Given an empty --config path, clean changes nothing and says that the path is empty", async () => {
+  await inAppliedProject(async () => {
+    await assertCleanStops(["--config", ""], /because the empty --config path does not exist/);
+  });
+});
+
+test("Given a managed project without a state or a recipe, clean without --config still removes the plan", async () => {
+  await inAppliedProject(async () => {
+    await rm(".calavera/state.json");
+    await rm(RECIPE);
+    const before = await snapshotDirectory();
+    const { status, stderr } = clean(["--yes"]);
+    assert.equal(status, 0, stderr);
+    delete before[PLAN];
+    delete before[".calavera/tmp/"];
+    assert.deepEqual(await snapshotDirectory(), before);
   });
 });
 
