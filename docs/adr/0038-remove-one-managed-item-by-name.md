@@ -164,7 +164,7 @@ A run that stops or is cancelled after a rollback has already changed files, so 
 
 ADR-0025 decides which scripts are the project's. The state gives an edited script and a script that predates Calavera the same record, `owner: "project"` (`classifyPackageScripts` in `package-script-ownership.js`), so `--force` cannot delete one without risking the other. An edited copy of Calavera's script therefore stays too. A script that stays can still run the removed item and then fails, so the list says which ones do. A value that `remove` itself wrote in a run that failed part way is not the project's (Decision 7).
 
-In that settings group, a hook that equals the recorded one is Calavera's. When the recorded hook is missing and exactly one hook in the group runs the item, that hook is the edited copy, and `--force` removes it. Any other hook that runs the item is the person's, so the third row of the table in Decision 4 applies and `remove` stops, also with `--force`.
+In the Claude Code settings, a hook that equals the recorded one is Calavera's. Any other hook that runs the item could be an edited copy or the person's own, and nothing tells them apart. `remove` therefore stops, also with `--force`, names the hook, and says to remove it first, as in the third row of the table in Decision 4.
 
 ### A list with one item
 
